@@ -46393,7 +46393,7 @@
      "total": 34648,
      "vegetation": 18756
     },
-    "normalized_sha256": "9ae1a05cc5f6557a12140c9381fccbdf547eb575057382caadfe323988a9cae0",
+    "normalized_sha256": "3dd4f66a335f1718eb7552f4418efb7b1208e8a4d0cd98b63063b837b60e697d",
     "source_file": "obstructions.json",
     "status": "ok"
    },
@@ -61078,7 +61078,7 @@
      "total": 44783,
      "vegetation": 24610
     },
-    "normalized_sha256": "fd45c2f381a50978b03ceb4c6d8d4d2000154822247c290eebabb40c6c9bdb95",
+    "normalized_sha256": "15f0afe47880c733637cf007ec91f059daf45c4e81086bfb97ed2b23a3159c99",
     "source_file": "obstructions.json",
     "status": "ok"
    },
@@ -77556,7 +77556,7 @@
      "total": 44410,
      "vegetation": 24600
     },
-    "normalized_sha256": "7788c279a236296791176e61f9196712085ae8d25ba90ef6db303914347a83bb",
+    "normalized_sha256": "1981347e968075957bf171e591498eeaa7ac72919761cd49c0f05f7bbd1822ba",
     "source_file": "obstructions.json",
     "status": "ok"
    },
@@ -109910,7 +109910,7 @@
      "total": 39195,
      "vegetation": 33759
     },
-    "normalized_sha256": "0f58f6cb28ada0103d0df4acd06bf30c0d1b51d7b94658f0295f74e28e9a8186",
+    "normalized_sha256": "1f9fbdcc667d34f38351725255ba67ff20b5c8c9fb09e6ee7c813d316b83735d",
     "source_file": "obstructions.json",
     "status": "ok"
    },
@@ -129489,7 +129489,7 @@
      "total": 43917,
      "vegetation": 0
     },
-    "normalized_sha256": "2531a36e37c909b2172f553967d4994ce4fe3db55efb62d463d7eeda3c6c95dc",
+    "normalized_sha256": "55d0c0c9de9e66d215465efb504c396a8dd3e8066bbe0b7eeb36407ffe567f7b",
     "source_file": "obstructions.json",
     "status": "ok"
    },

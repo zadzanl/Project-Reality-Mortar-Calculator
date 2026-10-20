@@ -359,7 +359,11 @@ def capture_flow(map_dir):
 
 def _round_deep(value, digits):
     if isinstance(value, float):
-        return round(value, digits)
+        # Canonicalize -0.0 -> 0.0: the obstruction writer emits 0.0 for any
+        # coordinate rounding to zero, so the normalizer must match or the
+        # normalized hash diverges on a numerically meaningless distinction.
+        rounded = round(value, digits)
+        return 0.0 if rounded == 0 else rounded
     if isinstance(value, list):
         return [_round_deep(v, digits) for v in value]
     if isinstance(value, dict):
@@ -370,20 +374,22 @@ def _round_deep(value, digits):
 def capture_obstructions(map_dir):
     """Counts, bbox, and a normalized hash over 0.1 m-rounded records.
 
-    Reads obstructions.json, or obstructions.json.gz when only the gzipped
-    form exists (the planned post-change layout). The normalized hash is the
-    semantic-equality anchor: rounding every float to 0.1 m is idempotent, so
-    it survives the planned coordinate rounding + gzip serialization change.
+    Prefers obstructions.json.gz and falls back to plain obstructions.json:
+    when both exist the gzipped post-change artifact is the one under test
+    (reading the legacy file would let a broken migration pass unnoticed).
+    The normalized hash is the semantic-equality anchor: rounding every float
+    to 0.1 m is idempotent, so it survives the planned coordinate rounding +
+    gzip serialization change. -0.0 is canonicalized to 0.0 on both sides.
     """
-    plain = map_dir / "obstructions.json"
     gzipped = map_dir / "obstructions.json.gz"
-    if plain.is_file():
-        source = plain.name
-        with open(plain, "r", encoding="ascii") as handle:
-            data = json.load(handle)
-    elif gzipped.is_file():
+    plain = map_dir / "obstructions.json"
+    if gzipped.is_file():
         source = gzipped.name
         with gzip.open(gzipped, "rt", encoding="ascii") as handle:
+            data = json.load(handle)
+    elif plain.is_file():
+        source = plain.name
+        with open(plain, "r", encoding="ascii") as handle:
             data = json.load(handle)
     else:
         return {"status": "missing"}

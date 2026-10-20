@@ -3,6 +3,7 @@ task 1.4). Synthetic fixtures only: tiny fake map folders under tmp_path.
 The firing fixture is never exercised here (fake maps are not in
 baseline.FIRING_MAPS), so these tests do not require node."""
 
+import gzip
 import json
 import sys
 from pathlib import Path
@@ -480,3 +481,45 @@ def test_truncation_hint_matches_report_request(root, tmp_path, capsys):
     report = tmp_path / "report.json"
     assert compare(root, out, report) == 1
     assert "(see --report)" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Tripwires added after the Phase 5.1 cleanup compare failure (2026-10-19):
+# the writer canonicalizes -0.0 -> 0.0 while the harness normalizer did not,
+# and the obstruction fixture preferred the legacy plain file whenever both
+# forms existed, so the gzipped artifact was never actually under test.
+# Real-data failing run: ascheberg/fields_of_kassel/korbach_offensive/
+# road_to_damascus/shijiavalley normalized_hash FAILs (5 exceedances).
+# ---------------------------------------------------------------------------
+
+def test_obstruction_negative_zero_canonicalized(root, tmp_path):
+    """A legacy coordinate of -0.04 (rounds to -0.0) and the writer's
+    canonical 0.0 must produce the same normalized obstruction hash."""
+    obs_path = root / MAP / "obstructions.json"
+    doc = json.loads(obs_path.read_text(encoding="utf-8"))
+    # minx stays -1.0 either way, so the bbox fixture cannot interfere.
+    doc["roads"][0]["triangles"][0] = [[-1.0, 5.0], [-0.04, 5.0], [0.0, 10.0]]
+    _write_json(obs_path, doc)
+    out = tmp_path / "baseline.json"
+    assert capture(root, out) == 0
+    # Simulate the writer's round + (-0.0 -> 0.0) canonicalization.
+    doc["roads"][0]["triangles"][0][1] = [0.0, 5.0]
+    _write_json(obs_path, doc)
+    assert compare(root, out) == 0
+
+
+def test_obstruction_gz_preferred_when_both_exist(root, tmp_path):
+    """When obstructions.json and obstructions.json.gz both exist, the
+    gzipped (post-change) artifact is the one under test."""
+    plain = json.loads((root / MAP / "obstructions.json").read_text(encoding="utf-8"))
+    gz_doc = json.loads(json.dumps(plain))
+    gz_doc["vegetation"].append({"template": "tree", "x": 3.0, "y": 4.0})
+    gz_path = root / MAP / "obstructions.json.gz"
+    with gzip.open(gz_path, "wt", encoding="ascii") as handle:
+        json.dump(gz_doc, handle)
+    out = tmp_path / "baseline.json"
+    assert capture(root, out) == 0
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    obs = doc["maps"][MAP]["obstructions"]
+    assert obs["source_file"] == "obstructions.json.gz"
+    assert obs["counts"]["vegetation"] == 2

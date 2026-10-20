@@ -7,17 +7,20 @@ INPUTS:
     - raw_map_data/<map>/client.zip (compiled road mesh binaries)
     - raw_game_data/objects_statics_server.zip (static template sizes)
 OUTPUTS:
-    - processed_maps/<map>/obstructions.json (road triangles, static footprints, veg)
+    - processed_maps/<map>/obstructions.json.gz (road triangles, static footprints, veg)
 HOW TO RUN:
     python processor/extract_obstructions.py              # Process all maps
     python processor/extract_obstructions.py asad_khal    # Process one map
 DID IT WORK CHECK:
-    Prints 'roads=... statics=... classified=... vegetation=...' and updates obstructions.json.
+    Prints artifact sizes and obstruction counts, then updates obstructions.json.gz.
 """
+import gzip
 import json
 import math
+import os
 import re
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -169,6 +172,40 @@ def np_is_finite(values):
     return all(math.isfinite(float(value)) for row in values for value in row)
 
 
+def round_obstruction_coordinates(value, _coordinates=False):
+    """Round geometry coordinates only; preserve other numeric metadata."""
+    if isinstance(value, dict):
+        return {key: round_obstruction_coordinates(item, key in ("x", "y") or key == "triangles")
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [round_obstruction_coordinates(item, _coordinates) for item in value]
+    if _coordinates and isinstance(value, float):
+        rounded = round(value, 1)
+        return 0.0 if rounded == 0 else rounded
+    return value
+
+
+def write_obstruction_artifact(destination, output):
+    """Atomically write deterministic compact ASCII JSON gzip and return byte sizes."""
+    payload = json.dumps(round_obstruction_coordinates(output), separators=(",", ":"),
+                         ensure_ascii=True, allow_nan=False).encode("ascii")
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=destination.name + ".",
+                                         suffix=".tmp", delete=False) as raw:
+            temporary = Path(raw.name)
+            with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as compressed:
+                compressed.write(payload)
+        os.replace(temporary, destination)
+    except Exception:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+    return len(payload), destination.stat().st_size
+
+
 def read_member(archive, suffix):
     matches = [name for name in archive.namelist() if name.replace("\\", "/").lower() == suffix]
     return archive.read(matches[0]).decode("utf-8", errors="replace") if matches else ""
@@ -214,15 +251,32 @@ def process_map(map_dir, index, total):
               "counts": {"roads": len(roads), "road_triangles": sum(len(r["triangles"]) for r in roads),
                          "statics_classified": classified, "statics_unclassified": len(statics) - classified,
                          "vegetation": len(vegetation)}}
-    destination = OUT / name / "obstructions.json"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(output, indent=2) + "\n", encoding="ascii")
-    print(f"  roads={len(roads)} statics={len(statics)} classified={classified} vegetation={len(vegetation)} errors={errors}")
+    if errors:
+        print("  error: extraction failed; existing obstruction artifact was not replaced")
+        return False, errors
+    destination = OUT / name / "obstructions.json.gz"
+    uncompressed, compressed = write_obstruction_artifact(destination, output)
+    print(f"  uncompressed_bytes={uncompressed} compressed_bytes={compressed} "
+          f"roads={len(roads)} statics={len(statics)} classified={classified} "
+          f"vegetation={len(vegetation)} errors={errors}")
     return True, errors
 
 
 def main():
-    maps = sorted(path for path in RAW.iterdir() if path.is_dir() and path.name not in EXCLUDED and (path / "server.zip").exists())
+    requested = sys.argv[1:]
+    if requested and any(not name or not re.fullmatch(r"[a-z0-9_]+", name) for name in requested):
+        print("error: map selections must be non-empty lowercase map names")
+        return 1
+    available = {path.name: path for path in RAW.iterdir()
+                 if path.is_dir() and path.name not in EXCLUDED and (path / "server.zip").exists()}
+    if requested:
+        unknown = [name for name in requested if name not in available]
+        if unknown:
+            print("error: unknown or unavailable map: " + ", ".join(unknown))
+            return 1
+        maps = [available[name] for name in requested]
+    else:
+        maps = [available[name] for name in sorted(available)]
     processed = 0
     errors = 0
     for index, map_dir in enumerate(maps, 1):
