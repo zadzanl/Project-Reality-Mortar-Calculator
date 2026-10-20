@@ -129,6 +129,26 @@ def test_sample_quantized_arrival_preserves_unreachable_representation():
                                    4 * CELL, CELL) is None
 
 
+def test_bridge_provenance_reports_candidate_deck_cells():
+    terrain = {"bridge_mask": np.array([[0, 2], [0, 0]], dtype=np.uint8)}
+    assert bff.bridge_provenance(terrain) == {
+        "candidate_policy": "candidate_permitted",
+        "status": "candidates",
+        "source": "terrain artifact bridge_mask",
+        "unverified": True,
+    }
+
+
+def test_bridge_provenance_absent_for_all_zero_mask():
+    terrain = {"bridge_mask": np.zeros((4, 4), dtype=np.uint8)}
+    assert bff.bridge_provenance(terrain) is None
+
+
+def test_bridge_provenance_absent_without_mask_key():
+    assert bff.bridge_provenance({"rows": 4, "cols": 4}) is None
+    assert bff.bridge_provenance(None) is None
+
+
 def test_layer_team_sources_follow_cp_initial_owner():
     layer = {
         "control_points": [
@@ -332,10 +352,46 @@ def test_v2_normal_generation_filters_selected_sources_and_keeps_classes(tmp_pat
     assert json.loads((generation / "team1" / "car.json").read_text(encoding="ascii"))["build_id"] == manifest["build_id"]
 
 
+def test_v2_sidecars_advertise_bridge_only_when_mask_has_cells(tmp_path, monkeypatch):
+    _write_fixture_map(tmp_path, "fixture_bridge")
+    _write_fixture_map(tmp_path, "fixture_no_bridge")
+    bridge_map = tmp_path / "fixture_bridge"
+    terrain = bridge_map / "terrain"
+    sidecar_path = terrain / "sidecar.json"
+    sidecar = json.loads(sidecar_path.read_text(encoding="ascii"))
+    sidecar["format_version"] = "1.1"
+    sidecar_path.write_text(json.dumps(sidecar), encoding="ascii")
+    mask = np.zeros((16, 16), dtype="u1")
+    mask[8, 8] = 2
+    mask.tofile(terrain / "bridge_mask.bin")
+    doc = json.loads((bridge_map / "gamelayers.json").read_text(encoding="ascii"))
+    doc["layers"][0]["vehicle_spawners"] = [
+        {"name": "car_a", "team": 1, "templates": {"1": "car_ok", "2": "car_ok"},
+         "control_point_id": 1, "x": 8.0, "y": 8.0},
+    ]
+    (bridge_map / "gamelayers.json").write_text(json.dumps(doc), encoding="ascii")
+    catalog = {"format_version": "2.0", "vehicles": {
+        "car_ok": {"product_id": "car", "eligibility": "eligible", "max_speed_ms": 10},
+    }}
+    monkeypatch.setattr(bff, "OUT", tmp_path)
+    assert bff.process_map_v2("fixture_bridge", 4.0, "test", catalog)
+    assert bff.process_map_v2("fixture_no_bridge", 4.0, "test", catalog)
+
+    def sidecar_for(name, relative):
+        flow = tmp_path / name / "flow" / "gpm_cq_64"
+        manifest = json.loads((flow / "class_manifest.json").read_text(encoding="ascii"))
+        return json.loads((flow / manifest["generation"] / relative).read_text(encoding="ascii"))
+
+    for relative in ("team1/infantry.json", "team1/car.json"):
+        block = sidecar_for("fixture_bridge", relative)["bridge"]
+        assert block["unverified"] is True
+        assert block["status"] == "candidates"
+    assert "bridge" not in sidecar_for("fixture_no_bridge", "team1/infantry.json")
+
+
 def test_v2_catalog_is_required_for_v2_generation():
     with pytest.raises(ValueError, match="format_version 2.0"):
         bff.process_map_v2("missing", 1.0, "test", {"format_version": "1.0", "vehicles": {}})
-
 
 def test_v2_build_id_changes_with_layer_and_movement_inputs():
     catalog = {"format_version": "2.0", "vehicles": {}}

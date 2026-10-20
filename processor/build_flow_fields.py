@@ -569,6 +569,17 @@ def quantize_field(field):
     return out, quantum
 
 
+def bridge_provenance(terrain):
+    """Return the sidecar bridge block, or None when no deck cells exist."""
+    mask = (terrain or {}).get("bridge_mask")
+    if mask is None or not bool((mask > 0).any()):
+        return None
+    return {"candidate_policy": "candidate_permitted",
+            "status": "candidates",
+            "source": "terrain artifact bridge_mask",
+            "unverified": True}
+
+
 def write_field(flow_dir, team, agent_class, field, terrain, speed_ms,
                 speed_provenance, source_count, dropped_count):
     quantized, quantum = quantize_field(field)
@@ -905,6 +916,7 @@ def process_map(map_name, infantry_speed, infantry_prov, vehicles, vehicle_sourc
 
 def _write_v2_field(root, team, class_id, field, terrain, speed, provenance,
                     source_count, dropped_count, map_name, layer_id, build_id,
+                    extra=None,
 ):
     write_field(root, team, class_id, field, terrain, speed, provenance,
                 source_count, dropped_count)
@@ -913,6 +925,8 @@ def _write_v2_field(root, team, class_id, field, terrain, speed, provenance,
     sidecar.update({"format_version": "2.0", "map": map_name,
                     "layer": layer_id, "build_id": build_id,
                     "status": "available"})
+    if extra:
+        sidecar.update(extra)
     sidecar_path.write_text(json.dumps(sidecar, indent=1) + "\n", encoding="ascii")
 
 
@@ -925,6 +939,7 @@ def process_map_v2(map_name, infantry_speed, infantry_prov, catalog):
     terrain_dir = map_dir / "terrain"
     terrain = {"infantry": load_terrain_artifact(terrain_dir, profile="infantry"),
                "land": load_terrain_artifact(terrain_dir, profile="wheeled_vehicle")}
+    bridge = bridge_provenance(terrain["land"])
     # Include masks, costs, diagnostics and provenance, not only configuration:
     terrain_hashes = {path.relative_to(terrain_dir).as_posix(): _sha256(path)
                       for path in sorted(terrain_dir.rglob("*")) if path.is_file()}
@@ -952,7 +967,8 @@ def process_map_v2(map_name, infantry_speed, infantry_prov, catalog):
                                     terrain["infantry"]["cell_size_m"])
                 _write_v2_field(work, team, "infantry", field, terrain["infantry"],
                                 infantry_speed, infantry_prov, len(cells), dropped,
-                                map_name, layer_id, build_id)
+                                map_name, layer_id, build_id,
+                                extra={"bridge": bridge} if bridge else None)
                 quantized, quantum = quantize_field(field)
                 class_fields["infantry"][team]["infantry"] = (quantized, quantum,
                                                                terrain["infantry"]["cell_size_m"])
@@ -1026,6 +1042,8 @@ def process_map_v2(map_name, infantry_speed, infantry_prov, catalog):
                     prov["water_component_cells"] = synthetic_component_size
                 if class_id == "helicopter":
                     prov["model_parameters"] = helicopter
+                if bridge is not None:
+                    prov["bridge"] = bridge
                 _write_v2_field(work, team, class_id, field, terrain["land"], speed,
                                 json.dumps(prov, sort_keys=True), len(entries), 0,
                                 map_name, layer_id, build_id)
