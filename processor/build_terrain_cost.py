@@ -4,7 +4,7 @@
 ROLE: Maintainer-only CLI tool. End users never run this script.
 INPUTS:
     - processed_maps/<map>/heightmap.json.gz (elevation data)
-    - processed_maps/<map>/obstructions.json (road and static object footprints)
+    - processed_maps/<map>/obstructions.json.gz (preferred; plain obstructions.json is legacy fallback)
     - processor/terrain_params.json (traversability physics parameters)
 OUTPUTS:
     - processed_maps/<map>/terrain/sidecar.json (grid geometry, origin, hashes)
@@ -19,6 +19,7 @@ HOW TO RUN:
 DID IT WORK CHECK:
     Prints 'grid=... cell=... roads=... water=... blocked=...' and writes terrain/ files.
 """
+import gzip
 import hashlib
 import json
 import math
@@ -33,13 +34,14 @@ import numpy as np
 from terrain_features import (MAX_ROUGHNESS_WINDOW_M, compute_features,
                               load_heightmap, sample_spacing, samples_to_meters,
                               to_repository_orientation)
+from terrain_artifact import (BLOCKED, quantize_continuous_grid,
+                              dequantize_continuous_grid, terrain_generation_id)
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "raw_map_data"
 OUT = ROOT / "processed_maps"
 CONFIG_PATH = Path(__file__).resolve().parent / "terrain_params.json"
 EXCLUDED = {"the_falklands"}
-BLOCKED = -1.0
 
 # Decal-class segments are surface decorations, not drivable geometry (3.8).
 DECAL_RE = re.compile(r"stain|decal|parkinglot|oilstain", re.I)
@@ -52,6 +54,19 @@ CLASS_NAMES = {
     4: "extreme_slope",
     5: "water",
     6: "water_candidate",
+    7: "bridge_deck",
+}
+BRIDGE_DECK_CLASS = 7
+
+DIAGNOSTIC_DTYPES = {
+    "elevation_mean": "<u2",
+    "slope_deg_max": "<u2",
+    "edge_rise_m_max": "<u2",
+    "edge_grade_max": "<u2",
+    "slope_deg_mean": "u1",
+    "roughness_m_mean": "u1",
+    "static_multiplier": "u1",
+    "vegetation_dense": "u1",
 }
 WATER_NONE = 0
 WATER_CONFIRMED = 1
@@ -399,25 +414,39 @@ def classify(agg, water, static_mult, blocked, step_max_m, smooth_slope_deg,
 
 def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_counts,
                     vegetation_dense_count, costs, config, metadata, features,
-                    diagnostics):
+                    diagnostics, obstruction_source, bridge_mask=None,
+                    existing_bridges=None):
     """Write the artifact set (3.1). No timestamps: determinism is required."""
     terrain_dir = OUT / map_name / "terrain"
     terrain_dir.mkdir(parents=True, exist_ok=True)
     (terrain_dir / "road_mask.bin").write_bytes(road_mask.astype(np.uint8).tobytes())
     (terrain_dir / "water.bin").write_bytes(water_mask.astype(np.uint8).tobytes())
+    if bridge_mask is not None:
+        (terrain_dir / "bridge_mask.bin").write_bytes(bridge_mask.astype(np.uint8).tobytes())
+
     diagnostic_info = {}
+    top_quantization = {}
     for name, array in diagnostics.items():
         filename = name + ".bin"
-        (terrain_dir / filename).write_bytes(array.astype("<f4").tobytes())
+        target_dtype = DIAGNOSTIC_DTYPES.get(name, "<u2")
+        raw, quant = quantize_continuous_grid(array, target_dtype, sentinel=None)
+        (terrain_dir / filename).write_bytes(raw.tobytes())
         diagnostic_info[name] = {
-            "file": filename, "dtype": "<f4",
-            "min": float(array.min()), "max": float(array.max()),
+            "file": filename,
+            "dtype": quant["dtype"],
+            "offset": quant["offset"],
+            "scale": quant["scale"],
+            "min": quant["min"],
+            "max": quant["max"],
         }
+        top_quantization[filename] = quant
+
     for profile_name, (cost, classes, profile_info) in costs.items():
         profile_dir = terrain_dir / profile_name
         profile_dir.mkdir(exist_ok=True)
-        (profile_dir / "cost.bin").write_bytes(cost.astype("<f4").tobytes())
-        (profile_dir / "classes.bin").write_bytes(classes.tobytes())
+        raw_cost, cost_quant = quantize_continuous_grid(cost, "<u2", sentinel=BLOCKED)
+        (profile_dir / "cost.bin").write_bytes(raw_cost.tobytes())
+        (profile_dir / "classes.bin").write_bytes(classes.astype(np.uint8).tobytes())
         histogram = {CLASS_NAMES[k]: int((classes == k).sum()) for k in sorted(CLASS_NAMES)}
         profile_sidecar = {
             "profile": profile_name,
@@ -428,9 +457,14 @@ def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_c
                 "max": float(cost[cost != BLOCKED].max()) if (cost != BLOCKED).any() else None,
                 "blocked_fraction": profile_info["blocked_cells"] / float(cost.size),
             },
+            "quantization": {
+                "cost.bin": cost_quant,
+            },
         }
         (profile_dir / "sidecar.json").write_text(
             json.dumps(profile_sidecar, indent=2) + "\n", encoding="ascii")
+        top_quantization[profile_name + "/cost.bin"] = cost_quant
+
     config_bytes = json.dumps(config, sort_keys=True, separators=(",", ":"),
                               allow_nan=False).encode("ascii")
     metadata_source = metadata.get("heightmap_size_source", "")
@@ -440,11 +474,21 @@ def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_c
                   else "unverified_legacy_metadata"),
         "source": metadata_source or "no authoritative heightdata.con provenance recorded",
     }
+    units = {
+        "cost": "multiplier of base traversal time; float32 little-endian; -1.0 = blocked",
+        "classes": CLASS_NAMES,
+        "water": {"0": "none", "1": "confirmed", "2": "candidate"},
+        "road_mask": "uint8; 1 = explicit road member (separate from terrain class)",
+    }
+    if bridge_mask is not None:
+        units["bridge_mask"] = "uint8; 0 none, 1 confirmed, 2 candidate/unverified"
+
     sidecar = {
         "map_name": map_name,
-        "format_version": "1.0",
+        "format_version": "1.2",
         "artifact": "terrain_cost",
         "blocked_sentinel": BLOCKED,
+        "quantization": top_quantization,
         "diagnostics": diagnostic_info,
         "methods": {
             "elevation": "pixel_value / 65535.0 * height_scale",
@@ -475,12 +519,7 @@ def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_c
             "degraded_source_resolution": grid["degraded"],
             "cropped_edge_samples": grid["remainder_samples"],
         },
-        "units": {
-            "cost": "multiplier of base traversal time; float32 little-endian; -1.0 = blocked",
-            "classes": CLASS_NAMES,
-            "water": {"0": "none", "1": "confirmed", "2": "candidate"},
-            "road_mask": "uint8; 1 = explicit road member (separate from terrain class)",
-        },
+        "units": units,
         "water": {
             "sea_level_m": metadata.get("sea_level_m"),
             "confirmed_cells": int((water_mask == WATER_CONFIRMED).sum()),
@@ -507,14 +546,19 @@ def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_c
             "heightmap": "processed_maps/%s/heightmap.json.gz" % map_name,
             "metadata": "processed_maps/%s/metadata.json" % map_name,
             "metadata_verification": metadata_verification,
-            "obstructions": "processed_maps/%s/obstructions.json" % map_name,
+            "obstructions": ("processed_maps/%s/%s" % (map_name, obstruction_source)
+                             if obstruction_source else None),
             "orientation": "terrain_features.to_repository_orientation; matches textured minimap and contour convention",
             "movement_thresholds": "see config.values provenance strings; uncalibrated defaults unless labeled",
         },
         "profiles": sorted(costs.keys()),
     }
-    from terrain_artifact import terrain_generation_id
+    if bridge_mask is not None and existing_bridges is not None:
+        sidecar["bridges"] = existing_bridges
+
     filenames = ["road_mask.bin", "water.bin"]
+    if bridge_mask is not None:
+        filenames.append("bridge_mask.bin")
     filenames += [info["file"] for info in diagnostic_info.values()]
     filenames += [name + "/" + filename for name in sorted(costs)
                   for filename in ("cost.bin", "classes.bin", "sidecar.json")]
@@ -524,6 +568,21 @@ def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_c
     sidecar["generation_id"] = terrain_generation_id(sidecar)
     (terrain_dir / "sidecar.json").write_text(
         json.dumps(sidecar, indent=2, allow_nan=False) + "\n", encoding="ascii")
+
+
+def load_obstructions(map_dir):
+    """Load gzip-first obstruction data, retaining legacy and missing behavior."""
+    for filename in ("obstructions.json.gz", "obstructions.json"):
+        path = Path(map_dir) / filename
+        if path.exists():
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt", encoding="ascii") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                raise ValueError("obstruction artifact must contain a JSON object")
+            return {"roads": data.get("roads", []), "statics": data.get("statics", []),
+                    "vegetation": data.get("vegetation", [])}, filename
+    return {"roads": [], "statics": [], "vegetation": []}, None
 
 
 def process_map(map_name, index, total, config):
@@ -583,20 +642,16 @@ def process_map(map_name, index, total, config):
         fraction = (water_blocks == value).mean(axis=(1, 3))
         water_grid[fraction >= 0.5] = value
 
-    obstructions_path = map_dir / "obstructions.json"
-    roads, statics, vegetation = [], [], []
-    if obstructions_path.exists():
-        obstructions = json.loads(obstructions_path.read_text(encoding="utf-8"))
-        roads = obstructions.get("roads", [])
-        statics = obstructions.get("statics", [])
-        vegetation = obstructions.get("vegetation", [])
-    else:
-        print("  warning: no obstructions.json; roads/statics/vegetation empty")
+    obstructions, obstruction_source = load_obstructions(map_dir)
+    roads, statics, vegetation = (obstructions["roads"], obstructions["statics"],
+                                  obstructions["vegetation"])
+    if obstruction_source is None:
+        print("  warning: no obstructions.json.gz or obstructions.json; roads/statics/vegetation empty")
     road_mask, kept, filtered = rasterize_roads(roads, grid["cells"], grid["cells"], grid["cell_m"])
     coverage = road_coverage(map_name, kept)
     coverage["segments_kept"] = kept
     coverage["segments_filtered_decal"] = filtered
-    coverage["obstruction_source"] = "present" if obstructions_path.exists() else "missing"
+    coverage["obstruction_source"] = obstruction_source or "missing"
     if filtered:
         print("  filtered %d decal-class road segments" % filtered)
 
@@ -609,20 +664,55 @@ def process_map(map_name, index, total, config):
         config_value(config, "vegetation", "density_radius_m"),
         config_value(config, "vegetation", "dense_count"))
 
+    terrain_dir = map_dir / "terrain"
+    bridge_mask_path = terrain_dir / "bridge_mask.bin"
+    sidecar_path = terrain_dir / "sidecar.json"
+    bridge_mask = None
+    existing_bridges = None
+    if bridge_mask_path.is_file() and sidecar_path.is_file():
+        try:
+            old_sidecar = json.loads(sidecar_path.read_text(encoding="ascii"))
+            if "bridges" in old_sidecar:
+                expected_bytes = grid["cells"] * grid["cells"]
+                if bridge_mask_path.stat().st_size == expected_bytes:
+                    bridge_mask = np.fromfile(bridge_mask_path, dtype=np.uint8).reshape(
+                        (grid["cells"], grid["cells"]))
+                    existing_bridges = old_sidecar["bridges"]
+        except Exception as e:
+            print("  warning: could not read existing bridge data: %s" % e)
+            bridge_mask = None
+            existing_bridges = None
+
     vehicle_passable = None
     if "wheeled_vehicle" in config["profiles"]:
         vehicle_base_cost, _, _ = compute_cost(
             agg, water_grid, road_mask, static_mult, dense, config,
             "wheeled_vehicle")
+        if bridge_mask is not None:
+            vehicle_base_cost[bridge_mask > 0] = 1.0
         vehicle_passable = vehicle_base_cost > 0
     costs = {}
     for profile_name in config["profiles"]:
-        costs[profile_name] = compute_cost(agg, water_grid, road_mask, static_mult,
+        cost, classes, info = compute_cost(agg, water_grid, road_mask, static_mult,
                                            dense, config, profile_name)
+        if bridge_mask is not None:
+            if profile_name == "wheeled_vehicle":
+                water_off_deck = (water_grid == WATER_CONFIRMED) & (bridge_mask == 0)
+                cost[water_off_deck] = BLOCKED
+                classes[water_off_deck] = 4
+            cost[bridge_mask > 0] = 1.0
+            classes[bridge_mask > 0] = BRIDGE_DECK_CLASS
+            info["blocked_cells"] = int((cost == BLOCKED).sum())
+            if existing_bridges and "candidate_policy" in existing_bridges:
+                info["bridge_policy"] = existing_bridges["candidate_policy"]
+            elif "bridges" in config and "bridge_policy" in config["bridges"]:
+                info["bridge_policy"] = config["bridges"]["bridge_policy"]
+        costs[profile_name] = (cost, classes, info)
     write_artifacts(map_name, grid, water_grid, road_mask, coverage, statics_counts,
                     dense_count_cells, costs, config, metadata, features,
                     dict(agg, static_multiplier=static_mult,
-                        vegetation_dense=dense.astype(np.float64)))
+                        vegetation_dense=dense.astype(np.float64)), obstruction_source,
+                    bridge_mask=bridge_mask, existing_bridges=existing_bridges)
     blocked_summary = {name: info["blocked_cells"] for name, (_, _, info) in costs.items()}
     print("  grid=%dx%d cell=%.1fm roads=%d(filtered=%d) water=%d/%d statics=%s dense_veg=%d blocked=%s"
           % (grid["cells"], grid["cells"], grid["cell_m"], kept, filtered,

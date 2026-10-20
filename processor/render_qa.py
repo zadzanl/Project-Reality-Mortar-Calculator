@@ -5,7 +5,7 @@ ROLE: Maintainer-only diagnostics CLI tool. End users never run this script.
 INPUTS:
     - processed_maps/<map>/minimap.png (base map texture)
     - processed_maps/<map>/terrain/ (cost grids from build_terrain_cost.py)
-    - processed_maps/<map>/obstructions.json (road & static geometry)
+    - processed_maps/<map>/obstructions.json.gz (preferred; plain obstructions.json is legacy fallback)
 OUTPUTS:
     - openspec/.../qa_terrain_<map>.png (terrain classes and road overlay)
     - openspec/.../qa_obstructions_<map>.png (obstruction geometry overlay)
@@ -17,6 +17,7 @@ DID IT WORK CHECK:
     Prints output PNG paths and saves rendered overlays.
 """
 import argparse
+import gzip
 import json
 from pathlib import Path
 import sys
@@ -45,6 +46,7 @@ COLORS_TERRAIN = {
     4: (220, 20, 20, 190),
     5: (30, 100, 220, 180),
     6: (80, 160, 240, 150),
+    7: (180, 80, 220, 200),
 }
 # Compatibility alias for test_terrain_cost.py
 COLORS = COLORS_TERRAIN
@@ -61,6 +63,21 @@ COLORS_OBSTRUCTIONS = {
 
 DEFAULT_TERRAIN_MAPS = ("asad_khal", "adak", "muttrah_city_2")
 DEFAULT_OBSTRUCTION_MAPS = ("asad_khal", "fools_road", "muttrah_city_2", "belyaevo", "adak")
+
+
+def load_obstructions(map_dir):
+    """Load gzip-first obstruction data and retain the legacy plain fallback."""
+    for filename in ("obstructions.json.gz", "obstructions.json"):
+        path = Path(map_dir) / filename
+        if path.exists():
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt", encoding="ascii") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                raise ValueError("obstruction artifact must contain a JSON object")
+            return {"roads": data.get("roads", []), "statics": data.get("statics", []),
+                    "vegetation": data.get("vegetation", []), "counts": data.get("counts", {})}, filename
+    return {"roads": [], "statics": [], "vegetation": [], "counts": {}}, None
 
 
 def _point(value, map_size, width):
@@ -106,7 +123,7 @@ def render_obstructions(map_name):
     """Render minimap and extracted obstruction geometry (roads, statics, vegetation)."""
     directory = ROOT / "processed_maps" / map_name
     metadata = json.loads((directory / "metadata.json").read_text(encoding="utf-8"))
-    data = json.loads((directory / "obstructions.json").read_text(encoding="utf-8"))
+    data, _source = load_obstructions(directory)
     base = Image.open(directory / "minimap.png").convert("RGBA")
     width, height = base.size
     map_size = float(metadata["map_size"])

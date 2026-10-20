@@ -214,8 +214,8 @@ def test_compressed_pipeline_coverage_coarse_grid_and_repeatable_bytes(
     (map_dir / "metadata.json").write_text(json.dumps(metadata), encoding="ascii")
     with gzip.open(map_dir / "heightmap.json.gz", "wt", encoding="ascii") as handle:
         json.dump({"resolution": 9, "data": [4000] * 81}, handle)
-    (map_dir / "obstructions.json").write_text(
-        json.dumps({"roads": [], "statics": [], "vegetation": []}), encoding="ascii")
+    with gzip.open(map_dir / "obstructions.json.gz", "wt", encoding="ascii") as handle:
+        json.dump({"roads": [], "statics": [], "vegetation": []}, handle)
     with zipfile.ZipFile(raw / "demo" / "server.zip", "w") as archive:
         archive.writestr("Roads/compiledroads.con",
                          "Object.create road_a" if road_references else "")
@@ -226,6 +226,7 @@ def test_compressed_pipeline_coverage_coarse_grid_and_repeatable_bytes(
     assert {"sidecar.json", "road_mask.bin", "water.bin",
             "infantry/cost.bin", "infantry/classes.bin", "infantry/sidecar.json"} <= set(first)
     sidecar = json.loads(first["sidecar.json"])
+    assert sidecar["provenance"]["obstructions"].endswith("obstructions.json.gz")
     assert set(sidecar["diagnostics"]) == {
         "slope_deg_mean", "slope_deg_max", "edge_rise_m_max", "edge_grade_max",
         "roughness_m_mean", "elevation_mean", "static_multiplier", "vegetation_dense"}
@@ -236,8 +237,8 @@ def test_compressed_pipeline_coverage_coarse_grid_and_repeatable_bytes(
     assert sidecar["grid"]["degraded_source_resolution"] == (spacing > 4)
     assert sidecar["roads"]["state"] == (
         "missing_client_zip" if road_references else "no_road_definitions")
-    np.testing.assert_array_equal(np.frombuffer(first["infantry/cost.bin"], dtype="<f4"),
-                                  np.ones(cells * cells))
+    np.testing.assert_array_equal(np.frombuffer(first["infantry/cost.bin"], dtype="<u2"),
+                                  np.full(cells * cells, 65535, dtype="<u2"))
     assert first["road_mask.bin"] == bytes(cells * cells)
     assert first["water.bin"] == bytes(cells * cells)
     assert first["infantry/classes.bin"] == bytes([1]) * (cells * cells)
@@ -245,6 +246,26 @@ def test_compressed_pipeline_coverage_coarse_grid_and_repeatable_bytes(
     second = {path.relative_to(terrain_dir).as_posix(): path.read_bytes()
               for path in terrain_dir.rglob("*") if path.is_file()}
     assert second == first
+
+
+def test_obstruction_loader_plain_fallback_and_missing(tmp_path):
+    payload = {"roads": [{"name": "r"}], "statics": [], "vegetation": []}
+    map_dir = tmp_path / "map"
+    map_dir.mkdir()
+    (map_dir / "obstructions.json").write_text(json.dumps(payload), encoding="ascii")
+    loaded, source = terrain.load_obstructions(map_dir)
+    assert loaded == payload and source == "obstructions.json"
+    (map_dir / "obstructions.json").unlink()
+    loaded, source = terrain.load_obstructions(map_dir)
+    assert loaded == {"roads": [], "statics": [], "vegetation": []} and source is None
+
+
+def test_malformed_obstruction_does_not_become_empty(tmp_path):
+    map_dir = tmp_path / "map"
+    map_dir.mkdir()
+    (map_dir / "obstructions.json.gz").write_bytes(b"not gzip")
+    with pytest.raises((OSError, EOFError, ValueError)):
+        terrain.load_obstructions(map_dir)
 
 
 def test_raw_south_rows_reach_south_artifact_and_minimap(tmp_path, monkeypatch, config):
@@ -285,13 +306,13 @@ def test_raw_south_rows_reach_south_artifact_and_minimap(tmp_path, monkeypatch, 
 
     assert terrain.process_map("demo", 1, 1, config)
     artifact = load_terrain_artifact(map_dir / "terrain")
-    np.testing.assert_array_equal(artifact["diagnostics"]["elevation_mean"][:, 0],
-                                  [10, 10, 5, 0])
+    np.testing.assert_allclose(artifact["diagnostics"]["elevation_mean"][:, 0],
+                               [10, 10, 5, 0], atol=1e-3)
     np.testing.assert_array_equal(artifact["water"][:, 0], [0, 0, 1, 1])
     assert artifact["road_mask"][0, 0] == 1
     assert artifact["road_mask"].sum() == 1
-    assert artifact["costs"][0, 0] == pytest.approx(0.5)
-    assert artifact["costs"][-1, 0] == pytest.approx(8)
+    assert artifact["costs"][0, 0] == pytest.approx(0.5, abs=1e-3)
+    assert artifact["costs"][-1, 0] == pytest.approx(8, abs=1e-3)
     assert artifact["classes"][0, 0] == 1
     assert artifact["classes"][-1, 0] == 5
     assert artifact["grid"]["heightmap_orientation"] == (
@@ -306,3 +327,67 @@ def test_raw_south_rows_reach_south_artifact_and_minimap(tmp_path, monkeypatch, 
                 Image.new("RGBA", (1, 1), base_color),
                 Image.new("RGBA", (1, 1), qa.COLORS[category])).getpixel((0, 0))
             assert image.getpixel(pixel) == expected
+
+
+def test_bridge_deck_preservation_when_present(tmp_path, monkeypatch, config):
+    output = tmp_path / "processed"
+    raw = tmp_path / "raw"
+    map_dir = output / "bridge_demo"
+    terrain_dir = map_dir / "terrain"
+    terrain_dir.mkdir(parents=True)
+    (raw / "bridge_demo").mkdir(parents=True)
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config), encoding="ascii")
+    monkeypatch.setattr(terrain, "OUT", output)
+    monkeypatch.setattr(terrain, "RAW", raw)
+    monkeypatch.setattr(terrain, "CONFIG_PATH", config_path)
+
+    metadata = {"map_size": 16, "height_scale": 100.0, "sea_level_m": 0}
+    (map_dir / "metadata.json").write_text(json.dumps(metadata), encoding="ascii")
+
+    # 4x4 simulation cells (cells = 4)
+    cells = 4
+    with gzip.open(map_dir / "heightmap.json.gz", "wt", encoding="ascii") as handle:
+        json.dump({"resolution": 9, "data": [1000] * 81}, handle)
+    with gzip.open(map_dir / "obstructions.json.gz", "wt", encoding="ascii") as handle:
+        json.dump({"roads": [], "statics": [], "vegetation": []}, handle)
+
+    # Pre-existing bridge_mask.bin and sidecar.json with "bridges"
+    bridge_mask = np.zeros((cells, cells), dtype=np.uint8)
+    bridge_mask[1, 1] = 1  # confirmed bridge
+    bridge_mask[1, 2] = 2  # candidate bridge
+    bridge_mask.tofile(terrain_dir / "bridge_mask.bin")
+
+    old_bridges = {
+        "candidate_policy": "candidate_permitted",
+        "coverage": "candidates",
+        "crossings": [{"id": "b1", "status": "candidate"}]
+    }
+    old_sidecar = {
+        "format_version": "1.1",
+        "artifact": "terrain_cost",
+        "bridges": old_bridges,
+    }
+    (terrain_dir / "sidecar.json").write_text(json.dumps(old_sidecar), encoding="ascii")
+
+    assert terrain.process_map("bridge_demo", 1, 1, config)
+
+    # Verify bridge_mask.bin was preserved
+    assert (terrain_dir / "bridge_mask.bin").is_file()
+    preserved_mask = np.fromfile(terrain_dir / "bridge_mask.bin", dtype=np.uint8).reshape((cells, cells))
+    np.testing.assert_array_equal(preserved_mask, bridge_mask)
+
+    # Verify sidecar preserved bridges
+    sidecar = json.loads((terrain_dir / "sidecar.json").read_text(encoding="ascii"))
+    assert sidecar["format_version"] == "1.2"
+    assert sidecar["bridges"] == old_bridges
+    assert "bridge_mask" in sidecar["units"]
+
+    # Verify classes and cost for bridge deck cells
+    from terrain_artifact import load_terrain_artifact
+    artifact = load_terrain_artifact(terrain_dir, profile="infantry")
+    assert artifact["classes"][1, 1] == 7
+    assert artifact["classes"][1, 2] == 7
+    assert artifact["costs"][1, 1] == pytest.approx(1.0, abs=0.01)
+    assert artifact["costs"][1, 2] == pytest.approx(1.0, abs=0.01)
