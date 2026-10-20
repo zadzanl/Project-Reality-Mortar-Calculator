@@ -255,6 +255,39 @@ def rasterize_roads(roads, rows, cols, cell_m):
     return mask, kept, filtered
 
 
+def build_bridge_mask(roads, rows, cols, cell_m):
+    """Rasterize mesh-path-tagged bridge roads as candidate deck cells.
+
+    Value 2 means candidate/unverified: decoded geometry proves a bridge-named
+    mesh exists, not that the in-game deck collision or bank connectivity
+    matches. Never emit 1 (confirmed) here. Returns (mask, bridges) or
+    (None, None) when no road is tagged.
+    """
+    bridge_roads = [road for road in roads if road.get("bridge")]
+    if not bridge_roads:
+        return None, None
+    mask, _, _ = rasterize_roads(bridge_roads, rows, cols, cell_m)
+    bridge_mask = np.where(mask, 2, 0).astype(np.uint8)
+    crossings = []
+    for index, road in enumerate(bridge_roads, 1):
+        road_mask, _, _ = rasterize_roads([road], rows, cols, cell_m)
+        crossings.append({
+            "id": "bridge_%d" % index,
+            "status": "candidate",
+            "cells": int(road_mask.sum()),
+            "permitted": True,
+            "verdict": "unknown",
+        })
+    bridges = {
+        "candidate_policy": "candidate_permitted",
+        "coverage": "candidates",
+        "provenance": ("decoded compiled road mesh path contains 'bridge'; "
+                       "in-game deck collision and bank connectivity unverified"),
+        "crossings": crossings,
+    }
+    return bridge_mask, bridges
+
+
 def static_multiplier(statics, rows, cols, cell_m, footprints, building_mult):
     """Fixed-radius footprint proxy per heuristic class (3.4). Point placement
     is not a collision footprint (known ceiling); cells take the worst
@@ -428,7 +461,7 @@ def classify(agg, water, static_mult, blocked, step_max_m, smooth_slope_deg,
 def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_counts,
                     vegetation_dense_count, costs, config, metadata, features,
                     diagnostics, obstruction_source, bridge_mask=None,
-                    existing_bridges=None):
+                    existing_bridges=None, bridges=None):
     """Write the artifact set (3.1). No timestamps: determinism is required."""
     terrain_dir = OUT / map_name / "terrain"
     terrain_dir.mkdir(parents=True, exist_ok=True)
@@ -566,7 +599,9 @@ def write_artifacts(map_name, grid, water_mask, road_mask, roads_info, statics_c
         },
         "profiles": sorted(costs.keys()),
     }
-    if bridge_mask is not None and existing_bridges is not None:
+    if bridges is not None:
+        sidecar["bridges"] = bridges
+    elif bridge_mask is not None and existing_bridges is not None:
         sidecar["bridges"] = existing_bridges
 
     filenames = ["road_mask.bin", "water.bin"]
@@ -680,9 +715,10 @@ def process_map(map_name, index, total, config):
     terrain_dir = map_dir / "terrain"
     bridge_mask_path = terrain_dir / "bridge_mask.bin"
     sidecar_path = terrain_dir / "sidecar.json"
-    bridge_mask = None
+    bridge_mask, bridges_info = build_bridge_mask(
+        roads, grid["cells"], grid["cells"], grid["cell_m"])
     existing_bridges = None
-    if bridge_mask_path.is_file() and sidecar_path.is_file():
+    if bridge_mask is None and bridge_mask_path.is_file() and sidecar_path.is_file():
         try:
             old_sidecar = json.loads(sidecar_path.read_text(encoding="ascii"))
             if "bridges" in old_sidecar:
@@ -716,7 +752,9 @@ def process_map(map_name, index, total, config):
             cost[bridge_mask > 0] = 1.0
             classes[bridge_mask > 0] = BRIDGE_DECK_CLASS
             info["blocked_cells"] = int((cost == BLOCKED).sum())
-            if existing_bridges and "candidate_policy" in existing_bridges:
+            if bridges_info is not None:
+                info["bridge_policy"] = bridges_info["candidate_policy"]
+            elif existing_bridges and "candidate_policy" in existing_bridges:
                 info["bridge_policy"] = existing_bridges["candidate_policy"]
             elif "bridges" in config and "bridge_policy" in config["bridges"]:
                 info["bridge_policy"] = config["bridges"]["bridge_policy"]
@@ -725,7 +763,8 @@ def process_map(map_name, index, total, config):
                     dense_count_cells, costs, config, metadata, features,
                     dict(agg, static_multiplier=static_mult,
                         vegetation_dense=dense.astype(np.float64)), obstruction_source,
-                    bridge_mask=bridge_mask, existing_bridges=existing_bridges)
+                    bridge_mask=bridge_mask, existing_bridges=existing_bridges,
+                    bridges=bridges_info)
     blocked_summary = {name: info["blocked_cells"] for name, (_, _, info) in costs.items()}
     print("  grid=%dx%d cell=%.1fm roads=%d(filtered=%d) water=%d/%d statics=%s dense_veg=%d blocked=%s"
           % (grid["cells"], grid["cells"], grid["cell_m"], kept, filtered,

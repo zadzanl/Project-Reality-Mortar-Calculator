@@ -149,6 +149,22 @@ def test_explicit_roads_exclude_decals_and_keep_terrain_class(config):
     assert np.all(classes == 1)
 
 
+def test_tagged_bridge_road_produces_candidate_mask_value_2():
+    triangle = [[0, 0], [4, 0], [0, 4]]
+    tagged = [{"name": "road_dry_medium", "bridge": True, "triangles": [triangle]}]
+    mask, bridges = terrain.build_bridge_mask(tagged, 2, 2, 4.0)
+    assert mask is not None
+    assert mask[0, 0] == 2
+    assert not (mask == 1).any()
+    assert bridges["candidate_policy"] == "candidate_permitted"
+    assert bridges["coverage"] == "candidates"
+    assert bridges["crossings"] == [{
+        "id": "bridge_1", "status": "candidate", "cells": 1,
+        "permitted": True, "verdict": "unknown"}]
+    untagged = [{"name": "road_dry_medium", "triangles": [triangle]}]
+    assert terrain.build_bridge_mask(untagged, 2, 2, 4.0) == (None, None)
+
+
 def test_boundary_water_does_not_confirm_isolated_below_sea_depression():
     elevation = np.full((7, 7), 10.0)
     elevation[0:3, 1] = -1.0
@@ -431,3 +447,42 @@ def test_bridge_deck_preservation_when_present(tmp_path, monkeypatch, config):
     assert artifact["classes"][1, 2] == 7
     assert artifact["costs"][1, 1] == pytest.approx(1.0, abs=0.01)
     assert artifact["costs"][1, 2] == pytest.approx(1.0, abs=0.01)
+
+
+def test_process_map_writes_candidate_bridge_mask_and_sidecar(tmp_path, monkeypatch, config):
+    output = tmp_path / "processed"
+    raw = tmp_path / "raw"
+    map_dir = output / "bridge_demo"
+    map_dir.mkdir(parents=True)
+    (raw / "bridge_demo").mkdir(parents=True)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config), encoding="ascii")
+    monkeypatch.setattr(terrain, "OUT", output)
+    monkeypatch.setattr(terrain, "RAW", raw)
+    monkeypatch.setattr(terrain, "CONFIG_PATH", config_path)
+    (map_dir / "metadata.json").write_text(
+        json.dumps({"map_size": 16, "height_scale": 100.0, "sea_level_m": 0}),
+        encoding="ascii")
+    with gzip.open(map_dir / "heightmap.json.gz", "wt", encoding="ascii") as handle:
+        json.dump({"resolution": 9, "data": [1000] * 81}, handle)
+    with gzip.open(map_dir / "obstructions.json.gz", "wt", encoding="ascii") as handle:
+        json.dump({"roads": [
+            {"name": "road_dry_medium", "bridge": True,
+             "triangles": [[[0, 0], [4, 0], [0, 4]]]},
+            {"name": "road_dirt", "bridge": False,
+             "triangles": [[[8, 8], [12, 8], [8, 12]]]},
+        ], "statics": [], "vegetation": []}, handle)
+
+    assert terrain.process_map("bridge_demo", 1, 1, config)
+    terrain_dir = map_dir / "terrain"
+    mask = np.fromfile(terrain_dir / "bridge_mask.bin", dtype=np.uint8).reshape((4, 4))
+    assert mask[0, 0] == 2
+    assert not (mask == 1).any()
+    assert mask[2, 2] == 0
+    sidecar = json.loads((terrain_dir / "sidecar.json").read_text(encoding="ascii"))
+    assert sidecar["bridges"]["candidate_policy"] == "candidate_permitted"
+    assert sidecar["bridges"]["coverage"] == "candidates"
+    assert sidecar["bridges"]["crossings"][0]["status"] == "candidate"
+    assert sidecar["bridges"]["crossings"][0]["permitted"] is True
+    assert sidecar["bridges"]["crossings"][0]["verdict"] == "unknown"
+    assert sidecar["units"]["bridge_mask"].startswith("uint8")
