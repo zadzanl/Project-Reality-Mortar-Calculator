@@ -19,15 +19,9 @@ REM Copy web assets
 echo Copying web assets...
 xcopy /E /I /Y calculator\static www\static
 copy /Y calculator\templates\index.html www\
-xcopy /E /I /Y processed_maps www\processed_maps
 copy /Y mapsList.json www\
-
-REM Android aapt strips the .gz extension from packaged assets.
-REM To keep heightmaps compressed in the APK, rename *.gz -> *.gzip in www/.
-echo Renaming compressed heightmaps for Android packaging...
-for /r www\processed_maps %%F in (*.gz) do (
-	ren "%%F" "%%~nF.gzip"
-)
+python processor\package_runtime.py --source-root processed_maps --destination-root www\processed_maps --maps-manifest mapsList.json
+if ERRORLEVEL 1 exit /b %ERRORLEVEL%
 
 echo Web assets copied successfully!
 
