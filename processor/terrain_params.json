@@ -89,6 +89,10 @@
       "step_penalty_m": {
         "value": 1.0,
         "provenance": "uncalibrated default; edge rise above this adds a step cost, distinct from the diagnostic step_max_m threshold"
+      },
+      "ascent_rate_ms": {
+        "value": 1.5,
+        "provenance": "uncalibrated default; uphill climb term in build_flow_fields.solve_field, no verified v1.9 value"
       }
     },
     "wheeled_vehicle": {
@@ -107,6 +111,10 @@
       "step_penalty_m": {
         "value": 0.75,
         "provenance": "uncalibrated default; edge rise above this adds a step cost, distinct from the diagnostic step_max_m threshold"
+      },
+      "ascent_rate_ms": {
+        "value": 2.0,
+        "provenance": "uncalibrated default; uphill climb term in build_flow_fields.solve_field, no verified v1.9 value"
       }
     }
   },
@@ -142,6 +150,10 @@
     "step_max": {
       "value": 2.0,
       "provenance": "uncalibrated default; step cost ramps to this multiplier, combined with slope via max() so terrain is not double-charged"
+    },
+    "descent_factor": {
+      "value": 1.0,
+      "provenance": "neutral default; below 1 means downhill is faster"
     }
   },
   "materials": {

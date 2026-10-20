@@ -59,6 +59,61 @@ def test_land_diagonal_cannot_cut_between_blocked_orthogonal_cells():
     assert solve_field(costs, [(0, 0)], SPEED, CELL)[1, 1] == UNREACHABLE
 
 
+def test_solver_without_elevation_matches_pre_change_golden_output():
+    """AC-1: elevation=None reproduces the cost-only solver exactly.
+
+    Golden captured before the elevation change; float32 bytes hashed to
+    93c6e6bea00ae172e699a226966098a4576025ee43afab480652a1f06a78e930.
+    """
+    costs = np.array([
+        [1, 1, 1, 1, 1, 1],
+        [1, 2, 1, -1, 1, 1],
+        [1, 1, 1, 1, 1, 1],
+        [1, 1, -1, -1, 1, 1],
+        [1, 1, 1, 1, 2, 1],
+        [1, 1, 1, 1, 1, 1],
+    ], dtype=np.float32)
+    expected = np.array([
+        [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        [1.0, 2.1213202476501465, 2.4142136573791504, -1.0,
+         4.41421365737915, 4.0],
+        [2.0, 2.4142136573791504, 3.4142136573791504, 4.41421365737915,
+         3.4142136573791504, 3.0],
+        [3.0, 3.4142136573791504, -1.0, -1.0, 2.4142136573791504, 2.0],
+        [4.0, 4.41421365737915, 3.4142136573791504, 2.4142136573791504,
+         2.1213202476501465, 1.0],
+        [5.0, 4.0, 3.0, 2.0, 1.0, 0.0],
+    ], dtype=np.float32)
+    field = solve_field(costs, [(0, 0), (5, 5)], SPEED, CELL)
+    np.testing.assert_array_equal(field, expected)
+    assert field.dtype == np.float32
+
+
+def test_elevation_without_ascent_rate_matches_cost_only_solver():
+    costs = flat_costs(4, 4)
+    elevation = np.linspace(0.0, 30.0, 16, dtype=np.float32).reshape(4, 4)
+    assert np.array_equal(
+        solve_field(costs, [(0, 0)], SPEED, CELL, elevation=elevation),
+        solve_field(costs, [(0, 0)], SPEED, CELL))
+
+
+def test_uphill_traversal_costs_more_than_downhill():
+    """AC-4: the same edge is asymmetric when ascent_rate_ms is supplied."""
+    costs = flat_costs(1, 2)
+    elevation = np.array([[0.0, 10.0]], dtype=np.float32)
+    uphill = solve_field(costs, [(0, 0)], SPEED, CELL,
+                         elevation=elevation, ascent_rate_ms=2.0)
+    downhill = solve_field(costs, [(0, 1)], SPEED, CELL,
+                           elevation=elevation, ascent_rate_ms=2.0)
+    fast_down = solve_field(costs, [(0, 1)], SPEED, CELL,
+                            elevation=elevation, ascent_rate_ms=2.0,
+                            descent_factor=0.5)
+    assert uphill[0, 1] == pytest.approx(1.0 + 10.0 / 2.0)
+    assert downhill[0, 0] == pytest.approx(1.0)
+    assert uphill[0, 1] > downhill[0, 0]
+    assert fast_down[0, 0] == pytest.approx(0.5)
+
+
 def test_water_is_heavy_cost_never_blocked():
     costs = flat_costs()
     costs[:, 36:40] = 10.0  # water band spanning every row: no detour possible
@@ -392,7 +447,6 @@ def test_v2_sidecars_advertise_bridge_only_when_mask_has_cells(tmp_path, monkeyp
 def test_v2_catalog_is_required_for_v2_generation():
     with pytest.raises(ValueError, match="format_version 2.0"):
         bff.process_map_v2("missing", 1.0, "test", {"format_version": "1.0", "vehicles": {}})
-
 def test_v2_build_id_changes_with_layer_and_movement_inputs():
     catalog = {"format_version": "2.0", "vehicles": {}}
     movement = {"boat": {"min_water_area_m2": 1}}

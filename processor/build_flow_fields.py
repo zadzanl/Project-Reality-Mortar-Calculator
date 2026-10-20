@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # spawned worker processes inherit os.environ, so this works under spawn.
 OUT = Path(os.environ.get("PR_FLOW_OUT", str(ROOT / "processed_maps")))
 MOVEMENT_PARAMS = Path(__file__).resolve().parent / "movement_params.json"
+TERRAIN_PARAMS = Path(__file__).resolve().parent / "terrain_params.json"
 VEHICLE_SPEEDS = ROOT / "calculator" / "static" / "data" / "vehicle_speeds.json"
 EXCLUDED = {"the_falklands"}
 
@@ -46,7 +47,7 @@ UNREACHABLE = -1.0          # float32 field sentinel (matches terrain BLOCKED)
 QUANT_UNREACHABLE = 255     # shipped uint8 sentinel
 QUANT_CAP_S = 3600.0        # arrival times above this saturate (display window is 10 min)
 # Bump for solver/output changes; terrain bytes are hashed separately below.
-V2_PIPELINE_VERSION = "v2-4"
+V2_PIPELINE_VERSION = "v2-5"
 
 # Flow agent class -> terrain artifact profile.
 CLASS_PROFILE = {"infantry": "infantry", "vehicles": "wheeled_vehicle"}
@@ -92,6 +93,23 @@ def load_vehicle_catalog(path=None):
     """Load the complete catalog so v2 cannot silently consume a v1 file."""
     path = VEHICLE_SPEEDS if path is None else path
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def load_terrain_params(path=TERRAIN_PARAMS):
+    """Load traversability config; solver reads only ascent/descent keys."""
+    return json.loads(Path(path).read_text(encoding="ascii"))
+
+
+def profile_setting(params, profile_name, key):
+    """Return a profile value from terrain_params.json, or None if absent."""
+    entry = params.get("profiles", {}).get(profile_name, {}).get(key)
+    return entry["value"] if entry else None
+
+
+def multiplier_setting(params, key):
+    """Return a multiplier value from terrain_params.json, or None if absent."""
+    entry = params.get("multipliers", {}).get(key)
+    return entry["value"] if entry else None
 
 
 def product_sources(templates, vehicles):
@@ -353,12 +371,23 @@ def _nearest_passable(costs, row, col, max_ring=4):
     return None
 
 
-def solve_field(costs, sources, speed_ms, cell_size_m):
+def solve_field(costs, sources, speed_ms, cell_size_m,
+                elevation=None, ascent_rate_ms=None, descent_factor=1.0):
     """Earliest arrival seconds per cell from multiple sources.
 
     costs: float32 rows x cols, > 0 cost multiplier, -1 blocked.
     sources: list of (row, col) passable cells.
-    Edge traversal time = distance * mean(cost_a, cost_b) / speed.
+    elevation: optional rows x cols meters. When absent, behaviour is exactly
+    the old cost-only model. When present, an edge that climbs pays
+    max(0, dz) / ascent_rate_ms on top of the horizontal cost, and a
+    descending edge multiplies its horizontal cost by descent_factor.
+    ascent_rate_ms=None disables the climb term.
+
+    Edge traversal time = distance * mean(cost_a, cost_b) / speed,
+    plus the climb term and descent modifier described above.
+
+    Asymmetry is valid for Dijkstra: every edge weight stays non-negative,
+    and the algorithm never assumes w(a, b) == w(b, a).
 
     Heap pattern adapted from the CPython heapq priority-queue recipe
     (lazy deletion: stale entries are skipped on pop, never removed).
@@ -377,6 +406,11 @@ def solve_field(costs, sources, speed_ms, cell_size_m):
     """
     rows, cols_n = costs.shape
     cost = costs.ravel().astype(np.float64).tolist()
+    if elevation is not None:
+        elevation = np.asarray(elevation, dtype=np.float64)
+        if elevation.shape != costs.shape:
+            raise ValueError("elevation must match costs shape")
+        elevation = elevation.ravel().tolist()
     arrival = [math.inf] * (rows * cols_n)
     heap = []
     push = heapq.heappush
@@ -416,7 +450,14 @@ def solve_field(costs, sources, speed_ms, cell_size_m):
             cost_b = cost[idx + delta]
             if cost_b <= 0:
                 continue  # blocked
-            candidate = time_a + weight * (cost_a + cost_b)
+            horizontal = weight * (cost_a + cost_b)
+            if elevation is not None:
+                dz = elevation[idx + delta] - elevation[idx]
+                if ascent_rate_ms:
+                    horizontal += max(0.0, dz) / ascent_rate_ms
+                if dz < 0.0:
+                    horizontal *= descent_factor
+            candidate = time_a + horizontal
             if candidate < arrival[idx + delta]:
                 arrival[idx + delta] = candidate
                 push(heap, (candidate, idx + delta))
@@ -860,6 +901,10 @@ def process_map(map_name, infantry_speed, infantry_prov, vehicles, vehicle_sourc
     layers = json.loads(gamelayers_path.read_text(encoding="utf-8"))["layers"]
     terrain = {cls: load_terrain_artifact(terrain_dir, profile=profile)
                for cls, profile in CLASS_PROFILE.items()}
+    terrain_params = load_terrain_params()
+    infantry_ascent = profile_setting(terrain_params, "infantry", "ascent_rate_ms")
+    vehicle_ascent = profile_setting(terrain_params, "wheeled_vehicle", "ascent_rate_ms")
+    descent_factor = multiplier_setting(terrain_params, "descent_factor")
 
     fields_written = 0
     for layer in layers:
@@ -876,7 +921,9 @@ def process_map(map_name, infantry_speed, infantry_prov, vehicles, vehicle_sourc
                 terrain["infantry"]["cell_size_m"])
             if cells:
                 field = solve_field(terrain["infantry"]["costs"], cells,
-                                    infantry_speed, terrain["infantry"]["cell_size_m"])
+                                    infantry_speed, terrain["infantry"]["cell_size_m"],
+                                    terrain["infantry"]["diagnostics"].get("elevation_mean"),
+                                    infantry_ascent, descent_factor)
                 quantized, quantum = write_field(
                     flow_dir, team, "infantry", field, terrain["infantry"],
                     infantry_speed, infantry_prov, len(cells), dropped)
@@ -896,7 +943,9 @@ def process_map(map_name, infantry_speed, infantry_prov, vehicles, vehicle_sourc
                         terrain["vehicles"]["cell_size_m"])
                     if cells:
                         field = solve_field(terrain["vehicles"]["costs"], cells,
-                                            speed, terrain["vehicles"]["cell_size_m"])
+                                            speed, terrain["vehicles"]["cell_size_m"],
+                                            terrain["vehicles"]["diagnostics"].get("elevation_mean"),
+                                            vehicle_ascent, descent_factor)
                         quantized, quantum = write_field(
                             flow_dir, team, "vehicles", field,
                             terrain["vehicles"], speed, prov,
@@ -944,6 +993,11 @@ def process_map_v2(map_name, infantry_speed, infantry_prov, catalog):
     terrain_hashes = {path.relative_to(terrain_dir).as_posix(): _sha256(path)
                       for path in sorted(terrain_dir.rglob("*")) if path.is_file()}
     elevation = terrain["land"]["diagnostics"].get("elevation_mean")
+    infantry_elevation = terrain["infantry"]["diagnostics"].get("elevation_mean")
+    terrain_params = load_terrain_params()
+    infantry_ascent = profile_setting(terrain_params, "infantry", "ascent_rate_ms")
+    land_ascent = profile_setting(terrain_params, "wheeled_vehicle", "ascent_rate_ms")
+    descent_factor = multiplier_setting(terrain_params, "descent_factor")
     # Older test/legacy artifacts can still build the non-helicopter classes.
     # A real v2 regeneration must have elevation_mean for helicopter fields.
     movement = json.loads(MOVEMENT_PARAMS.read_text(encoding="ascii"))
@@ -964,7 +1018,8 @@ def process_map_v2(map_name, infantry_speed, infantry_prov, catalog):
                                              terrain["infantry"]["cell_size_m"])
             if cells:
                 field = solve_field(terrain["infantry"]["costs"], cells, infantry_speed,
-                                    terrain["infantry"]["cell_size_m"])
+                                    terrain["infantry"]["cell_size_m"],
+                                    infantry_elevation, infantry_ascent, descent_factor)
                 _write_v2_field(work, team, "infantry", field, terrain["infantry"],
                                 infantry_speed, infantry_prov, len(cells), dropped,
                                 map_name, layer_id, build_id,
@@ -1033,7 +1088,8 @@ def process_map_v2(map_name, infantry_speed, infantry_prov, catalog):
                     cells, dropped_count = prepare_sources(terrain["land"]["costs"], positions,
                                                             terrain["land"]["cell_size_m"])
                     field = solve_field(terrain["land"]["costs"], cells, speed,
-                                        terrain["land"]["cell_size_m"])
+                                        terrain["land"]["cell_size_m"],
+                                        elevation, land_ascent, descent_factor)
                 prov = {"source_spawners": entries, "dropped_sources": dropped,
                         "source_type": source_type, "speed_provenance": {
                             "calibrated": False, "text": "v2 catalog estimate; uncalibrated"}}
