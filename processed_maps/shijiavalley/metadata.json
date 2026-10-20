@@ -1,8 +1,8 @@
 {
   "map_name": "shijiavalley",
-  "map_size": 2048,
-  "height_scale": 300,
-  "grid_scale": 157.53846153846155,
+  "map_size": 4096,
+  "height_scale": 163.8375,
+  "grid_scale": 315.0769230769231,
   "heightmap_resolution": 1025,
   "processed_at": "2025-11-19T08:56:54.951411Z",
   "format_version": "1.0",
@@ -13,5 +13,6 @@
     "thin_interval_m": 5,
     "thick_interval_m": 15
   },
-  "sea_level_m": 18.5
+  "sea_level_m": 18.5,
+  "heightmap_size_source": "heightdata.con setHeightmapSize / setScale"
 }
