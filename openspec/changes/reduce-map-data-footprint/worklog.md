@@ -103,3 +103,65 @@ Reduce generated repository footprint without changing physics constants or heig
 
 ### Next gate
 - Review-004 must independently validate both required specialist dimensions and decide whether the baseline gate is approved. No obstruction compaction, terrain quantization, regeneration, cleanup, or packaging changes before an `APPROVED` verdict.
+
+## Revision 8 - 2026-10-18
+
+### Phase 1 hardening
+
+- Baseline gate hardening was independently reviewed as `APPROVED` in review identity `review-hardening-001` (review result returned in session; implementation evidence is `artifacts/implementation/impl-hardening-001.md`).
+- Focused baseline tests passed: `python -m pytest processor/tests/test_baseline.py -q -p no:cacheprovider` -> 30 passed.
+- Full unchanged baseline comparison passed with 0 exceedances and visible 8/8 coverage.
+
+### Phase 2 obstruction migration
+
+- Phase 2 implementation was independently reviewed as `APPROVED` in review identity `review-obstruction-001`.
+- Focused obstruction/terrain/QA tests passed: `python -m pytest processor/tests/test_obstruction_extraction.py processor/tests/test_terrain_cost.py processor/tests/test_render_qa.py -q -p no:cacheprovider` -> 31 passed.
+- Scoped `fields_of_kassel` extraction produced `obstructions.json.gz` with 4,461,220 compressed bytes and 34,267,681 compact JSON bytes; the retained 191,505,130-byte legacy artifact therefore measured 42.93x smaller after gzip.
+- Roads (284), road triangles (638,676), statics (19,889), and vegetation (24,610) matched exactly; all collection bounding boxes were within 0.1 m.
+- The legacy `obstructions.json` remains in place intentionally. Cleanup is deferred to its own phase.
+
+## Revision 9 - 2026-10-18
+
+### Phase 3 Terrain Grid Quantization Format 1.2 & Scoped 8-Map Verification
+
+- Tasks 3.1–3.4 implemented and verified:
+  - Quantization helpers `quantize_continuous_grid` and `dequantize_continuous_grid` in `processor/terrain_artifact.py`.
+  - Continuous diagnostic grids quantized to `<u2` (elevation, slope max, edge rise/grade max) and `u1` (slope mean, roughness, static mult, dense vegetation).
+  - Profile `cost.bin` quantized to `<u2` with `offset = -1.0` and `q = 0` reserved strictly for `BLOCKED = -1.0` sentinel.
+  - Multi-version loader in `processor/terrain_artifact.py` dynamically loads Formats 1.0, 1.1, and 1.2.
+  - Format 1.2 writer in `processor/build_terrain_cost.py` preserves `bridge_mask.bin` and sidecar bridge records on Format 1.1 maps (`shijiavalley` with 92 bridge deck cells, `albasrah_2`).
+- Safe pytest suite passed: `python -m pytest processor/tests/ --ignore=processor/tests/test_update_manifest.py -q -p no:cacheprovider` -> 203 passed (`exit 0`).
+- Node firing solution baseline passed: `node --test processor/tests/test_baseline_firing.mjs` -> 6 passed (`exit 0`).
+- Frontend test suite passed: `npm test` -> all passed (`exit 0`).
+- Scoped 8-map regeneration completed without errors across `adak`, `albasrah_2`, `muttrah_city_2`, `fields_of_kassel`, `ascheberg`, `korbach_offensive`, `road_to_damascus`, `shijiavalley`.
+- Regression check `python processor/baseline.py compare` against pre-change baseline anchor passed with **0 exceedances** (`artifacts/compare-phase3-8maps-report.json`).
+- Doubled-up independent victory audit passed:
+  - Victory Auditor 1 (`9c935f22-48ba-4618-b071-f35f50fd2a6a`): VICTORY CONFIRMED.
+  - Victory Auditor 2 (`7730f420-c045-4dda-ab5d-08c6d75beb67`): VICTORY CONFIRMED.
+- Scope containment verified: exactly 8 baseline maps updated; 77 other maps remain untouched; baseline script and anchor untampered.
+
+### Current gate
+
+- Phase 3 is complete. Tasks 4.1–5.4 (full 84-map regeneration and Phase 5 legacy file deletions / Android sync) remain blocked until explicit user GO.
+
+## Revision 10 - 2026-10-19
+
+### Runtime packaging phase
+
+- Implemented `processor/package_runtime.py` as a fail-closed Android base-package builder. It validates `mapsList.json`, rejects unsafe paths and ordinary source/destination symlink escapes, validates all selected source files before replacement, copies only metadata, one supported heightmap, optional minimaps, and opt-in contours, and excludes flow, terrain, obstruction, and QA artifacts.
+- Updated `build-android.bat`, `build-android.sh`, and `.github/workflows/build-release.yml` to call the helper. Recursive `processed_maps` copying and global `.gz` renaming were removed from these callers.
+- The helper now stages files and its audit manifest before publication, preserves the previous package on tested source/copy/audit/allocation/publication failures, rejects non-regular existing audit objects, and cleans helper-owned transaction artifacts.
+- Focused regression suite: `python -m pytest processor/tests/test_package_runtime.py -q -p no:cacheprovider` -> **26 passed**. Compilation and scoped whitespace checks passed.
+- Real checkout disposable-package probe: **85 maps**, **255 files**, **304,945,090 bytes**, base profile, zero missing optional minimaps. The temporary output was removed; `processed_maps/`, `raw_map_data/`, `www/`, and Android assets were not modified by this probe.
+- Security Assurance `security-packaging-003.md`: **PASS**. Integrated review `review-packaging-005.md`: **APPROVED**.
+
+### Explicit limits
+
+- The 304,945,090-byte figure is the staged base map-data payload, not a signed APK/AAB or Play download-size measurement.
+- Android build/sync, browser smoke, device/emulator runtime, full safe suite, full-map regeneration, baseline compare after regeneration, and legacy artifact deletion remain unverified.
+- Windows junction/reparse-point detection, concurrent TOCTOU protection, and crash consistency remain documented residual limits of the helper.
+
+### Next gate
+
+- User has now explicitly requested continuation after the environment restart. Before mutating generated data, perform a bounded read-only regeneration readiness check and preserve unrelated dirty flow-simulator work. Then execute Phase 4 per-map regeneration, baseline comparison, and size measurement only if the readiness check confirms the current checkout can run the pipeline safely.
+

@@ -10,16 +10,16 @@
 
 ## 2. Obstructions Compaction
 
-- [ ] 2.1 Change `extract_obstructions.py` to write `obstructions.json.gz` with separators `(',', ':')` and coordinates rounded to 0.1 m; report per-map uncompressed/compressed sizes. Verify on `fields_of_kassel` (182 MB pretty-printed): confirm >= 5x compressed reduction and record count/bbox equality within 0.1 m.
-- [ ] 2.2 Update all obstructions readers (terrain pipeline + any UI path found in 1.1) to decode gzip, reusing the `heightmap.js` pattern in the browser (native `DecompressionStream`, no new dependencies).
-- [ ] 2.3 Update `processor/tests/test_obstruction_extraction.py` for the new serialization and rerun the safe pytest suite.
+- [x] 2.1 Change `extract_obstructions.py` to write `obstructions.json.gz` with separators `(',', ':')` and coordinates rounded to 0.1 m; report per-map uncompressed/compressed sizes. Verify on `fields_of_kassel` (182 MB pretty-printed): confirm >= 5x compressed reduction and record count/bbox equality within 0.1 m.
+- [x] 2.2 Update all obstructions readers (terrain pipeline + any UI path found in 1.1) to decode gzip, reusing the `heightmap.js` pattern in the browser (native `DecompressionStream`, no new dependencies).
+- [x] 2.3 Update `processor/tests/test_obstruction_extraction.py` for the new serialization and rerun the safe pytest suite.
 
 ## 3. Terrain Grid Quantization (format 1.2)
 
-- [ ] 3.1 Add quantized serialization to `processor/terrain_artifact.py`: uint16 for thresholded grids (`slope_deg_max`, `edge_rise_m_max`, `edge_grade_max`, `elevation_mean`), uint8 for non-thresholded diagnostics, masks unchanged; per-grid `{dtype, offset, scale}` in the sidecar; `format_version: "1.2"`.
-- [ ] 3.2 Update the terrain loader to accept 1.0/1.1 (float32; 1.0 all-zero bridge mask) and 1.2 (dequantize via `offset + q * scale`, exact sentinel handling).
-- [ ] 3.3 Update `processor/build_terrain_cost.py` and `processor/build_flow_fields.py` to consume dequantized grids without recomputing terrain physics.
-- [ ] 3.4 Update `processor/tests/test_terrain_artifact.py` and `test_terrain_cost.py` for quantized round-trip (within scale/2, exact sentinels) and legacy-format loading; rerun the safe pytest suite.
+- [x] 3.1 Add quantized serialization to `processor/terrain_artifact.py`: uint16 for thresholded grids (`slope_deg_max`, `edge_rise_m_max`, `edge_grade_max`, `elevation_mean`), uint8 for non-thresholded diagnostics, masks unchanged; per-grid `{dtype, offset, scale}` in the sidecar; `format_version: "1.2"`.
+- [x] 3.2 Update the terrain loader to accept 1.0/1.1 (float32; 1.0 all-zero bridge mask) and 1.2 (dequantize via `offset + q * scale`, exact sentinel handling).
+- [x] 3.3 Update `processor/build_terrain_cost.py` and `processor/build_flow_fields.py` to consume dequantized grids without recomputing terrain physics.
+- [x] 3.4 Update `processor/tests/test_terrain_artifact.py` and `test_terrain_cost.py` for quantized round-trip (within scale/2, exact sentinels) and legacy-format loading; rerun the safe pytest suite.
 
 ## 4. Regenerate, Verify, Measure
 
