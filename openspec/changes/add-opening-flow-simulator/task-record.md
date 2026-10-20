@@ -532,3 +532,35 @@ Verification results:
 - The unfiltered processor command also collected the known unsafe `test_update_manifest.py` and failed during collection because `raw_map_data/manifest.json` is absent; this is documented in AGENTS.md and was not treated as a feature result.
 
 Bookkeeping: tasks 2.2 and 3.3 particle verification are marked complete with the evidence and limitations above. Android, documentation, full wrap-up, and AC-1 through AC-8 confirmation remain open. No commit was made.
+
+---
+
+## R20 - 2026-10-20 blocker remediation F1-F5 + elevation/bridge plan (orchestrated)
+
+User direction (verbatim):
+> Plan looks good. I'm trusting you to make the best decision in regards to implementation. I think solving F1 and F2 first are a definitely good starting step. Furthermore, fixing all blocker (all the way to F5) first, one-by-one, might be the best way forward.
+> I've switched your environment from Planning (previous) to Orchestration (current).
+> Make sure to extensively delegate and orchestrate the tasks with subagents when applicable and worthwhile (an implementation can be done by an isolated agent and benefits from fresh context).
+
+Scope (user-approved):
+- F1: regenerate stale dict-layer flow maps (5 of core 8; audit full corpus).
+- F2: shijiavalley metadata map_size 2048 -> 4096, rebuild gamelayers/terrain/flow.
+- F3: bridge deck producer (elevation-and-bridge-plan-001.md Phase 3).
+- F4: flow sidecar bridge provenance honesty (no mask -> no bridge claim).
+- F5: elevation step penalty + uphill/downhill asymmetry (plan Phases 1+2).
+- Then: plan Phase 3 rollout, Phase 4 ceiling doc, browser verification, docs.
+
+Constraints:
+- One finding at a time, in order. Review Orchestrator after each phase.
+- Never modify raw_map_data/ or raw_game_data/. No new dependencies.
+- Working tree carries uncommitted reduce-map-data-footprint changes; do not
+  commit, revert, or stash them. Commits only when explicitly directed.
+- shijiavalley is EXCLUDED from F1 regeneration; F2 rebuilds it end to end.
+- Paper trail: worklog.md updated after every phase, not once at the end.
+
+Known traps dispatched with briefs:
+- build_flow_fields.py --race-times-only uses the OLD dict-layer writer
+  (write_race_times -> race_times_document, format_version "1.0"). Using it
+  would reproduce F1. Full per-map generation only.
+- Windows staging rename PermissionError seen in prior corpus runs with
+  parallel workers; retry failed maps serially.
