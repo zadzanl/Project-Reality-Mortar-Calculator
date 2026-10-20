@@ -21,10 +21,11 @@ def test_flat_cost_is_passable_without_roads():
         "edge_grade_max", "roughness_m_mean")}
     config = {"profiles": {"infantry": {
         "max_slope_deg": {"value": 50}, "slope_full_penalty_deg": {"value": 30},
-        "step_max_m": {"value": 0.5}}},
+        "step_max_m": {"value": 0.5}, "step_penalty_m": {"value": 1.0}}},
         "multipliers": {key: {"value": value} for key, value in {
-            "slope_max": 4, "road": 1, "water": 8, "water_candidate": 1,
-            "vegetation_dense": 2, "roughness_max": 2}.items()},
+            "slope_max": 4, "step_max": 2, "road": 1, "water": 8,
+            "water_candidate": 1, "vegetation_dense": 2,
+            "roughness_max": 2}.items()},
         "grid": {"roughness_ref_m": {"value": 0.25},
                  "roughness_multiplier_enabled": {"value": 0},
                  "smooth_slope_deg": {"value": 6},
@@ -44,9 +45,10 @@ def config():
         "profiles": {"infantry": {
             "max_slope_deg": {"value": 45},
             "slope_full_penalty_deg": {"value": 30},
-            "step_max_m": {"value": 0.5}}},
+            "step_max_m": {"value": 0.5},
+            "step_penalty_m": {"value": 1.0}}},
         "multipliers": {key: {"value": value} for key, value in {
-            "slope_max": 4, "road": 0.5, "water": 8,
+            "slope_max": 4, "step_max": 2, "road": 0.5, "water": 8,
             "water_candidate": 1, "building": 5,
             "vegetation_dense": 2, "roughness_max": 2}.items()},
         "grid": {key: {"value": value} for key, value in {
@@ -60,6 +62,44 @@ def config():
                   "basin_margin_m": {"value": 0.1}},
         "footprints_m": {"building": {"value": 4}},
     }
+
+
+def _step_agg(shape, rise_m, slope_mean_deg=0.0):
+    agg = {key: np.zeros(shape) for key in (
+        "slope_deg_mean", "slope_deg_max", "edge_rise_m_max",
+        "edge_grade_max", "roughness_m_mean")}
+    agg["edge_rise_m_max"] = np.full(shape, rise_m)
+    agg["slope_deg_mean"] = np.full(shape, slope_mean_deg)
+    return agg
+
+
+def _cost_for_step(agg, config):
+    shape = agg["edge_rise_m_max"].shape
+    cost, _, _ = compute_cost(
+        agg, np.zeros(shape, dtype=np.uint8), np.zeros(shape, bool),
+        np.ones(shape), np.zeros(shape, bool), config, "infantry")
+    return cost
+
+
+def test_step_above_threshold_costs_more_than_small_step(config):
+    """AC-2: a ledge with low mean slope is priced by edge rise alone."""
+    small = _cost_for_step(_step_agg((1, 1), 0.5), config)
+    ledge = _cost_for_step(_step_agg((1, 1), 3.0), config)
+    assert small[0, 0] == pytest.approx(1.0)
+    assert ledge[0, 0] == pytest.approx(2.0)  # step_max multiplier
+    assert ledge[0, 0] > small[0, 0]
+
+
+def test_high_slope_and_small_step_is_not_double_charged(config):
+    """AC-3: max(slope, step), not slope * step.
+
+    slope 15 deg of a 30 deg full-penalty ramp -> 2.5x.
+    rise 1.5 m above a 1.0 m threshold -> 1.5x.
+    Multiplication would give 3.75x.
+    """
+    agg = _step_agg((1, 1), 1.5, slope_mean_deg=15.0)
+    cost = _cost_for_step(agg, config)
+    assert cost[0, 0] == pytest.approx(2.5)
 
 
 @pytest.mark.parametrize("geometry", ["step", "ridge"])

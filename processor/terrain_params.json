@@ -85,6 +85,10 @@
       "step_max_m": {
         "value": 0.5,
         "provenance": "uncalibrated default, no verified v1.9 value; blurred at 2-4 m source resolution"
+      },
+      "step_penalty_m": {
+        "value": 1.0,
+        "provenance": "uncalibrated default; edge rise above this adds a step cost, distinct from the diagnostic step_max_m threshold"
       }
     },
     "wheeled_vehicle": {
@@ -99,6 +103,10 @@
       "step_max_m": {
         "value": 0.4,
         "provenance": "uncalibrated default, no verified v1.9 value; blurred at 2-4 m source resolution"
+      },
+      "step_penalty_m": {
+        "value": 0.75,
+        "provenance": "uncalibrated default; edge rise above this adds a step cost, distinct from the diagnostic step_max_m threshold"
       }
     }
   },
@@ -130,6 +138,10 @@
     "slope_max": {
       "value": 4.0,
       "provenance": "uncalibrated default, no verified v1.9 value; slope cost ramps to this at slope_full_penalty_deg"
+    },
+    "step_max": {
+      "value": 2.0,
+      "provenance": "uncalibrated default; step cost ramps to this multiplier, combined with slope via max() so terrain is not double-charged"
     }
   },
   "materials": {

@@ -337,9 +337,9 @@ def road_coverage(map_name, decoded_segments):
 
 
 def compute_cost(agg, water, road_mask, static_mult, vegetation_dense, config, profile_name):
-    """Continuous cost per cell (D5): base * slope * roughness * water *
-    obstruction * vegetation, road modifier on members only. The only default
-    hard block is the profile's extreme slope/edge condition (3.5)."""
+    """Continuous cost per cell (D5): base * max(slope, step) * roughness *
+    water * obstruction * vegetation, road modifier on members only. The only
+    default hard block is the profile's extreme slope/edge condition (3.5)."""
     profile = config["profiles"][profile_name]
     max_slope_deg = profile["max_slope_deg"]["value"]
     full_penalty_deg = profile["slope_full_penalty_deg"]["value"]
@@ -355,7 +355,18 @@ def compute_cost(agg, water, road_mask, static_mult, vegetation_dense, config, p
     if roughness_enabled and "roughness_m_mean" not in agg:
         raise ValueError("roughness multiplier enabled but source is too coarse for bounded roughness")
 
+    step_penalty_m = profile["step_penalty_m"]["value"]
+    step_max_mult = config_value(config, "multipliers", "step_max")
+
     slope_mult = 1.0 + np.clip(agg["slope_deg_mean"] / full_penalty_deg, 0.0, 1.0) * (slope_max_mult - 1.0)
+    # A step above step_penalty_m costs more even when the mean slope is low
+    # (a ledge smooths out across the block). max(), not multiplication:
+    # edge rise and slope are strongly correlated, so multiplying would charge
+    # most mountainous cells twice. A cell pays for whichever is worse.
+    step_mult = 1.0 + np.clip(
+        (agg["edge_rise_m_max"] - step_penalty_m) / step_penalty_m, 0.0, 1.0
+    ) * (step_max_mult - 1.0)
+    terrain_mult = np.maximum(slope_mult, step_mult)
     if roughness_enabled:
         roughness_mult = 1.0 + np.clip(agg["roughness_m_mean"] / roughness_ref, 0.0, 1.0) * (roughness_max - 1.0)
     else:
@@ -365,7 +376,7 @@ def compute_cost(agg, water, road_mask, static_mult, vegetation_dense, config, p
     water_mult_grid[water == WATER_CANDIDATE] = candidate_mult
     vegetation_mult_grid = np.where(vegetation_dense, vegetation_mult, 1.0)
 
-    cost = (slope_mult * roughness_mult * water_mult_grid
+    cost = (terrain_mult * roughness_mult * water_mult_grid
             * static_mult * vegetation_mult_grid)
     cost = np.where(road_mask, cost * road_mult, cost)
 
@@ -385,6 +396,8 @@ def compute_cost(agg, water, road_mask, static_mult, vegetation_dense, config, p
         "max_slope_deg": max_slope_deg,
         "slope_full_penalty_deg": full_penalty_deg,
         "step_max_m": step_max_m,
+        "step_penalty_m": step_penalty_m,
+        "step_max_mult": step_max_mult,
         "edge_grade_limit": edge_limit,
         "roughness_multiplier_enabled": roughness_enabled,
     }
