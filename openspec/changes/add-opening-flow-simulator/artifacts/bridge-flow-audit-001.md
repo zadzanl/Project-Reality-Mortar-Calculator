@@ -17,8 +17,8 @@ The flow overlay is NOT correctly wired for the core 8 maps.
 
 | Result | Count | Maps |
 |---|---|---|
-| Flow overlay loads | 3 | adak, albasrah_2, ascheberg |
-| Flow overlay throws on load | 5 | fields_of_kassel, korbach_offensive, muttrah_city_2, road_to_damascus, shijiavalley |
+| Flow overlay loads | 4 | adak, albasrah_2, ascheberg, shijiavalley |
+| Flow overlay throws on load | 4 | fields_of_kassel, korbach_offensive, muttrah_city_2, road_to_damascus |
 | Bridge mask present | 2 | albasrah_2 (0 cells), shijiavalley (92 candidate cells) |
 | Bridge mask absent | 6 | adak, ascheberg, fields_of_kassel, korbach_offensive, muttrah_city_2, road_to_damascus |
 | Bridges correctly flow-calculated | 0 | none |
@@ -32,11 +32,126 @@ with no water underneath and unreachable by every land class.
 
 ---
 
-## F1 - BLOCKER: flow overlay fails to load on 5 of 8 maps
+## Resolution status
+
+### F1 - RESOLVED 2026-10-20
+
+Regenerated flow for the 4 stale maps with full per-map generation
+(`--race-times-only` was deliberately avoided; it writes the old dict-layer
+form and would reproduce the bug).
+
+| Map | Broken before | Broken after |
+|---|---|---|
+| fields_of_kassel | 7 | 0 |
+| korbach_offensive | 10 | 0 |
+| muttrah_city_2 | 6 | 0 |
+| road_to_damascus | 11 | 0 |
+
+All 8 core maps now report 0 broken layers (0 of 74). No source files changed;
+this was data regeneration only.
+
+Browser acceptance: Fields Of Kassel now loads the Opening Flow panel with
+populated race times (for example `germain: T1 2:15, T2 20:08`,
+`usmain: T1 20:42, T2 1:28`). The previous `Flow race manifest identity
+mismatch` error is gone.
+
+### F2 - IN PROGRESS 2026-10-20 (shijiavalley RESOLVED; 17 maps pending)
+
+Root cause expanded from 1 map to 18 (see the F2 UPDATE section). Shijiavalley
+is fully repaired and verified:
+
+| Check | Before | After |
+|---|---|---|
+| `metadata.map_size` | 2048 | 4096 |
+| `metadata.height_scale` | 300 | 163.8375 |
+| terrain grid | 512x512 | 1024x1024 |
+| infantry blocked cells | 84252 | 2284 |
+| flow unreachable (land classes) | 100% | 0.2% |
+| race samples (gpm_cq_64) | 75 | 330/396 |
+
+`processor/repair_map_metadata.py` was restored from `ed67b7d^` with optional
+map-name scoping, so the fix is reproducible rather than a hand edit. The
+metadata now carries `heightmap_size_source: "heightdata.con setHeightmapSize
+/ setScale"` provenance. Flow regeneration completed: all 15 layers rebuilt;
+new build `v2-shijiavalley-gpm_cq_64-7a8e3f995917` verified on disk with
+`layer` in the string form. The F2 worker never wrote `impl-f2.md`; the
+numbers above are from orchestrator verification, not a worker report.
+
+The 17 other affected maps are NOT repaired. User decision 2026-10-20:
+**don't fix now**. Their shipped flow data remains built on wrong
+`height_scale` (300 fallback) and, for 11 of them, wrong `map_size` - the
+same bug class that made shijiavalley 100% unreachable. This is a deliberate,
+documented ceiling; the repair path is proven (shijiavalley) and can be run
+later with `processor/repair_map_metadata.py` plus terrain and flow
+regeneration per map.
+
+### F3 - RESOLVED 2026-10-20
+
+Bridge mask producer added. `extract_obstructions.py::parse_roads` now tags
+each decoded road segment with `"bridge": bool(BRIDGE_RE.search(archive_name))`
+(the mesh reference was already decoded; only the tag was discarded) and
+obstructions format_version moved to 1.1. `build_terrain_cost.py` gained
+`build_bridge_mask`, which rasterizes bridge-tagged roads to candidate value
+2 in `bridge_mask.bin` and writes a `bridges` block in the terrain sidecar.
+The existing-mask fallback is preserved.
+
+Proof map: kunar_province regenerated with 18 candidate cells across 2
+crossings; `water.bin` sha256 unchanged (bridges do not touch boat masks).
+33 focused tests pass. Candidates remain `unverified` per policy: decoded
+geometry does not prove in-game collision height or bank connectivity.
+
+Only kunar_province was regenerated as proof. The other 13 bridge-mesh maps
+still ship all-zero or absent masks until a regeneration pass runs.
+
+### F4 - RESOLVED 2026-10-20
+
+Flow sidecars no longer advertise "candidate deck route" on maps with no
+bridges. `build_flow_fields.py` gained `bridge_provenance(terrain)` (line
+~572), which emits the bridge block only when the mask has nonzero cells, and
+`_write_v2_field` gained an optional `extra` param to carry it. 31 focused
+tests pass; node harness passes.
+
+### F5 - RESOLVED (code) 2026-10-20; shipped artifacts NOT yet regenerated
+
+Both gaps fixed in code, per the approved plan:
+
+1. **Step penalty.** `compute_cost` now computes `step_mult` from
+   `edge_rise_m_max` (ramp 1x to `multipliers.step_max` = 2.0 above
+   `step_penalty_m`: 1.0 m infantry, 0.75 m vehicle) and combines it with
+   `slope_mult` via `np.maximum`, not multiplication. `max()` is deliberate:
+   the genuine ledge population (rise>2m with slope<10 deg) is only 0.1-1.4%
+   of cells, while multiplying would double-charge up to 86% of kunar_province.
+2. **Uphill/downhill asymmetry.** `solve_field` gained optional `elevation`,
+   `ascent_rate_ms`, `descent_factor=1.0`. Ascending edges add
+   `max(0, dz) / ascent_rate_ms` (1.5 m/s infantry, 2.0 m/s vehicle);
+   descending edges multiply by `descent_factor` (kept neutral at 1.0 until
+   calibrated). All four land call sites pass the elevation grid they already
+   load; boats and helicopters are unchanged.
+
+All six new constants are uncalibrated defaults with provenance strings in
+`terrain_params.json`. `V2_PIPELINE_VERSION` bumped `v2-4` to `v2-5` because
+solver output changes.
+
+Verification: AC-1 golden test asserts exact array equality against output
+captured from the unmodified solver (float32 hash 93c6e6be...), so default
+behaviour is byte-identical. AC-2/AC-3/AC-4 tests cover the step ramp, the
+no-double-charge max(), and uphill>downhill. 62 focused tests pass; full safe
+processor suite 242 passed with only the known pre-existing
+`test_actual_scoped_baseline_maps` failure (shijiavalley missing
+bridge_mask.bin); node harness all passed. Report: `artifacts/impl-f5.md`.
+
+**Ceiling:** no map has been regenerated with the new model, so all shipped
+flow artifacts still carry pre-F5 arrival times. A regeneration pass plus
+baseline recapture is required before the new model is visible in the UI.
+
+---
+
+## F1 - BLOCKER: flow overlay fails to load on 4 of 8 maps
 
 **Symptom.** Selecting a flow layer on fields_of_kassel, korbach_offensive,
-muttrah_city_2, road_to_damascus or shijiavalley raises
-`Flow race manifest identity mismatch`.
+muttrah_city_2 or road_to_damascus raises
+`Flow race manifest identity mismatch`. Shijiavalley loads without error but
+renders empty; that is F2, not F1.
 
 **Code path.** `calculator/static/js/flow/flow_core.js`, in
 `loadV2LayerFields`, validates the race document:
@@ -49,7 +164,7 @@ if (raceTimes.format_version !== '2.0' || raceTimes.map !== mapName
 ```
 
 `layerId` is the string `"gpm_cq_64"`. The shipped `race_times.json` on the
-five failing maps stores `layer` as an object:
+four failing maps stores `layer` as an object:
 
 ```json
 "layer": {"mode": "gpm_cq", "size": 64}
@@ -57,14 +172,14 @@ five failing maps stores `layer` as an object:
 
 The strict comparison therefore always fails.
 
-**Scope measured.** 36 of 74 audited layers fail:
+**Scope measured.** 34 of 74 audited layers fail:
 
 | Map | Layers | Broken |
 |---|---|---|
 | adak | 8 | 0 |
 | albasrah_2 | 8 | 0 |
 | ascheberg | 7 | 0 |
-| fields_of_kassel | 9 | 9 |
+| fields_of_kassel | 9 | 7 |
 | korbach_offensive | 10 | 10 |
 | muttrah_city_2 | 6 | 6 |
 | road_to_damascus | 11 | 11 |
@@ -132,6 +247,60 @@ Consequences:
 
 **Fix.** Correct `processed_maps/shijiavalley/metadata.json` `map_size` to
 4096, then regenerate terrain and flow for that map.
+
+### F2 UPDATE (2026-10-20): the bug is 18 maps, not 1
+
+Re-measured with the authoritative parser `processor/bf2_mapinfo.py`
+(`read_mapinfo`), not an ad-hoc regex. 84 maps checked, **18 mismatched**:
+
+| Map | raw size | meta size | raw height_scale | meta height_scale |
+|---|---|---|---|---|
+| sahel | 2048 | 2048 | 49.999 | 300 |
+| sbeneh_outskirts | 2048 | 2048 | 163.838 | 300 |
+| shahadah | 2048 | 2048 | 163.838 | 300 |
+| shijiavalley | 4096 | **2048** | 163.838 | 300 |
+| shipment | 512 | **4096** | 163.838 | 300 |
+| silent_eagle | 4096 | **2048** | 163.838 | 300 |
+| stalingrad | 2048 | 2048 | 163.838 | 300 |
+| stalingrad_summer | 2048 | 2048 | 163.838 | 300 |
+| tad_sae | 1024 | **4096** | 163.838 | 300 |
+| test_airfield | 4096 | **2048** | 376.994 | 300 |
+| test_bootcamp | 1024 | **4096** | 163.838 | 300 |
+| ulyanovsk | 2048 | 2048 | 163.838 | 300 |
+| vadso_city | 4096 | **2048** | 163.838 | 300 |
+| vung_ro | 4096 | **2048** | 249.996 | 300 |
+| wanda_shan | 4096 | **2048** | 99.999 | 300 |
+| xiangshan | 4096 | **2048** | 119.998 | 300 |
+| yamalia | 4096 | **2048** | 163.838 | 300 |
+| zakho | 2048 | 2048 | 163.838 | 300 |
+
+All 18 carry `height_scale: 300`, a round fallback value. 11 also carry a
+wrong `map_size`.
+
+**Root cause.** `processor/process_maps.ipynb` parses `terrain.con` for
+`HeightmapCluster.setHeightScale` and `init.con` for `heightmapCluster.create`,
+then falls back to `height_scale = 300` and `map_size = 2048/4096`.
+
+Verified: **no map** has `setHeightScale` in terrain.con, so the fallback fired
+for every map. A later repair script, `processor/repair_map_metadata.py`,
+re-derived the values from `heightdata.con` and fixed 66 maps. That script was
+deleted in `ed67b7d chore(processor): delete legacy maintainer scripts`,
+leaving the other 18 unrepaired.
+
+The authoritative parser still exists: `processor/bf2_mapinfo.py`
+(`read_mapinfo`), which reads `heightmapcluster.setHeightmapsize` and
+`heightmap.setScale` from the `rem --- primary ---` section of
+`heightdata.con`.
+
+**Impact.** `height_scale` scales every elevation, so a wrong value scales
+slope by the same factor. Shijiavalley's 300 vs 163.838 inflates terrain
+steepness by 1.83x, which is why it has 84252 blocked cells (32%). All 18 maps
+have shipped flow data (1 to 17 layers each).
+
+**Correct fix.** Restore the repair logic as a maintained script, correct all
+18 metadata files, then regenerate terrain and flow for those maps. Correcting
+metadata without regenerating terrain would leave metadata and artifacts
+disagreeing, so the two must land together.
 
 ---
 
