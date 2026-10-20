@@ -70,6 +70,46 @@ Object.geometry.loadMesh Levels\\demo\\Roads\\missing_compiled.mesh
     assert bf2_to_repo(0, 25, 100) == (50.0, 25.0)
 
 
+class FakeMesh:
+    triangles = [(0, 1, 2)]
+
+
+def fake_road_vertices(mesh, position):
+    return np.array([[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 0.0, 4.0]])
+
+
+def test_bridge_flag_comes_from_mesh_path_and_format_is_1_1(tmp_path, monkeypatch):
+    raw_map = tmp_path / "raw" / "demo"
+    output_map = tmp_path / "processed" / "demo"
+    raw_map.mkdir(parents=True)
+    output_map.mkdir(parents=True)
+    (output_map / "metadata.json").write_text(json.dumps({"map_size": 100}), encoding="ascii")
+    compiled = (
+        "Object.create road_dirt\n"
+        "Object.geometry.loadMesh Levels\\demo\\Roads\\bridge1_compiled.mesh\n"
+        "Object.absolutePosition 0/0/0\n"
+        "Object.create road_dry_medium\n"
+        "Object.geometry.loadMesh Levels\\demo\\Roads\\road1_compiled.mesh\n"
+        "Object.absolutePosition 0/0/0\n"
+    )
+    with zipfile.ZipFile(raw_map / "server.zip", "w") as archive:
+        archive.writestr("compiledroads.con", compiled)
+    with zipfile.ZipFile(raw_map / "client.zip", "w") as archive:
+        archive.writestr("roads/bridge1_compiled.mesh", b"bridge")
+        archive.writestr("roads/road1_compiled.mesh", b"road")
+    monkeypatch.setattr(extractor, "OUT", tmp_path / "processed")
+    monkeypatch.setattr(extractor, "decode_compiled_road_mesh",
+                        lambda data, member: FakeMesh())
+    monkeypatch.setattr(extractor, "road_vertices_world", fake_road_vertices)
+
+    ok, errors = extractor.process_map(raw_map, 1, 1)
+    assert ok and errors == 0
+    payload = json.loads(gzip.decompress(
+        (output_map / "obstructions.json.gz").read_bytes()))
+    assert payload["format_version"] == "1.1"
+    assert [road["bridge"] for road in payload["roads"]] == [True, False]
+
+
 def test_obstruction_rounding_preserves_schema_and_non_coordinates():
     payload = {"map_name": "é", "counts": {"roads": 1}, "roads": [
         {"name": "road", "triangles": [[[1.26, -0.04], [2.24, 3.36], [4, 5]]]}],

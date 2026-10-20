@@ -43,6 +43,10 @@ CLASS_RULES = (
 CREATE_RE = re.compile(r"^\s*object\.create\s+(\S+)", re.I)
 PROP_RE = re.compile(r"^\s*object\.(\S+)\s*(.*)", re.I)
 FLOATS_RE = re.compile(r"[-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?")
+# Bridge decks are decoded as ordinary road meshes. The surface template
+# (road_dirt, paved1lane) cannot identify a bridge; the mesh path can.
+BRIDGE_RE = re.compile(r"bridge", re.IGNORECASE)
+OBSTRUCTION_FORMAT_VERSION = "1.1"
 
 
 def parse_slash(value):
@@ -161,7 +165,9 @@ def parse_roads(text, client, map_name, map_size, log, references=None):
                     x, y = bf2_to_repo(float(vertices[index, 0]), float(vertices[index, 2]), map_size)
                     triangle.append([x, y])
                 triangles.append(triangle)
-            roads.append({"name": block["template"], "triangles": triangles})
+            roads.append({"name": block["template"],
+                          "bridge": bool(BRIDGE_RE.search(archive_name)),
+                          "triangles": triangles})
         except (ValueError, OSError, zipfile.BadZipFile) as error:
             log(f"  mesh error {reference}: {error}")
     return roads
@@ -246,7 +252,7 @@ def process_map(map_dir, index, total):
     except (OSError, zipfile.BadZipFile) as error:
         log(f"  archive error: {error}")
     classified = sum(item["class"] != "unclassified" for item in statics)
-    output = {"map_name": name, "format_version": "1.0", "roads": roads,
+    output = {"map_name": name, "format_version": OBSTRUCTION_FORMAT_VERSION, "roads": roads,
               "statics": statics, "vegetation": vegetation,
               "counts": {"roads": len(roads), "road_triangles": sum(len(r["triangles"]) for r in roads),
                          "statics_classified": classified, "statics_unclassified": len(statics) - classified,
