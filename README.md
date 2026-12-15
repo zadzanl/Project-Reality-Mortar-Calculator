@@ -2,6 +2,8 @@
 
 Calculate accurate firing solutions for mortars in Project Reality: BF2. Takes into account height deltas automatically. Support Project Reality: BF2 v1.9 (March 2026)
 
+**New Maintainer / Developer?** Check out [ARCHITECTURE.md](ARCHITECTURE.md) for a comprehensive architectural overview, directory map, and data flow guide.
+
 **Now available for Android!** See [ANDROID.md](ANDROID.md) for building the mobile app.
 
 ![preview.png](calculator/preview.png)
