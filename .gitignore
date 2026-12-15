@@ -12,11 +12,30 @@ android/capacitor-cordova-android-plugins/build/
 www/
 
 # Zipped map files
-raw_map_data/*
+raw_map_data/*/
+raw_map_data/adak_example_staticobjects.con
+raw_game_data/
+
+# Untracked experimental terrain, flow, and obstruction outputs in processed_maps
+processed_maps/*/flow/
+processed_maps/*/terrain/
+processed_maps/*/gamelayers.json
+processed_maps/*/obstructions.json
+processed_maps/*/obstructions.json.gz
+processed_maps/*/_q[1-4].png
+processed_maps/*/_thumb.png
+processed_maps/CANONICAL_MAPS.txt
+
+# Handoff & local agent/chat directories
+handoff/
+.agents/
+.github/chat/
+.pytest_cache/
 
 # IDE files
 .idea/
 .vscode/
 *.iml
 .DS_Store
-__pycache__
+__pycache__/
+*.pyc
