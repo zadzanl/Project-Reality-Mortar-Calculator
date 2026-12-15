@@ -19,7 +19,21 @@ REM Copy web assets
 echo Copying web assets...
 xcopy /E /I /Y calculator\static www\static
 copy /Y calculator\templates\index.html www\
-xcopy /E /I /Y processed_maps www\processed_maps
+REM Copy only mortar-calculator map assets (skip untracked flow/, terrain/, obstructions, etc.)
+mkdir www\processed_maps
+for /d %%M in (processed_maps\*) do (
+	if exist "%%M\metadata.json" (
+		mkdir "www\processed_maps\%%~nxM"
+		copy /Y "%%M\metadata.json" "www\processed_maps\%%~nxM\" >nul
+		if exist "%%M\minimap.png" copy /Y "%%M\minimap.png" "www\processed_maps\%%~nxM\" >nul
+		if exist "%%M\contourmap.png" copy /Y "%%M\contourmap.png" "www\processed_maps\%%~nxM\" >nul
+		if exist "%%M\heightmap.json.gz" (
+			copy /Y "%%M\heightmap.json.gz" "www\processed_maps\%%~nxM\" >nul
+		) else if exist "%%M\heightmap.json" (
+			copy /Y "%%M\heightmap.json" "www\processed_maps\%%~nxM\" >nul
+		)
+	)
+)
 copy /Y mapsList.json www\
 
 REM Android aapt strips the .gz extension from packaged assets.

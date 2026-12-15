@@ -74,7 +74,21 @@ mkdir -p www
 echo "Copying web assets..."
 cp -r calculator/static www/
 cp calculator/templates/index.html www/
-cp -r processed_maps www/
+# Copy only mortar-calculator map assets (skip untracked flow/, terrain/, obstructions, etc.)
+mkdir -p www/processed_maps
+for map_dir in processed_maps/*/; do
+  [ -f "${map_dir}metadata.json" ] || continue
+  map_name=$(basename "$map_dir")
+  mkdir -p "www/processed_maps/$map_name"
+  cp "${map_dir}metadata.json" "www/processed_maps/$map_name/"
+  [ -f "${map_dir}minimap.png" ] && cp "${map_dir}minimap.png" "www/processed_maps/$map_name/"
+  [ -f "${map_dir}contourmap.png" ] && cp "${map_dir}contourmap.png" "www/processed_maps/$map_name/"
+  if [ -f "${map_dir}heightmap.json.gz" ]; then
+    cp "${map_dir}heightmap.json.gz" "www/processed_maps/$map_name/"
+  elif [ -f "${map_dir}heightmap.json" ]; then
+    cp "${map_dir}heightmap.json" "www/processed_maps/$map_name/"
+  fi
+done
 cp mapsList.json www/
 
 echo "Web assets copied successfully!"
