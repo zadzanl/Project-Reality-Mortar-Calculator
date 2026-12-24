@@ -4,10 +4,10 @@
 use std::time::Instant;
 
 use pr_core::{
-    grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, range_envelope, sight_setting,
-    solve_firing_solution, solve_with_terrain, xy_to_grid, ArcMode, GridRef, Heightmap,
-    MapCatalog, SolutionError, SolveOptions, Trajectory, Vec3, WeaponProfile, WeaponsConfig,
-    GRID_COLUMNS, PR_GAME_GRAVITY,
+    check_near_obstacle, grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, range_envelope,
+    sight_setting, solve_firing_solution, solve_with_terrain, xy_to_grid, ArcMode, GridRef,
+    Heightmap, MapCatalog, NearObstacle, SolutionError, SolveOptions, Trajectory, Vec3,
+    WeaponProfile, WeaponsConfig, GRID_COLUMNS, PR_GAME_GRAVITY,
 };
 
 const MILS_PER_RADIAN: f64 = 6400.0 / std::f64::consts::TAU;
@@ -323,4 +323,39 @@ fn solving_is_fast_enough_to_redraw_while_dragging() {
     let budget = if cfg!(debug_assertions) { 1.0 } else { 0.1 };
     let seconds = start.elapsed().as_secs_f64();
     assert!(seconds < budget, "200 solves took {seconds:.3} s");
+}
+
+#[test]
+fn near_obstacle_clearance_distinguishes_blocked_low_arc_from_high_arc() {
+    let wall = NearObstacle {
+        distance_m: 20.0,
+        height_m: 12.0,
+    };
+    let gl = weapon("gl_m16a4");
+    let low = solve_firing_solution(
+        &gl,
+        Vec3::new(0.0, 0.0, 1.5),
+        Vec3::new(200.0, 0.0, 0.0),
+        options(ArcMode::Low),
+    )
+    .unwrap();
+    let check_low = check_near_obstacle(&low, 1.5, wall).expect("in front of target");
+    assert!(!check_low.clears && check_low.arc_height_m < 12.0, "{check_low:?}");
+
+    let high = solve_firing_solution(
+        &gl,
+        Vec3::new(0.0, 0.0, 1.5),
+        Vec3::new(200.0, 0.0, 0.0),
+        options(ArcMode::High),
+    )
+    .unwrap();
+    let check_high = check_near_obstacle(&high, 1.5, wall).expect("in front of target");
+    assert!(check_high.clears && check_high.clearance_m > 10.0, "{check_high:?}");
+
+    // Obstacle beyond the target is irrelevant.
+    let behind = NearObstacle {
+        distance_m: 250.0,
+        height_m: 12.0,
+    };
+    assert!(check_near_obstacle(&low, 1.5, behind).is_none());
 }

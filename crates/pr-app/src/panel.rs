@@ -15,7 +15,7 @@ use crate::arsenal::{offered, on_map, CATEGORIES};
 use crate::canvas::ClickMode;
 use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
-use crate::mission::MAX_TARGETS;
+use crate::mission::{TargetTag, MAX_TARGETS};
 use crate::theme::{self, semibold_family};
 
 /// One building floor (m).
@@ -27,6 +27,10 @@ pub(crate) struct Inputs {
     pub target_grid: String,
     pub line_rounds: usize,
     pub pitch_offset_deg: f64,
+    /// Optional manual building/wall/treeline in front of the shooter.
+    pub obstacle_enabled: bool,
+    pub obstacle_height_m: f64,
+    pub obstacle_distance_m: f64,
 }
 
 impl Default for Inputs {
@@ -37,6 +41,9 @@ impl Default for Inputs {
             target_grid: String::new(),
             line_rounds: 5,
             pitch_offset_deg: 0.0,
+            obstacle_enabled: false,
+            obstacle_height_m: 12.0,
+            obstacle_distance_m: 20.0,
         }
     }
 }
@@ -155,18 +162,20 @@ fn height_row(ui: &mut Ui, ground_m: f64, offset_m: &mut f64, muted: eframe::egu
 }
 
 /// One line per target: where it is and what to dial.
-fn summary(number: usize, grid: &str, weapon: &WeaponProfile, shot: Option<&Shot>) -> String {
+fn summary(code: &str, grid: &str, weapon: &WeaponProfile, shot: Option<&Shot>) -> String {
     match shot.map(|s| &s.solution) {
-        None => format!("T{number}  {grid}"),
-        Some(Err(_)) => format!("T{number}  {grid}  NO SHOT"),
+        None => format!("{code}  {grid}"),
+        Some(Err(_)) => format!("{code}  {grid}  NO SHOT"),
         Some(Ok(solution)) => {
-            let blocked = if solution.collision.is_some() {
+            let blocked = if solution.collision.is_some()
+                || shot.and_then(|s| s.obstacle).is_some_and(|o| !o.clears)
+            {
                 "  BLOCKED"
             } else {
                 ""
             };
             format!(
-                "T{number}  {grid}  {:.0}°  {}{blocked}",
+                "{code}  {grid}  {:.0}°  {}{blocked}",
                 solution.azimuth_deg,
                 elevation_text(weapon, solution).0.to_ascii_uppercase()
             )
@@ -215,6 +224,9 @@ impl CalcApp {
                 }
                 ui.separator();
                 self.mobile_positions(ui);
+                self.spotter_pad(ui, true);
+                self.target_tags(ui, true);
+                self.obstacle_controls(ui);
                 ui.separator();
                 self.mobile_targets(ui, shots);
                 ui.separator();
@@ -321,7 +333,7 @@ impl CalcApp {
         let (mut select, mut remove) = (None, None);
         for (index, target) in self.mission.targets.iter().enumerate() {
             let grid = self.grid_label(target.at);
-            let line = summary(index + 1, &grid, &weapon, shots.get(index));
+            let line = summary(&target.code(index + 1), &grid, &weapon, shots.get(index));
             ui.horizontal(|ui| {
                 let active = index == self.mission.active;
                 if ui
@@ -645,6 +657,112 @@ impl CalcApp {
                 height_row(ui, ground, &mut target.offset_m, colours.muted);
             });
         }
+        self.spotter_pad(ui, false);
+        self.target_tags(ui, false);
+        self.obstacle_controls(ui);
+    }
+
+    /// Relative spotter corrections (`ADD`/`DROP`, `LEFT`/`RIGHT`) along the
+    /// current launcher -> target firing line.
+    fn spotter_pad(&mut self, ui: &mut Ui, touch: bool) {
+        let Some(size) = self.map.as_ref().map(|m| m.info.size) else {
+            return;
+        };
+        if self.mission.launcher.is_none() || self.mission.active_target().is_none() {
+            return;
+        }
+        let h = if touch { 36.0 } else { 22.0 };
+        let w = if touch { 68.0 } else { 58.0 };
+        let colours = theme::palette(self.settings.dark);
+        ui.add_space(4.0);
+        theme::section_header(ui, "SPOTTER CORRECTION", colours);
+        ui.horizontal_wrapped(|ui| {
+            for (label, add, right) in [
+                ("DROP 50", -50.0, 0.0),
+                ("DROP 25", -25.0, 0.0),
+                ("ADD 25", 25.0, 0.0),
+                ("ADD 50", 50.0, 0.0),
+            ] {
+                if ui.add(theme::action(label, vec2(w, h))).clicked() {
+                    self.mission.shift_active_relative(add, right, size);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (label, add, right) in [
+                ("LEFT 50", 0.0, -50.0),
+                ("LEFT 25", 0.0, -25.0),
+                ("RIGHT 25", 0.0, 25.0),
+                ("RIGHT 50", 0.0, 50.0),
+            ] {
+                if ui.add(theme::action(label, vec2(w, h))).clicked() {
+                    self.mission.shift_active_relative(add, right, size);
+                }
+            }
+        });
+    }
+
+    /// One-tap short labels (`FOB`, `HAB`, `TOW`, `ROOF`, `INF`) on active target.
+    fn target_tags(&mut self, ui: &mut Ui, touch: bool) {
+        let Some(current_tag) = self.mission.active_target().map(|t| t.tag) else {
+            return;
+        };
+        let h = if touch { 36.0 } else { 22.0 };
+        let w = if touch { 50.0 } else { 42.0 };
+        let colours = theme::palette(self.settings.dark);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("TAG")
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.muted),
+            );
+            for tag in TargetTag::ALL {
+                let selected = current_tag == Some(tag);
+                if ui
+                    .add(theme::tile(selected, tag.label(), colours, vec2(w, h)))
+                    .clicked()
+                {
+                    self.mission.toggle_active_tag(tag);
+                }
+            }
+        });
+    }
+
+    /// Optional near-field obstacle (building/wall/treeline) clearance check.
+    fn obstacle_controls(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        CollapsingHeader::new(
+            RichText::new("NEAR OBSTACLE")
+                .family(semibold_family())
+                .size(11.0),
+        )
+        .default_open(self.inputs.obstacle_enabled)
+        .show(ui, |ui| {
+            ui.checkbox(
+                &mut self.inputs.obstacle_enabled,
+                "Check building/wall in front of shooter",
+            );
+            if self.inputs.obstacle_enabled {
+                ui.horizontal(|ui| {
+                    ui.label("Height");
+                    ui.add(
+                        DragValue::new(&mut self.inputs.obstacle_height_m)
+                            .range(1.0..=150.0)
+                            .speed(0.5)
+                            .suffix(" m"),
+                    );
+                    ui.label("at");
+                    ui.add(
+                        DragValue::new(&mut self.inputs.obstacle_distance_m)
+                            .range(2.0..=300.0)
+                            .speed(1.0)
+                            .suffix(" m"),
+                    );
+                });
+            }
+        });
     }
 
     fn target_list(&mut self, ui: &mut Ui, shots: &[Shot]) {
@@ -665,7 +783,7 @@ impl CalcApp {
         let (mut select, mut remove) = (None, None);
         for (index, target) in self.mission.targets.iter().enumerate() {
             let grid = self.grid_label(target.at);
-            let line = summary(index + 1, &grid, &weapon, shots.get(index));
+            let line = summary(&target.code(index + 1), &grid, &weapon, shots.get(index));
             ui.horizontal(|ui| {
                 let active = index == self.mission.active;
                 if ui
@@ -697,15 +815,23 @@ impl CalcApp {
         if count < 2 {
             return;
         }
-        ui.horizontal(|ui| {
+        let splash_m = self.weapon().splash_m;
+        ui.horizontal_wrapped(|ui| {
             ui.add(DragValue::new(&mut self.inputs.line_rounds).range(2..=MAX_TARGETS));
-            let label = format!("BARRAGE LINE T1–T{count}");
+            let label = format!("BARRAGE T1–T{count}");
             if ui
-                .add(theme::action(&label, vec2(150.0, 24.0)))
-                .on_hover_text("Evenly spaced creeping sheaf")
+                .add(theme::action(&label, vec2(118.0, 24.0)))
+                .on_hover_text("Evenly spaced rounds between T1 and last target")
                 .clicked()
             {
                 self.mission.line(self.inputs.line_rounds);
+            }
+            if ui
+                .add(theme::action("AUTO SHEAF", vec2(84.0, 24.0)))
+                .on_hover_text(format!("Space rounds by splash radius ({splash_m:.0} m)"))
+                .clicked()
+            {
+                self.mission.line_by_spacing(splash_m);
             }
         });
     }
@@ -744,7 +870,7 @@ impl CalcApp {
         }
         ui.weak(
             "Shift+click: shooter · Ctrl+click: add · Right-click: remove · \
-             F fit · G grid · L labels · C contours · 1-9/[ ] target · Ctrl+C copy",
+             F fit · G grid · L labels · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
         );
     }
 }

@@ -6,12 +6,12 @@ use pr_app::cli;
 use pr_app::contours::contour_image;
 use pr_app::fire::{arc_for, radio_call, tilt_hint, MortarGravity, Setup};
 use pr_app::library::load_map;
-use pr_app::mission::{Mission, Target, MAX_TARGETS};
-use pr_app::view::MapView;
+use pr_app::mission::{Mission, SalvoTracker, Target, TargetTag, MAX_TARGETS};
+use pr_app::view::{MapView, MAX_ZOOM};
 use pr_assets::MapPack;
 use pr_core::{
-    ArcMode, Heightmap, MapCatalog, MapInfo, Vec2, WeaponCategory, WeaponProfile, WeaponsConfig,
-    PROJECT_GRAVITY, PR_GAME_GRAVITY,
+    ArcMode, Heightmap, MapCatalog, MapInfo, NearObstacle, Vec2, WeaponCategory, WeaponProfile,
+    WeaponsConfig, PROJECT_GRAVITY, PR_GAME_GRAVITY,
 };
 
 fn weapon(id: &str) -> WeaponProfile {
@@ -28,6 +28,7 @@ fn setup(weapon: &WeaponProfile) -> Setup<'_> {
         arc: weapon.default_arc(),
         mortar_gravity: MortarGravity::Project,
         pitch_offset_deg: 0.0,
+        near_obstacle: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn target(x: f64, y: f64) -> Target {
     Target {
         at: Vec2::new(x, y),
         offset_m: 0.0,
+        tag: None,
     }
 }
 
@@ -89,7 +91,7 @@ fn zooming_keeps_the_ground_under_the_pointer() {
 fn zoom_stops_at_sensible_limits() {
     let view = MapView::fit(1000.0, canvas());
     let centre = canvas().center();
-    assert_eq!(view.zoomed(canvas(), centre, 1e6, 1000.0).zoom, 16.0);
+    assert_eq!(view.zoomed(canvas(), centre, 1e6, 1000.0).zoom, MAX_ZOOM);
     assert!(close(view.zoomed(canvas(), centre, 1e-6, 1000.0).zoom, 0.3));
 }
 
@@ -414,4 +416,97 @@ fn grid_picker_walks_column_row_keypad_and_optional_sub() {
 
     picker.close();
     assert!(!picker.open);
+}
+
+#[test]
+fn spotter_correction_shifts_target_relative_to_firing_azimuth() {
+    let mut mission = Mission {
+        launcher: Some(Vec2::new(200.0, 500.0)),
+        ..Mission::default()
+    };
+    // Shooting due East (+X): ADD pushes +X, RIGHT looking East pushes South (+Y).
+    mission.add_target(Vec2::new(500.0, 500.0));
+    assert!(mission.shift_active_relative(50.0, 25.0, 1000.0));
+    let moved = mission.active_target().unwrap().at;
+    assert!(close(moved.x, 550.0) && close(moved.y, 525.0), "{moved:?}");
+
+    // Shooting due North (-Y): DROP pulls South (+Y), LEFT pushes West (-X).
+    mission.targets[0].at = Vec2::new(200.0, 200.0);
+    assert!(mission.shift_active_relative(-40.0, -30.0, 1000.0));
+    let moved = mission.active_target().unwrap().at;
+    assert!(close(moved.x, 170.0) && close(moved.y, 240.0), "{moved:?}");
+
+    // Clamps cleanly to map bounds.
+    assert!(mission.shift_active_relative(5000.0, 0.0, 1000.0));
+    let clamped = mission.active_target().unwrap().at;
+    assert!(clamped.x >= 0.0 && clamped.x <= 1000.0 && clamped.y >= 0.0 && clamped.y <= 1000.0);
+}
+
+#[test]
+fn target_tags_and_splash_spaced_auto_sheaf() {
+    let mut mission = Mission::default();
+    mission.add_target(Vec2::new(100.0, 100.0));
+    mission.toggle_active_tag(TargetTag::Fob);
+    assert_eq!(mission.active_target().unwrap().code(1), "T1 FOB");
+    // Toggling the same tag again clears it.
+    mission.toggle_active_tag(TargetTag::Fob);
+    assert_eq!(mission.active_target().unwrap().code(1), "T1");
+
+    mission.toggle_active_tag(TargetTag::Roof);
+    mission.add_target(Vec2::new(250.0, 100.0));
+    mission.toggle_active_tag(TargetTag::Tow);
+    // 150 m span at 30 m splash spacing -> 6 evenly spaced targets (0, 30, 60, 90, 120, 150).
+    mission.line_by_spacing(30.0);
+    assert_eq!(mission.targets.len(), 6);
+    assert_eq!(mission.targets[0].tag, Some(TargetTag::Roof));
+    assert_eq!(mission.targets[5].tag, Some(TargetTag::Tow));
+    assert_eq!(mission.targets[2].tag, None);
+    assert!(close(mission.targets[3].at.x, 190.0));
+}
+
+#[test]
+fn salvo_tracker_handles_multiple_salvos_and_prunes_after_splash() {
+    let mut tracker = SalvoTracker::default();
+    tracker.fire(10.0, 18.5, "T1 FOB".to_owned());
+    tracker.fire(12.0, 22.0, "T2".to_owned());
+    assert_eq!(tracker.active().len(), 2);
+    assert!(close(tracker.active()[0].remaining_s(20.0), 8.5));
+    assert!(close(tracker.active()[1].remaining_s(20.0), 14.0));
+
+    // At t = 29.5 s, T1 impacted 1 s ago (still within 2 s SPLASH hold).
+    tracker.prune(29.5);
+    assert_eq!(tracker.active().len(), 2);
+    assert!(tracker.active()[0].remaining_s(29.5) < 0.0);
+
+    // At t = 31.0 s, T1 is > 2 s past splash and pruned; T2 remains in flight.
+    tracker.prune(31.0);
+    assert_eq!(tracker.active().len(), 1);
+    assert_eq!(tracker.active()[0].label, "T2");
+}
+
+#[test]
+fn near_obstacle_blocks_low_arc_and_clears_high_arc_with_radio_warning() {
+    let wall_20m = Some(NearObstacle {
+        distance_m: 20.0,
+        height_m: 12.0,
+    });
+    let rifle = weapon("gl_m16a4");
+    let low_setup = Setup {
+        near_obstacle: wall_20m,
+        ..setup(&rifle)
+    };
+    let low_shot = low_setup.solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(300.0, 500.0));
+    let low_obs = low_shot.obstacle.expect("obstacle checked");
+    assert!(!low_obs.clears && low_obs.clearance_m < 0.0, "{low_obs:?}");
+    let call = radio_call(1, "FOB C6-4", &rifle, &low_shot);
+    assert!(call.contains("| OBSTACLE at 20 m"), "{call}");
+
+    let mortar = weapon("mortar_m252");
+    let high_setup = Setup {
+        near_obstacle: wall_20m,
+        ..setup(&mortar)
+    };
+    let high_shot = high_setup.solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(500.0, 500.0));
+    let high_obs = high_shot.obstacle.expect("obstacle checked");
+    assert!(high_obs.clears && high_obs.clearance_m > 30.0, "{high_obs:?}");
 }

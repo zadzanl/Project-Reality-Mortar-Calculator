@@ -256,8 +256,8 @@ impl Sheet<'_> {
         );
     }
 
-    /// BF5 Crimson 45-degree reticle diamond for Targets (`T1`, `T2`, ...).
-    fn target_pin(&self, spot: Vec2, number: usize, selected: bool) {
+    /// BF5 Crimson 45-degree reticle diamond for Targets (`T1`, `T1 FOB`, ...).
+    fn target_pin(&self, spot: Vec2, code: String, selected: bool) {
         let centre = self.at(spot);
         let radius = if selected { 10.0 } else { 7.0 };
         self.painter.add(Shape::closed_line(
@@ -287,10 +287,44 @@ impl Sheet<'_> {
         self.tag(
             centre + Offset::new(0.0, -radius - 11.0),
             Align2::CENTER_CENTER,
-            format!("T{number}"),
+            code,
             style,
             FontId::new(11.5, semibold_family()),
         );
+    }
+
+    /// Fixed center-screen reticle for precision building/rooftop placement.
+    fn center_reticle(&self) {
+        let c = self.rect.center();
+        let gap = 6.0;
+        let outer = 18.0;
+        for (width, colour) in [(3.5, TAG_BG), (1.5, DARK.text)] {
+            let stroke = Stroke::new(width, colour);
+            for (a, b) in [
+                (Offset::new(-outer, 0.0), Offset::new(-gap, 0.0)),
+                (Offset::new(gap, 0.0), Offset::new(outer, 0.0)),
+                (Offset::new(0.0, -outer), Offset::new(0.0, -gap)),
+                (Offset::new(0.0, gap), Offset::new(0.0, outer)),
+            ] {
+                self.painter.line_segment([c + a, c + b], stroke);
+            }
+        }
+        self.painter.circle_filled(c, 1.5, DARK.text);
+
+        let spot = self.view.centre;
+        let size = self.map.info.size;
+        if (0.0..=size).contains(&spot.x) && (0.0..=size).contains(&spot.y) {
+            let grid = xy_to_grid(spot.x, spot.y, size)
+                .map_or_else(|_| "OFF GRID".to_owned(), |g| g.to_string());
+            let height = self.map.ground.elevation_at(spot.x, spot.y);
+            self.tag(
+                c + Offset::new(0.0, outer + 8.0),
+                Align2::CENTER_TOP,
+                format!("{grid}  {height:.1} M"),
+                TagStyle::glass(DARK.text, DARK.hairline),
+                FontId::monospace(11.5),
+            );
+        }
     }
 
     /// Grid, height and, once placed, distance and bearing.
@@ -370,6 +404,9 @@ impl CalcApp {
             sheet.grid(self.settings.grid_labels);
         }
         self.paint_fire(&sheet, shots);
+        if self.canvas.crosshair {
+            sheet.center_reticle();
+        }
         if let Some(pointer) = pointer {
             sheet.under_pointer(pointer, self.mission.launcher);
         }
@@ -421,11 +458,11 @@ impl CalcApp {
         }
         for (index, target) in mission.targets.iter().enumerate() {
             if index != mission.active {
-                sheet.target_pin(target.at, index + 1, false);
+                sheet.target_pin(target.at, target.code(index + 1), false);
             }
         }
         if let Some(target) = mission.active_target() {
-            sheet.target_pin(target.at, mission.active + 1, true);
+            sheet.target_pin(target.at, target.code(mission.active + 1), true);
         }
     }
 }

@@ -489,3 +489,68 @@ fn mobile_no_shot_bar_keeps_fixed_height_without_overflow() {
     let valid_top = app.canvas_rect().expect("canvas").top();
     assert!((no_shot_top - valid_top).abs() < 2.0, "{no_shot_top} vs {valid_top}");
 }
+
+#[test]
+fn center_reticle_protects_pins_and_drops_at_view_center() {
+    let mut window = Window::new();
+    let initial = Vec2::new(300.0, 300.0);
+    window.app.mission.add_target(initial);
+    window.app.set_crosshair(true);
+    window.frame(Vec::new(), Modifiers::NONE);
+
+    // Plain click while reticle is active must not jump T1 to the clicked point.
+    let off = window.canvas().center() + vec2(120.0, 80.0);
+    window.click(off, Modifiers::NONE);
+    assert!(close(window.app.mission.targets[0].at, initial));
+
+    // Dropping launcher and target uses the exact view center under the reticle.
+    let center = window.app.view().expect("view").centre;
+    assert!(window.app.drop_launcher_at_center());
+    assert!(close(window.app.mission.launcher.expect("launcher"), center));
+
+    // Pan the view, then drop T1 at the new center.
+    window.drag(off, off + vec2(-80.0, -40.0));
+    let new_center = window.app.view().expect("view").centre;
+    assert!(!close(new_center, center));
+    assert!(window.app.drop_target_at_center());
+    assert!(close(window.app.mission.targets[0].at, new_center));
+}
+
+#[test]
+fn salvo_timer_renders_live_countdown_on_desktop_and_mobile() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    app.mission.launcher = Some(Vec2::new(150.0, 500.0));
+    app.mission.add_target(Vec2::new(650.0, 500.0));
+    app.salvos.fire(1.0, 18.0, "T1 FOB".to_owned());
+    app.salvos.fire(1.0, 3.2, "T2".to_owned());
+
+    // Desktop viewport with active salvos (normal + flashing <5s warning).
+    let desktop = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+        time: Some(2.0),
+        ..Default::default()
+    };
+    run(&mut app, &context, desktop);
+    assert_eq!(app.salvos.active().len(), 2);
+
+    // Mobile viewport (360x800) with active salvos renders cleanly.
+    let mobile = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 800.0))),
+        time: Some(2.0),
+        ..Default::default()
+    };
+    run(&mut app, &context, mobile);
+    assert!(app.canvas_rect().expect("canvas").height() > 400.0);
+
+    // Advance past T2's splash + 2s hold -> T2 pruned, T1 stays.
+    let later = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 800.0))),
+        time: Some(7.0),
+        ..Default::default()
+    };
+    run(&mut app, &context, later);
+    assert_eq!(app.salvos.active().len(), 1);
+    assert_eq!(app.salvos.active()[0].label, "T1 FOB");
+}

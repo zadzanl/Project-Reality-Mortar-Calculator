@@ -1,9 +1,9 @@
 //! Turning a weapon, a map and two points into something a player can dial in.
 
 use pr_core::{
-    calculate_azimuth, sight_setting, solve_with_terrain, ArcMode, FiringSolution, Heightmap,
-    SightSetting, SolutionError, SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile,
-    PROJECT_GRAVITY, PR_GAME_GRAVITY,
+    calculate_azimuth, check_near_obstacle, sight_setting, solve_with_terrain, ArcMode,
+    FiringSolution, Heightmap, NearObstacle, ObstacleCheck, SightSetting, SolutionError,
+    SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile, PROJECT_GRAVITY, PR_GAME_GRAVITY,
 };
 use serde::{Deserialize, Serialize};
 
@@ -43,11 +43,15 @@ pub struct Setup<'a> {
     pub mortar_gravity: MortarGravity,
     /// Added to the vehicle pitch read from the terrain (degrees).
     pub pitch_offset_deg: f64,
+    /// Optional manual building/wall/treeline in front of the shooter.
+    pub near_obstacle: Option<NearObstacle>,
 }
 
 pub struct Shot {
     pub solution: Result<FiringSolution, SolutionError>,
     pub sight: Option<SightSetting>,
+    /// Clearance against the optional manual near-field obstacle.
+    pub obstacle: Option<ObstacleCheck>,
     /// Ground height at the target (m).
     pub ground_m: f64,
     /// Nose-up tilt of a vehicle mount (degrees); zero for hand-held and
@@ -92,9 +96,8 @@ impl Setup<'_> {
         launcher_offset_m: f64,
         target: &Target,
     ) -> Shot {
-        let stands_at = ground.elevation_at(launcher.x, launcher.y)
-            + muzzle_height_m(self.weapon.category)
-            + launcher_offset_m;
+        let muzzle_above_ground = muzzle_height_m(self.weapon.category) + launcher_offset_m;
+        let stands_at = ground.elevation_at(launcher.x, launcher.y) + muzzle_above_ground;
         let ground_m = ground.elevation_at(target.at.x, target.at.y);
         let from = Vec3::new(launcher.x, launcher.y, stands_at);
         let to = Vec3::new(target.at.x, target.at.y, ground_m);
@@ -110,9 +113,15 @@ impl Setup<'_> {
             .as_ref()
             .ok()
             .and_then(|s| sight_setting(self.weapon, self.base_gravity(), s));
+        let obstacle = solution
+            .as_ref()
+            .ok()
+            .zip(self.near_obstacle)
+            .and_then(|(sol, obs)| check_near_obstacle(sol, muzzle_above_ground, obs));
         Shot {
             solution,
             sight,
+            obstacle,
             ground_m,
             tilt_deg,
         }
@@ -161,6 +170,9 @@ pub fn radio_call(number: usize, grid: &str, weapon: &WeaponProfile, shot: &Shot
     }
     if let Some(hit) = solution.collision {
         call += &format!(" | BLOCKED at {:.0} m", hit.distance_m);
+    }
+    if let Some(obs) = shot.obstacle.filter(|o| !o.clears) {
+        call += &format!(" | OBSTACLE at {:.0} m", obs.distance_m);
     }
     call
 }

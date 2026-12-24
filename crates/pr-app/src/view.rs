@@ -3,8 +3,9 @@
 use eframe::egui::{Pos2, Rect, Vec2 as Offset};
 use pr_core::Vec2;
 
-/// Most screen points per metre; a keypad square still fits the window.
-const MAX_ZOOM: f64 = 16.0;
+/// Most screen points per metre; supports deep zoom (`28 px/m`) onto individual
+/// building rooftops and compound walls.
+pub const MAX_ZOOM: f64 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapView {

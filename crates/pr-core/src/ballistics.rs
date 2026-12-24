@@ -120,6 +120,58 @@ pub struct TerrainCollision {
     pub distance_m: f64,
 }
 
+/// Manual near-field obstacle (building, wall, or treeline) directly in front
+/// of the shooter along the line of fire, since heightmaps only model terrain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NearObstacle {
+    /// Horizontal distance from shooter along the line of fire (m).
+    pub distance_m: f64,
+    /// Height of the obstacle above the shooter's bare ground (m).
+    pub height_m: f64,
+}
+
+/// Clearance of a firing solution over a [`NearObstacle`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObstacleCheck {
+    /// Projectile height above the shooter's bare ground at `distance_m` (m).
+    pub arc_height_m: f64,
+    /// `arc_height_m - obstacle_height_m`; negative means the round strikes the obstacle.
+    pub clearance_m: f64,
+    /// True when the round clears the obstacle (`clearance_m >= 0.0`).
+    pub clears: bool,
+    pub distance_m: f64,
+    pub obstacle_height_m: f64,
+}
+
+/// Check whether `solution` clears a near-field obstacle in front of the shooter.
+///
+/// `muzzle_above_ground_m` is the launch height above bare ground under the
+/// shooter (standing/turret muzzle height + any building-floor offset).
+pub fn check_near_obstacle(
+    solution: &FiringSolution,
+    muzzle_above_ground_m: f64,
+    obstacle: NearObstacle,
+) -> Option<ObstacleCheck> {
+    if obstacle.distance_m <= 0.0
+        || obstacle.height_m <= 0.0
+        || obstacle.distance_m >= solution.distance
+    {
+        return None;
+    }
+    let arc_height_m = muzzle_above_ground_m
+        + solution
+            .trajectory
+            .height_at(solution.elevation_radians, obstacle.distance_m);
+    let clearance_m = arc_height_m - obstacle.height_m;
+    Some(ObstacleCheck {
+        arc_height_m,
+        clearance_m,
+        clears: clearance_m >= 0.0,
+        distance_m: obstacle.distance_m,
+        obstacle_height_m: obstacle.height_m,
+    })
+}
+
 /// A complete firing solution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FiringSolution {

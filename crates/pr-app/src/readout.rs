@@ -151,7 +151,11 @@ impl CalcApp {
         let target = self.mission.active_target()?;
         let shot = shots.get(self.mission.active)?;
         let grid = self.grid_label(target.at);
-        Some(radio_call(self.mission.active + 1, &grid, self.weapon(), shot))
+        let label = match target.tag {
+            Some(tag) => format!("{} {grid}", tag.label()),
+            None => grid,
+        };
+        Some(radio_call(self.mission.active + 1, &label, self.weapon(), shot))
     }
 
     pub(crate) fn copy_call(&mut self, context: &Context) {
@@ -198,6 +202,47 @@ impl CalcApp {
             }
             ui.add_space(4.0);
         }
+        if let Some(obs) = shot.obstacle {
+            if !obs.clears {
+                blocked_banner(
+                    ui,
+                    &format!(
+                        "OBSTACLE BLOCKED  |  SHORT {:.1} M AT {:.0} M",
+                        -obs.clearance_m, obs.distance_m
+                    ),
+                    colours,
+                );
+                let weapon = self.weapon();
+                if solution.arc == pr_core::ArcMode::Low
+                    && weapon.arcs.contains(&pr_core::ArcMode::High)
+                {
+                    ui.label(
+                        RichText::new("SWITCH TO HIGH ARC OR STEP BACK FROM OBSTACLE")
+                            .family(semibold_family())
+                            .size(11.0)
+                            .color(colours.muted),
+                    );
+                }
+                ui.add_space(4.0);
+            } else {
+                Frame::NONE
+                    .fill(colours.idle_fill)
+                    .stroke(Stroke::new(1.0, colours.hairline))
+                    .inner_margin(Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "CLEARS {:.0}M OBSTACLE BY +{:.1} M",
+                                obs.obstacle_height_m, obs.clearance_m
+                            ))
+                            .monospace()
+                            .size(12.0)
+                            .color(colours.text),
+                        );
+                    });
+                ui.add_space(3.0);
+            }
+        }
         headline(ui, self.weapon(), solution, colours);
         if let Some(sight) = shot.sight {
             let blocked = solution.collision.is_some();
@@ -242,13 +287,78 @@ impl CalcApp {
         self.solution_card(ui, shot, true);
         if shot.solution.is_ok() {
             ui.add_space(4.0);
-            if ui
-                .add(theme::action("COPY CALL", vec2(96.0, 26.0)))
-                .on_hover_text("Ctrl+C")
-                .clicked()
-            {
-                self.copy_call(ui.ctx());
+            let now_s = ui.input(|i| i.time);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(theme::action("COPY CALL", vec2(92.0, 26.0)))
+                    .on_hover_text("Ctrl+C")
+                    .clicked()
+                {
+                    self.copy_call(ui.ctx());
+                }
+                if ui
+                    .add(theme::action("FIRED", vec2(66.0, 26.0)))
+                    .on_hover_text("Start live Time-of-Flight splash countdown")
+                    .clicked()
+                {
+                    self.fire_active_salvo(now_s, shots);
+                }
+            });
+        }
+        self.salvo_strip(ui, ui.input(|i| i.time));
+    }
+
+    pub(crate) fn salvo_strip(&mut self, ui: &mut Ui, now_s: f64) {
+        if self.salvos.active().is_empty() {
+            return;
+        }
+        let colours = theme::palette(self.settings.dark);
+        let mut clear = false;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for salvo in self.salvos.active() {
+                let rem = salvo.remaining_s(now_s);
+                let (bg, fg, text) = if rem <= 0.0 {
+                    (
+                        colours.inverted_bg,
+                        colours.inverted_fg,
+                        format!("{} SPLASH", salvo.label),
+                    )
+                } else if rem <= 5.0 {
+                    // Flash crimson/white cleanly at 2 Hz under 5 seconds.
+                    let pulse = ((rem * 4.0) as i32) % 2 == 0;
+                    let bg = if pulse {
+                        colours.danger
+                    } else {
+                        colours.inverted_bg
+                    };
+                    let fg = if pulse {
+                        colours.inverted_bg
+                    } else {
+                        colours.inverted_fg
+                    };
+                    (bg, fg, format!("{} IN {:.1}S", salvo.label, rem))
+                } else {
+                    (
+                        colours.idle_fill,
+                        colours.text,
+                        format!("{} {:.1}S", salvo.label, rem),
+                    )
+                };
+                Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, colours.hairline))
+                    .inner_margin(Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(text).monospace().size(12.0).color(fg));
+                    });
             }
+            if ui.add(theme::action("×", vec2(22.0, 22.0))).clicked() {
+                clear = true;
+            }
+        });
+        if clear {
+            self.salvos.clear();
         }
     }
 
@@ -305,6 +415,8 @@ impl CalcApp {
         };
 
         let mut copy_clicked = false;
+        let mut fired_clicked = false;
+        let now_s = ui.input(|i| i.time);
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 34.0),
             Layout::left_to_right(Align::Center),
@@ -312,46 +424,58 @@ impl CalcApp {
                 match &shot.solution {
                     Ok(solution) => {
                         let (elev_primary, elev_secondary) = elevation_text(self.weapon(), solution);
+                        let obs_blocked = shot.obstacle.is_some_and(|o| !o.clears);
+                        let blocked = solution.collision.is_some() || obs_blocked;
                         ui.label(
                             RichText::new(format!("{:.1}°", solution.azimuth_deg))
                                 .monospace()
-                                .size(21.0)
+                                .size(19.0)
                                 .color(colours.text),
                         );
                         ui.label(
                             RichText::new(elev_primary.to_ascii_uppercase())
                                 .monospace()
-                                .size(21.0)
+                                .size(19.0)
                                 .color(colours.text),
                         );
+                        if !blocked {
+                            ui.label(
+                                RichText::new(elev_secondary.to_ascii_uppercase())
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(colours.muted),
+                            );
+                        }
                         ui.label(
-                            RichText::new(elev_secondary.to_ascii_uppercase())
+                            RichText::new(format!("{:.0}M", solution.distance))
                                 .monospace()
-                                .size(12.5)
+                                .size(12.0)
                                 .color(colours.muted),
                         );
-                        ui.label(
-                            RichText::new(format!("{:.0} M", solution.distance))
-                                .monospace()
-                                .size(13.5)
-                                .color(colours.muted),
-                        );
-                        if solution.collision.is_some() {
+                        if blocked {
+                            let label = if solution.collision.is_some() {
+                                "BLOCKED"
+                            } else {
+                                "OBS"
+                            };
                             Frame::NONE
                                 .fill(colours.danger)
-                                .inner_margin(Margin::symmetric(5, 2))
+                                .inner_margin(Margin::symmetric(4, 2))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("BLOCKED")
+                                        RichText::new(label)
                                             .family(semibold_family())
-                                            .size(11.0)
+                                            .size(10.5)
                                             .color(colours.inverted_bg),
                                     );
                                 });
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(theme::action("COPY", vec2(52.0, 34.0))).clicked() {
+                            if ui.add(theme::action("COPY", vec2(44.0, 34.0))).clicked() {
                                 copy_clicked = true;
+                            }
+                            if ui.add(theme::action("FIRED", vec2(46.0, 34.0))).clicked() {
+                                fired_clicked = true;
                             }
                         });
                     }
@@ -378,5 +502,9 @@ impl CalcApp {
         if copy_clicked {
             self.copy_call(ui.ctx());
         }
+        if fired_clicked {
+            self.fire_active_salvo(now_s, shots);
+        }
+        self.salvo_strip(ui, now_s);
     }
 }

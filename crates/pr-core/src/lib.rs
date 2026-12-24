@@ -10,12 +10,11 @@ pub mod trajectory;
 pub mod weapons;
 
 pub use ballistics::{
-    calculate_azimuth, calculate_distance, check_terrain_clearance, compute_dispersion,
-    degrees_to_mils, mils_to_degrees, radians_to_degrees, radians_to_mils, range_envelope,
-    sight_setting,
-    solve_firing_solution, solve_with_terrain, ArcMode, DispersionEllipse, FiringSolution,
-    SightSetting, SolutionError, SolutionWarning, SolveOptions, TerrainCollision,
-    TrajectoryPoint,
+    calculate_azimuth, calculate_distance, check_near_obstacle, check_terrain_clearance,
+    compute_dispersion, degrees_to_mils, mils_to_degrees, radians_to_degrees, radians_to_mils,
+    range_envelope, sight_setting, solve_firing_solution, solve_with_terrain, ArcMode,
+    DispersionEllipse, FiringSolution, NearObstacle, ObstacleCheck, SightSetting, SolutionError,
+    SolutionWarning, SolveOptions, TerrainCollision, TrajectoryPoint,
 };
 pub use grid::{
     grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, pr_keypad_scale, xy_to_grid,

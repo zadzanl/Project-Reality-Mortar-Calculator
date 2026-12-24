@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui::{
     self, vec2, Align, Context, Event, Frame, Key, Layout, Margin, RichText, Stroke,
@@ -13,7 +14,7 @@ use eframe::egui::WindowLevel;
 use pr_assets::DirMapProvider;
 use pr_assets::{pretty_map_name, MapProvider};
 use pr_core::{
-    grid_to_xy, GridRef, Heightmap, MapCatalog, MapInfo, WeaponProfile, WeaponsConfig,
+    grid_to_xy, GridRef, Heightmap, MapCatalog, MapInfo, NearObstacle, WeaponProfile, WeaponsConfig,
 };
 
 use crate::canvas::{CanvasState, ClickMode};
@@ -21,7 +22,7 @@ use crate::cli::Args;
 use crate::fire::{arc_for, Setup, Shot};
 use crate::keypad::{GridPicker, PickerTarget};
 use crate::library::{available_maps, LoadedMap, Loader};
-use crate::mission::Mission;
+use crate::mission::{Mission, SalvoTracker};
 use crate::panel::Inputs;
 use crate::settings::{Settings, STORAGE_KEY};
 use crate::theme;
@@ -58,6 +59,7 @@ pub(crate) struct ActiveMap {
 
 pub struct CalcApp {
     pub mission: Mission,
+    pub salvos: SalvoTracker,
     pub keypad: GridPicker,
     pub(crate) weapons: WeaponsConfig,
     pub(crate) catalog: MapCatalog,
@@ -155,6 +157,7 @@ impl CalcApp {
         settings.compact |= args.compact;
         Ok(Self {
             mission: Mission::default(),
+            salvos: SalvoTracker::default(),
             keypad: GridPicker::default(),
             weapons,
             catalog,
@@ -209,6 +212,53 @@ impl CalcApp {
         if open {
             self.keypad.close();
         }
+    }
+
+    pub fn crosshair(&self) -> bool {
+        self.canvas.crosshair
+    }
+
+    pub fn set_crosshair(&mut self, enabled: bool) {
+        self.canvas.crosshair = enabled;
+    }
+
+    /// Place the launcher at the exact world coordinate under the center crosshair.
+    pub fn drop_launcher_at_center(&mut self) -> bool {
+        let (Some(map), Some(view)) = (&self.map, self.canvas.view) else {
+            return false;
+        };
+        let size = map.info.size;
+        self.mission.launcher = Some(pr_core::Vec2::new(
+            view.centre.x.clamp(0.0, size),
+            view.centre.y.clamp(0.0, size),
+        ));
+        true
+    }
+
+    /// Place the active target at the exact world coordinate under the center crosshair.
+    pub fn drop_target_at_center(&mut self) -> bool {
+        let (Some(map), Some(view)) = (&self.map, self.canvas.view) else {
+            return false;
+        };
+        let size = map.info.size;
+        self.mission.aim_at(pr_core::Vec2::new(
+            view.centre.x.clamp(0.0, size),
+            view.centre.y.clamp(0.0, size),
+        ));
+        true
+    }
+
+    /// Log a fired round/salvo for the active target using its Time of Flight.
+    pub fn fire_active_salvo(&mut self, now_s: f64, shots: &[Shot]) -> bool {
+        let Some(target) = self.mission.active_target() else {
+            return false;
+        };
+        let Some(Ok(solution)) = shots.get(self.mission.active).map(|s| &s.solution) else {
+            return false;
+        };
+        let label = target.code(self.mission.active + 1);
+        self.salvos.fire(now_s, solution.time_of_flight, label);
+        true
     }
 
     fn open_library(&mut self, context: &Context, provider: Option<Arc<dyn MapProvider>>) {
@@ -280,6 +330,7 @@ impl CalcApp {
         // Positions and vehicle tilt tweaks belong to the map they were placed on.
         if self.map.as_ref().is_some_and(|m| m.name != loaded.name) {
             self.mission = Mission::default();
+            self.salvos.clear();
             self.inputs.pitch_offset_deg = 0.0;
         }
         if switching {
@@ -342,6 +393,10 @@ impl CalcApp {
             arc: arc_for(weapon, self.settings.arc),
             mortar_gravity: self.settings.mortar_gravity,
             pitch_offset_deg: self.inputs.pitch_offset_deg,
+            near_obstacle: self.inputs.obstacle_enabled.then_some(NearObstacle {
+                distance_m: self.inputs.obstacle_distance_m,
+                height_m: self.inputs.obstacle_height_m,
+            }),
         }
     }
 
@@ -406,6 +461,7 @@ impl CalcApp {
             Key::G => self.settings.grid = !self.settings.grid,
             Key::L => self.settings.grid_labels = !self.settings.grid_labels,
             Key::C => self.settings.contours = !self.settings.contours,
+            Key::R => self.canvas.crosshair = !self.canvas.crosshair,
             _ => {
                 if let Some(index) = DIGITS.iter().position(|&digit| digit == key) {
                     if index < self.mission.targets.len() {
@@ -459,6 +515,11 @@ impl CalcApp {
             }
         }
         self.finish_loading(&context);
+        let now_s = ui.input(|i| i.time);
+        self.salvos.prune(now_s);
+        if !self.salvos.active().is_empty() {
+            context.request_repaint_after(Duration::from_millis(100));
+        }
         self.keyboard(ui);
         context.set_theme(if self.settings.dark {
             ThemePreference::Dark

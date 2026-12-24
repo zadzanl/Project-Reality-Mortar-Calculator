@@ -4,7 +4,7 @@ use eframe::egui::{
     pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use pr_core::{FiringSolution, TrajectoryPoint};
+use pr_core::{FiringSolution, ObstacleCheck, TrajectoryPoint};
 
 use crate::app::CalcApp;
 use crate::fire::Shot;
@@ -71,7 +71,13 @@ fn label(painter: &Painter, at: Pos2, anchor: Align2, text: String, colour: Colo
     painter.text(at, anchor, text, FontId::monospace(11.5), colour);
 }
 
-fn draw(painter: &Painter, rect: Rect, solution: &FiringSolution, colours: &Palette) {
+fn draw(
+    painter: &Painter,
+    rect: Rect,
+    solution: &FiringSolution,
+    obstacle: Option<ObstacleCheck>,
+    colours: &Palette,
+) {
     let profile = &solution.profile;
     let scale = Scale::around(rect, profile);
 
@@ -96,6 +102,24 @@ fn draw(painter: &Painter, rect: Rect, solution: &FiringSolution, colours: &Pale
     painter.add(Shape::line(ground.clone(), Stroke::new(1.0, colours.muted)));
 
     // Crisp monochrome white trajectory arc; crimson past impact if blocked.
+    if let Some(obs) = obstacle {
+        let base_z = profile.first().map_or(0.0, |p| p.ground_z);
+        let wall_base = scale.at(obs.distance_m, base_z);
+        let wall_top = scale.at(obs.distance_m, base_z + obs.obstacle_height_m);
+        let colour = if obs.clears {
+            colours.text
+        } else {
+            colours.danger
+        };
+        painter.line_segment([wall_base, wall_top], Stroke::new(2.5, colour));
+        label(
+            painter,
+            wall_top + Vec2::new(4.0, -2.0),
+            Align2::LEFT_BOTTOM,
+            format!("OBS {:.0}M", obs.obstacle_height_m),
+            colour,
+        );
+    }
     if let Some(hit) = solution.collision {
         let split = profile
             .partition_point(|p| p.distance_m <= hit.distance_m)
@@ -129,6 +153,24 @@ fn draw(painter: &Painter, rect: Rect, solution: &FiringSolution, colours: &Pale
             colours.danger,
             Stroke::NONE,
         ));
+    }
+    if let Some(obs) = obstacle {
+        let base_z = profile.first().map_or(0.0, |p| p.ground_z);
+        let wall_base = scale.at(obs.distance_m, base_z);
+        let wall_top = scale.at(obs.distance_m, base_z + obs.obstacle_height_m);
+        let colour = if obs.clears {
+            colours.text
+        } else {
+            colours.danger
+        };
+        painter.line_segment([wall_base, wall_top], Stroke::new(2.5, colour));
+        label(
+            painter,
+            wall_top + Vec2::new(4.0, -2.0),
+            Align2::LEFT_BOTTOM,
+            format!("OBS {:.0}M", obs.obstacle_height_m),
+            colour,
+        );
     }
     if let Some(hit) = solution.collision {
         let centre = scale.at(hit.distance_m, hit.ground_z);
@@ -171,12 +213,17 @@ impl CalcApp {
             Stroke::new(1.0, colours.hairline),
             StrokeKind::Inside,
         );
-        let solution = shots
-            .get(self.mission.active)
-            .and_then(|shot| shot.solution.as_ref().ok());
+        let active_shot = shots.get(self.mission.active);
+        let solution = active_shot.and_then(|shot| shot.solution.as_ref().ok());
         match solution {
             Some(solution) if solution.profile.len() >= 2 => {
-                draw(&painter, rect.shrink(8.0), solution, colours);
+                draw(
+                    &painter,
+                    rect.shrink(8.0),
+                    solution,
+                    active_shot.and_then(|s| s.obstacle),
+                    colours,
+                );
             }
             _ => {
                 painter.text(

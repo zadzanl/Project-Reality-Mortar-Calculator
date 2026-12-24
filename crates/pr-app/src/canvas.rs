@@ -39,6 +39,8 @@ pub(crate) struct CanvasState {
     pub view: Option<MapView>,
     pub rect: Option<Rect>,
     pub mode: ClickMode,
+    /// When enabled, draws a fixed center crosshair for precision building drops.
+    pub crosshair: bool,
     grab: Option<Grab>,
 }
 
@@ -109,6 +111,35 @@ impl CalcApp {
             {
                 *mode = ClickMode::Pan;
             }
+            if ui
+                .add(theme::tile(
+                    self.canvas.crosshair,
+                    "RETICLE",
+                    colours,
+                    vec2(66.0, H),
+                ))
+                .on_hover_text("Center-screen crosshair drop mode (R)")
+                .clicked()
+            {
+                self.canvas.crosshair = !self.canvas.crosshair;
+            }
+            if self.canvas.crosshair {
+                if ui
+                    .add(theme::action("DROP YOU", vec2(74.0, H)))
+                    .on_hover_text("Drop shooter at center reticle")
+                    .clicked()
+                {
+                    self.drop_launcher_at_center();
+                }
+                let t_label = format!("DROP T{}", self.mission.active + 1);
+                if ui
+                    .add(theme::action(&t_label, vec2(66.0, H)))
+                    .on_hover_text("Drop active target at center reticle")
+                    .clicked()
+                {
+                    self.drop_target_at_center();
+                }
+            }
             ui.separator();
             if ui
                 .add(theme::action("FIT", vec2(38.0, H)))
@@ -156,9 +187,28 @@ impl CalcApp {
         const H: f32 = 40.0;
         let colours = theme::palette(self.settings.dark);
         ui.horizontal(|ui| {
+            if self.canvas.crosshair {
+                if ui
+                    .add(theme::tile(true, "LOCK", colours, vec2(52.0, H)))
+                    .clicked()
+                {
+                    self.canvas.crosshair = false;
+                }
+                if ui.add(theme::action("DROP YOU", vec2(88.0, H))).clicked() {
+                    self.drop_launcher_at_center();
+                }
+                let t_label = format!("DROP T{}", self.mission.active + 1);
+                if ui.add(theme::action(&t_label, vec2(80.0, H))).clicked() {
+                    self.drop_target_at_center();
+                }
+                if ui.add(theme::action("FIT", vec2(44.0, H))).clicked() {
+                    self.canvas.view = None;
+                }
+                return;
+            }
             let mode = &mut self.canvas.mode;
             if ui
-                .add(theme::tile(*mode == ClickMode::Pan, "PAN", colours, vec2(50.0, H)))
+                .add(theme::tile(*mode == ClickMode::Pan, "PAN", colours, vec2(46.0, H)))
                 .clicked()
             {
                 *mode = ClickMode::Pan;
@@ -166,9 +216,9 @@ impl CalcApp {
             if ui
                 .add(theme::tile(
                     *mode == ClickMode::Shooter,
-                    "SET LAUNCHER",
+                    "LAUNCHER",
                     colours,
-                    vec2(106.0, H),
+                    vec2(82.0, H),
                 ))
                 .clicked()
             {
@@ -176,12 +226,18 @@ impl CalcApp {
             }
             let target_active = matches!(*mode, ClickMode::Target | ClickMode::AddTarget);
             if ui
-                .add(theme::tile(target_active, "SET TARGET", colours, vec2(92.0, H)))
+                .add(theme::tile(target_active, "TARGET", colours, vec2(72.0, H)))
                 .clicked()
             {
                 *mode = ClickMode::Target;
             }
-            if ui.add(theme::action("FIT", vec2(46.0, H))).clicked() {
+            if ui
+                .add(theme::tile(false, "LOCK", colours, vec2(52.0, H)))
+                .clicked()
+            {
+                self.canvas.crosshair = true;
+            }
+            if ui.add(theme::action("FIT", vec2(40.0, H))).clicked() {
                 self.canvas.view = None;
             }
         });
@@ -313,8 +369,8 @@ impl CalcApp {
         grab_radius: f32,
     ) -> MapView {
         if response.drag_started_by(PointerButton::Primary) {
-            if self.canvas.mode == ClickMode::Pan {
-                // In Pan mode, dragging never accidentally moves a pin.
+            if self.canvas.crosshair || self.canvas.mode == ClickMode::Pan {
+                // In Pan or Crosshair-Lock mode, dragging never accidentally moves a pin.
                 self.canvas.grab = Some(Grab::Map);
             } else {
                 let origin = ui
@@ -377,7 +433,10 @@ impl CalcApp {
             return;
         }
         let modifiers = ui.input(|i| i.modifiers);
-        if self.canvas.mode == ClickMode::Pan && !modifiers.shift && !modifiers.command {
+        if (self.canvas.crosshair || self.canvas.mode == ClickMode::Pan)
+            && !modifiers.shift
+            && !modifiers.command
+        {
             if let Some(Grab::Target(index)) = self.pin_at(rect, view, pointer, grab_radius) {
                 self.mission.active = index;
             }
