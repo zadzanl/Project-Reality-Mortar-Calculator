@@ -253,25 +253,27 @@ impl Sheet<'_> {
     /// Dispersion ellipse in BF5 crimson + crisp white single-round splash ring.
     fn spread(&self, target: Vec2, solution: &FiringSolution) {
         let spread = solution.dispersion;
-        let (sin, cos) = solution.azimuth_deg.to_radians().sin_cos();
-        let outline: Vec<Pos2> = (0..48)
-            .map(|step| {
-                let turn = TAU * f64::from(step) / 48.0;
-                let along = spread.semi_major_m * turn.cos();
-                let across = spread.semi_minor_m * turn.sin();
-                self.at(Vec2::new(
-                    target.x + sin * along + cos * across,
-                    target.y - cos * along + sin * across,
-                ))
-            })
-            .collect();
-        self.painter.add(Shape::convex_polygon(
-            outline.clone(),
-            faded(DARK.danger, 26),
-            Stroke::NONE,
-        ));
-        let edge = Stroke::new(1.5, faded(DARK.danger, 225));
-        self.painter.add(Shape::closed_line(outline, edge));
+        if spread.semi_major_m > 0.5 && spread.semi_minor_m > 0.5 {
+            let (sin, cos) = solution.azimuth_deg.to_radians().sin_cos();
+            let outline: Vec<Pos2> = (0..48)
+                .map(|step| {
+                    let turn = TAU * f64::from(step) / 48.0;
+                    let along = spread.semi_major_m * turn.cos();
+                    let across = spread.semi_minor_m * turn.sin();
+                    self.at(Vec2::new(
+                        target.x + sin * along + cos * across,
+                        target.y - cos * along + sin * across,
+                    ))
+                })
+                .collect();
+            self.painter.add(Shape::convex_polygon(
+                outline.clone(),
+                faded(DARK.danger, 26),
+                Stroke::NONE,
+            ));
+            let edge = Stroke::new(1.5, faded(DARK.danger, 225));
+            self.painter.add(Shape::closed_line(outline, edge));
+        }
         if spread.splash_radius_m > 0.0 {
             let radius = self.view.length(spread.splash_radius_m);
             let splash = Stroke::new(1.0, Color32::from_white_alpha(175));

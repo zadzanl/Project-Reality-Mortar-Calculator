@@ -608,3 +608,147 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+
+[[weapons]]
+id = "atgm_tow"
+name = "BGM-71 TOW (SACLOS)"
+category = "atgm"
+velocity = 75.0
+acceleration = 100.0
+max_speed = 296.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 10.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -20.0
+max_elev_deg = 30.0
+arcs = ["low"]
+factions = ["cf", "fsa", "gb", "idf", "saf", "us", "usa"]
+assets = ["ats_tow", "ats_tow_ndl", "deployable_tow", "us_atm_hmmwv", "us_atm_hmmwv_uparmored", "us_ifv_m2a2", "us_ifv_m2a2_bf2"]
+
+[[weapons]]
+id = "atgm_kornet"
+name = "9M133 Kornet (SACLOS)"
+category = "atgm"
+velocity = 75.0
+acceleration = 100.0
+max_speed = 300.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 10.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -12.5
+max_elev_deg = 20.0
+arcs = ["low"]
+factions = ["fsa", "mec", "ru", "saf"]
+assets = ["deployable_kornet", "mec_ifv_bmp2m", "mec_ifv_bmp2m_bf2", "ru_ifv_bmp2m", "ru_ifv_bmp2m_bf2"]
+
+[[weapons]]
+id = "atgm_milan"
+name = "MILAN (SACLOS)"
+category = "atgm"
+velocity = 75.0
+acceleration = 100.0
+max_speed = 150.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 20.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -23.0
+max_elev_deg = 23.0
+arcs = ["low"]
+factions = ["arf", "chinsurgent", "fr", "fsa", "gb82", "ger", "mec", "ru", "saf", "taliban"]
+assets = ["deployable_milan", "deployable_milan_mira", "mec_ats_milan", "mec_ats_milan_ndl"]
+
+[[weapons]]
+id = "atgm_hj8"
+name = "HJ-8 (SACLOS)"
+category = "atgm"
+velocity = 75.0
+acceleration = 100.0
+max_speed = 220.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 10.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -12.5
+max_elev_deg = 13.0
+arcs = ["low"]
+factions = ["ch", "chinsurgent", "fsa", "ru"]
+assets = ["ats_hj8", "ats_hj8_ndl", "ch_atm_wz550", "deployable_hj8"]
+
+[[weapons]]
+id = "atgm_konkurs"
+name = "9M113 Konkurs (Spandrel/BMP-2)"
+category = "atgm"
+velocity = 64.0
+acceleration = 60.0
+max_speed = 208.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 10.0
+splash_m = 10.0
+dispersion_deg = 0.0
+min_elev_deg = -5.0
+max_elev_deg = 15.0
+arcs = ["low"]
+factions = ["chechen90", "chinsurgent", "mec", "meinsurgent", "pl", "ru", "ru90", "saf"]
+assets = ["mec_atm_spandrel", "mec_atm_spandrel_bf2", "pl_atm_spandrel", "ru_atm_spandrel", "ru_atm_spandrel_bf2", "ru_ifv_bmp2", "ru_ifv_bmp2_bf2", "saf_ifv_bmp2"]
+
+[[weapons]]
+id = "atgm_shturm"
+name = "9M114 Shturm-S (SACLOS)"
+category = "atgm"
+velocity = 55.0
+acceleration = 100.0
+max_speed = 500.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 10.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -5.0
+max_elev_deg = 15.0
+arcs = ["low"]
+factions = ["mec", "ru"]
+assets = ["mec_atm_shturm", "ru_atm_shturm"]
+
+[[weapons]]
+id = "atgm_malyutka"
+name = "9M14 Malyutka (BMP-1)"
+category = "atgm"
+velocity = 40.0
+acceleration = 60.0
+max_speed = 115.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 30.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -1.2
+max_elev_deg = 35.8
+arcs = ["low"]
+factions = ["chechen90", "chinsurgent", "chinsurgent90", "fsa", "mec", "pl", "ru", "ru90", "saf"]
+assets = ["fsa_ifv_bmp1", "fsa_ifv_bmp1_bf2", "mil_ifv_bmp1", "mil_ifv_bmp1_bf2", "pl_ifv_bwp1", "pl_ifv_bwp1_bf2", "ru_ifv_bmp1", "saf_ifv_bmp1", "saf_ifv_bmp1_bf2"]
+
+[[weapons]]
+id = "atgm_hj73c"
+name = "HJ-73C (PLA IFV)"
+category = "atgm"
+velocity = 40.0
+acceleration = 60.0
+max_speed = 120.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 30.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -10.0
+max_elev_deg = 20.0
+arcs = ["low"]
+factions = ["ch"]
+assets = ["ch_ifv_type86", "ch_ifv_type86_bf2", "ch_ifv_wz551b", "ch_ifv_zbl08"]

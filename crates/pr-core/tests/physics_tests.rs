@@ -514,3 +514,58 @@ fn direct_los_detects_reverse_slope_defilade_while_high_arc_mortar_clears() {
     assert!(exposed_los.exposed, "open valley must report EXPOSED LOS");
     assert!(exposed_los.crest_distance_m.is_none());
 }
+
+#[test]
+fn guided_atgm_direct_los_solver_matches_tweak_range_pitch_and_ridge_blocking() {
+    let tow = weapon("atgm_tow");
+    assert!(tow.is_guided());
+    // BGM-71 TOW: v0=75, acc=100, vmax=296, ttl=10s -> boost 2.21s (409.955m) + cruise 7.79s (2305.84m) = 2715.795m
+    let max_r = tow.guided_max_range();
+    assert!((max_r - 2715.795).abs() < 0.05, "unexpected TOW max range {max_r}");
+
+    // Clear downhill fog shot: 1200 m East, target 25 m lower -> pitch = atan2(-25, 1200) = -1.193 deg
+    let flat_100 = Heightmap::new(3, 4096.0, 200.0, vec![32_768; 9]).unwrap();
+    let sol = solve_with_terrain(
+        &tow,
+        &flat_100,
+        Vec3::new(500.0, 500.0, 125.0),
+        Vec3::new(1700.0, 500.0, 100.0),
+        options(ArcMode::Low),
+    )
+    .expect("in range");
+    assert!((sol.azimuth_deg - 90.0).abs() < 0.01);
+    assert!((sol.elevation_degrees - (-25.0_f64).atan2(1200.0).to_degrees()).abs() < 0.01);
+    // 1200.26 m slant -> 2.21 + (1200.26 - 409.955) / 296 = 4.88 s
+    assert!((sol.time_of_flight - 4.88).abs() < 0.03, "tof={}", sol.time_of_flight);
+    assert!(sol.collision.is_none(), "clear flat sightline must not be blocked");
+
+    // Beyond 10 s TTL cutoff (2800 m > 2715.8 m) must fail OutOfRangeMax.
+    let too_far = solve_firing_solution(
+        &tow,
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2800.0, 0.0, 0.0),
+        options(ArcMode::Low),
+    );
+    assert!(matches!(too_far, Err(SolutionError::OutOfRangeMax { .. })));
+
+    // Ridge blocking straight LOS through fog must report exact collision distance.
+    let res = 129;
+    let ridge_u16 = ((30.0_f64 / 200.0) * 65535.0).round() as u16;
+    let data: Vec<u16> = (0..res * res)
+        .map(|i| {
+            let x_m = (i % res) as f64 / (res - 1) as f64 * 4096.0;
+            if (x_m - 1100.0).abs() <= 40.0 { ridge_u16 } else { 0 }
+        })
+        .collect();
+    let ridge_map = Heightmap::new(res, 4096.0, 200.0, data).unwrap();
+    let blocked = solve_with_terrain(
+        &tow,
+        &ridge_map,
+        Vec3::new(500.0, 2048.0, 1.8),
+        Vec3::new(1700.0, 2048.0, 2.0),
+        options(ArcMode::Low),
+    )
+    .expect("solves with collision");
+    let hit = blocked.collision.expect("30 m ridge must block straight TOW sightline");
+    assert!((550.0..=650.0).contains(&hit.distance_m), "hit={hit:?}");
+}

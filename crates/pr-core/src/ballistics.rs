@@ -262,6 +262,62 @@ pub fn solve_firing_solution(
     };
 
     let trajectory = weapon.trajectory(opts.base_gravity);
+    if weapon.is_guided() {
+        let slant = distance.hypot(height_delta);
+        let angle = height_delta.atan2(distance);
+        let degrees = radians_to_degrees(angle);
+        if degrees > weapon.max_elev_deg {
+            return Err(SolutionError::AngleTooHigh {
+                required_deg: degrees,
+                max_deg: weapon.max_elev_deg,
+            });
+        }
+        if degrees < weapon.min_elev_deg {
+            return Err(SolutionError::AngleTooLow {
+                required_deg: degrees,
+                min_deg: weapon.min_elev_deg,
+            });
+        }
+        let Some(time_of_flight) = weapon.guided_time_to(slant) else {
+            return Err(unreachable);
+        };
+        let azimuth_deg = calculate_azimuth(launcher.x, launcher.y, target.x, target.y);
+        let mut warnings = Vec::new();
+        if height_delta.abs() > 200.0 {
+            warnings.push(SolutionWarning::ExtremeElevation {
+                height_delta_m: height_delta,
+            });
+        }
+        return Ok(FiringSolution {
+            distance,
+            azimuth_deg,
+            azimuth_mils: degrees_to_mils(azimuth_deg),
+            height_delta,
+            elevation_radians: angle,
+            elevation_mils: radians_to_mils(angle),
+            elevation_degrees: degrees,
+            sight_elevation_degrees: degrees,
+            sight_elevation_mils: radians_to_mils(angle),
+            chassis_pitch_deg: 0.0,
+            time_of_flight,
+            apex_height_m: launcher.z.max(target.z + opts.target_height_offset_m),
+            arc: ArcMode::Low,
+            trajectory: Trajectory {
+                velocity: weapon.max_speed.max(weapon.velocity),
+                gravity: 0.0,
+                drag: 0.0,
+            },
+            dispersion: DispersionEllipse {
+                semi_major_m: 0.0,
+                semi_minor_m: 0.0,
+                splash_radius_m: weapon.splash_m,
+            },
+            warnings,
+            collision: None,
+            profile: Vec::new(),
+        });
+    }
+
     let Some(angle) = trajectory.angle_to(distance, height_delta, opts.arc) else {
         return Err(unreachable);
     };
@@ -322,6 +378,10 @@ pub fn solve_firing_solution(
 /// Nearest and farthest level-ground distances within the weapon's elevation
 /// limits and projectile lifetime.
 pub fn range_envelope(weapon: &WeaponProfile, base_gravity: f64) -> Option<(f64, f64)> {
+    if weapon.is_guided() {
+        let far = weapon.guided_max_range();
+        return (far > 10.0).then_some((10.0, far));
+    }
     const STEPS: u32 = 600;
     let trajectory = weapon.trajectory(base_gravity);
     let low = weapon.min_elev_deg.max(0.1);
@@ -422,6 +482,14 @@ fn can_reach_offset(
     if distance < 1.0 {
         return false;
     }
+    if weapon.is_guided() {
+        let slant = distance.hypot(height_delta);
+        if slant > weapon.guided_max_range() {
+            return false;
+        }
+        let pitch_deg = height_delta.atan2(distance).to_degrees();
+        return pitch_deg >= weapon.min_elev_deg && pitch_deg <= weapon.max_elev_deg;
+    }
     let (v, g, k) = (trajectory.velocity, trajectory.gravity, trajectory.drag);
     let max_ttl_rad = if weapon.ttl_s > 0.0 {
         let max_horiz = if k <= 0.0 {
@@ -517,29 +585,35 @@ pub fn terrain_range_envelope(
         heightmap.elevation_at(launcher_xy.x, launcher_xy.y) + muzzle_above_ground_m;
 
     // Upper bound on horizontal range if ground dropped all the way to z = 0.
-    let drop_floor = -launcher_z.max(0.0);
-    let slope_margin = if weapon.follows_chassis() { 20.0 } else { 0.0 };
-    let scan_lo = (weapon.min_elev_deg - slope_margin).clamp(0.5, 88.0);
-    let scan_hi = (weapon.max_elev_deg + slope_margin).clamp(scan_lo, 89.0);
-    let mut r_cap = flat_far * 1.15;
-    for step in 0..=24 {
-        let angle = (scan_lo + (scan_hi - scan_lo) * f64::from(step) / 24.0).to_radians();
-        if let Some(range) = trajectory.range_to_height(angle, drop_floor) {
-            let alive =
-                weapon.ttl_s <= 0.0 || trajectory.time_to(angle, range) <= weapon.ttl_s;
-            if alive {
-                r_cap = r_cap.max(range * 1.03);
+    let mut r_cap = if weapon.is_guided() {
+        flat_far
+    } else {
+        let drop_floor = -launcher_z.max(0.0);
+        let slope_margin = if weapon.follows_chassis() { 20.0 } else { 0.0 };
+        let scan_lo = (weapon.min_elev_deg - slope_margin).clamp(0.5, 88.0);
+        let scan_hi = (weapon.max_elev_deg + slope_margin).clamp(scan_lo, 89.0);
+        let mut cap = flat_far * 1.15;
+        for step in 0..=24 {
+            let angle = (scan_lo + (scan_hi - scan_lo) * f64::from(step) / 24.0).to_radians();
+            if let Some(range) = trajectory.range_to_height(angle, drop_floor) {
+                let alive =
+                    weapon.ttl_s <= 0.0 || trajectory.time_to(angle, range) <= weapon.ttl_s;
+                if alive {
+                    cap = cap.max(range * 1.03);
+                }
             }
         }
-    }
-    if weapon.ttl_s > 0.0 {
-        let max_horiz = if trajectory.drag <= 0.0 {
-            trajectory.velocity * weapon.ttl_s
-        } else {
-            trajectory.velocity * (-(-trajectory.drag * weapon.ttl_s).exp_m1()) / trajectory.drag
-        };
-        r_cap = r_cap.min(max_horiz);
-    }
+        if weapon.ttl_s > 0.0 {
+            let max_horiz = if trajectory.drag <= 0.0 {
+                trajectory.velocity * weapon.ttl_s
+            } else {
+                trajectory.velocity * (-(-trajectory.drag * weapon.ttl_s).exp_m1())
+                    / trajectory.drag
+            };
+            cap = cap.min(max_horiz);
+        }
+        cap
+    };
     r_cap = r_cap.max(10.0);
     let step_len = r_cap / COARSE_STEPS as f64;
 

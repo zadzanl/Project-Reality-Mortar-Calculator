@@ -70,6 +70,19 @@ MORTARS = {
     "deployable_mortar_m252_ins": ("mortar_insurgent", "Insurgent 81 mm mortar"),
 }
 
+# Ground/deployable SACLOS ATGMs (straight-line sight guidance; boost + cruise to TTL).
+# (id, display name, projectile template, deployable roots)
+ATGMS = [
+    ("atgm_tow", "BGM-71 TOW (SACLOS)", "tow2_missile", ("deployable_tow",)),
+    ("atgm_kornet", "9M133 Kornet (SACLOS)", "ru_at_9m133fm", ("deployable_kornet",)),
+    ("atgm_milan", "MILAN (SACLOS)", "milan_missile", ("deployable_milan", "deployable_milan_mira")),
+    ("atgm_hj8", "HJ-8 (SACLOS)", "ch_at_hj8", ("deployable_hj8",)),
+    ("atgm_konkurs", "9M113 Konkurs (Spandrel/BMP-2)", "at5_spandrel", ()),
+    ("atgm_shturm", "9M114 Shturm-S (SACLOS)", "ru_at_9m114", ()),
+    ("atgm_malyutka", "9M14 Malyutka (BMP-1)", "ru_at_9m14", ()),
+    ("atgm_hj73c", "HJ-73C (PLA IFV)", "hj73c", ()),
+]
+
 
 class Game:
     def __init__(self, root: Path):
@@ -111,6 +124,14 @@ def faction_names(source: str) -> dict[str, str]:
 def mortar_factions(source: str) -> dict[str, set[str]]:
     result = collections.defaultdict(set)
     for faction, templates in re.findall(r"'(\w+)':\s*\[([^\]]*)\]", config_dict(source, "MORTAR_TEMPLATES")):
+        for template in re.findall(r"'(\w+)'", templates):
+            result[template].add(faction)
+    return result
+
+
+def tow_factions(source: str) -> dict[str, set[str]]:
+    result = collections.defaultdict(set)
+    for faction, templates in re.findall(r"'(\w+)':\s*\[([^\]]*)\]", config_dict(source, "TOW_TEMPLATES")):
         for template in re.findall(r"'(\w+)'", templates):
             result[template].add(faction)
     return result
@@ -600,6 +621,92 @@ def check_heightmaps(levels: dict) -> None:
     print(f"installed but not processed: {unprocessed}")
 
 
+def atgms(game: Game, source: str, levels: dict) -> list[dict]:
+    deploy_owners = tow_factions(source)
+    wanted_projs = {proj for _, _, proj, _ in ATGMS}
+    # Scan spawned ground vehicles once to discover which factions & vehicles fire each ATGM.
+    vehicle_cache: dict[str, list[tuple[str, bf2.Template, tuple[float, float]]]] = {}
+
+    def vehicle_atgms(vehicle: str):
+        if vehicle not in vehicle_cache:
+            if any(x in vehicle for x in ("ahe_", "the_", "jet_", "uav")):
+                vehicle_cache[vehicle] = []
+            else:
+                found = []
+                for gun, ancestors in game.db.walk(vehicle):
+                    if gun.kind.lower() != "genericfirearm":
+                        continue
+                    pname = (gun.props.get("projectiletemplate", "") or "").lower()
+                    if pname in wanted_projs:
+                        found.append((pname, gun, pitch_limits(gun, ancestors)))
+                vehicle_cache[vehicle] = found
+        return vehicle_cache[vehicle]
+
+    by_proj_factions: dict[str, set[str]] = collections.defaultdict(set)
+    by_proj_assets: dict[str, set[str]] = collections.defaultdict(set)
+    by_proj_gun: dict[str, tuple[bf2.Template, tuple[float, float]]] = {}
+    for map_name, level in levels.items():
+        for faction, vehicle in level["spawns"]:
+            for pname, gun, limits in vehicle_atgms(vehicle):
+                if not map_name.startswith("test_"):
+                    by_proj_factions[pname].add(faction)
+                by_proj_assets[pname].add(vehicle)
+                by_proj_gun.setdefault(pname, (gun, limits))
+
+    result = []
+    for ident, name, proj_name, deploy_roots in ATGMS:
+        projectile = game.db.get(proj_name)
+        if projectile is None:
+            continue
+        factions = set(by_proj_factions.get(proj_name, ()))
+        assets = set(by_proj_assets.get(proj_name, ()))
+        gun = None
+        limits = None
+        for root in deploy_roots:
+            factions |= deploy_owners.get(root, set())
+            assets.add(root)
+            if gun is None and root in game.db.templates:
+                for g, anc in game.db.walk(root):
+                    if g.kind.lower() == "genericfirearm" and (g.props.get("projectiletemplate", "") or "").lower() == proj_name:
+                        gun = g
+                        limits = pitch_limits(g, anc)
+                        break
+        if gun is None and proj_name in by_proj_gun:
+            gun, limits = by_proj_gun[proj_name]
+        if gun is None or limits is None:
+            continue
+        lo, hi = limits
+        # Fixed launch tubes (e.g. Type 86 / WZ551B rail) guide via gunner sight pitch.
+        if abs(hi - lo) < 2.0:
+            lo, hi = -10.0, 20.0
+        v0 = gun.number("velocity", 0.0)
+        vmax = projectile.number("maxspeed", v0)
+        accel = projectile.number("acceleration", 0.0)
+        ttl = projectile.number("timetolive", 10.0)
+        splash = projectile.number("detonation.explosionradius", 12.0)
+        result.append(
+            {
+                "id": ident,
+                "name": name,
+                "category": "atgm",
+                "velocity": v0,
+                "acceleration": accel,
+                "max_speed": vmax,
+                "gravity_modifier": 0.0,
+                "drag": 0.0,
+                "ttl_s": ttl,
+                "splash_m": splash,
+                "dispersion_deg": 0.0,
+                "min_elev_deg": lo,
+                "max_elev_deg": hi,
+                "arcs": ["low"],
+                "factions": sorted(factions),
+                "assets": sorted(assets),
+            }
+        )
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, default=Path(r"C:\Program Files (x86)\Project Reality\Project Reality BF2"))
@@ -610,7 +717,7 @@ def main() -> None:
     source = game.python_config()
     levels = read_levels(game)
     vehicle_entries = vehicle_weapons(game, levels)
-    weapons = mortars(game, source) + vehicle_entries + grenade_launchers(game)
+    weapons = mortars(game, source) + vehicle_entries + grenade_launchers(game) + atgms(game, source, levels)
     write_weapons(game, weapons, faction_names(source))
     write_maps(game, levels, vehicle_entries)
     print(f"PR {game.version}: {len(weapons)} weapons, {len(levels)} maps")

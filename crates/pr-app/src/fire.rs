@@ -25,6 +25,7 @@ pub fn muzzle_height_m(category: WeaponCategory) -> f64 {
         WeaponCategory::Grenadier => 1.5,
         WeaponCategory::Vehicle => 2.2,
         WeaponCategory::Rocket => 2.0,
+        WeaponCategory::Atgm => 1.8,
     }
 }
 
@@ -110,10 +111,16 @@ impl Setup<'_> {
         let from = Vec3::new(launcher.x, launcher.y, stands_at);
         let to = Vec3::new(target.at.x, target.at.y, ground_m);
         let tilt_deg = self.pitch(ground, from, to);
+        let target_offset = target.offset_m
+            + if self.weapon.is_guided() {
+                TARGET_LOS_HEIGHT_M
+            } else {
+                0.0
+            };
         let options = SolveOptions {
             arc: self.arc,
             base_gravity: self.base_gravity(),
-            target_height_offset_m: target.offset_m,
+            target_height_offset_m: target_offset,
             chassis_pitch_deg: tilt_deg,
         };
         let solution = solve_with_terrain(self.weapon, ground, from, to, options);
@@ -151,9 +158,15 @@ impl Setup<'_> {
     }
 }
 
-/// Elevation the way the weapon's user reads it: mils for mortars, degrees
-/// otherwise. The second value is the same angle in the other unit.
+/// Elevation the way the weapon's user reads it: mils for mortars, signed
+/// LOS pitch for guided ATGMs, degrees otherwise.
 pub fn elevation_text(weapon: &WeaponProfile, solution: &FiringSolution) -> (String, String) {
+    if weapon.is_guided() {
+        return (
+            format!("{:+.1}°", solution.elevation_degrees),
+            format!("{:+.0} mil", solution.elevation_mils),
+        );
+    }
     let mils = format!("{:.0} mil", solution.elevation_mils);
     let degrees = format!("{:.1}°", solution.elevation_degrees);
     if weapon.category == WeaponCategory::Mortar {
@@ -171,18 +184,26 @@ pub fn radio_call(number: usize, grid: &str, weapon: &WeaponProfile, shot: &Shot
     };
     let (main, other) = elevation_text(weapon, solution);
     let elevation = match weapon.category {
-        WeaponCategory::Mortar => format!("{main} ({other})"),
-        _ => main,
+        WeaponCategory::Mortar => format!("EL {main} ({other})"),
+        WeaponCategory::Atgm => format!("PITCH {main}"),
+        _ => format!("EL {main}"),
     };
     let mut call = format!(
-        "T{number} [{grid}] | AZ {:.1}° | EL {elevation} | D {:.0} m | TOF {:.1} s",
+        "T{number} [{grid}] | AZ {:.1}° | {elevation} | D {:.0} m | TOF {:.1} s",
         solution.azimuth_deg, solution.distance, solution.time_of_flight
     );
     if let Some(sight) = shot.sight {
         call += &format!(" | SIGHT {:.0} m", sight.equivalent_range_m);
     }
     if let Some(hit) = solution.collision {
-        call += &format!(" | BLOCKED at {:.0} m", hit.distance_m);
+        let prefix = if weapon.is_guided() {
+            "LOS BLOCKED"
+        } else {
+            "BLOCKED"
+        };
+        call += &format!(" | {prefix} at {:.0} m", hit.distance_m);
+    } else if weapon.is_guided() {
+        call += " | LOS CLEAR";
     }
     if let Some(obs) = shot.obstacle.filter(|o| !o.clears) {
         call += &format!(" | OBSTACLE at {:.0} m", obs.distance_m);

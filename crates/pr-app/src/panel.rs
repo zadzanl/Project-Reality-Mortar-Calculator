@@ -605,8 +605,14 @@ impl CalcApp {
         ui.horizontal_wrapped(|ui| {
             for (value, label) in CATEGORIES {
                 let upper = label.to_ascii_uppercase();
+                let width = match value {
+                    WeaponCategory::Grenadier => 70.0,
+                    WeaponCategory::Vehicle => 56.0,
+                    WeaponCategory::Mortar | WeaponCategory::Rocket => 54.0,
+                    WeaponCategory::Atgm => 46.0,
+                };
                 if ui
-                    .add(theme::tile(category == value, &upper, colours, vec2(66.0, 26.0)))
+                    .add(theme::tile(category == value, &upper, colours, vec2(width, 26.0)))
                     .clicked()
                 {
                     category = value;
@@ -629,14 +635,23 @@ impl CalcApp {
         }
         let gravity = self.setup().base_gravity();
         if let Some((near, far)) = range_envelope(&current, gravity) {
-            ui.label(
-                RichText::new(format!(
+            let specs = if current.is_guided() {
+                let top_speed = current.max_speed.max(current.velocity);
+                format!(
+                    "MAX {top_speed:.0} M/S  |  RANGE {far:.0} M  |  TTL {:.0} S",
+                    current.ttl_s
+                )
+            } else {
+                format!(
                     "{:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
                     current.velocity, current.splash_m
-                ))
-                .monospace()
-                .size(12.0)
-                .color(colours.muted),
+                )
+            };
+            ui.label(
+                RichText::new(specs)
+                    .monospace()
+                    .size(12.0)
+                    .color(colours.muted),
             );
         }
         self.weapon_options(ui, &current);

@@ -17,6 +17,7 @@ pub enum WeaponCategory {
     Rocket,
     Vehicle,
     Grenadier,
+    Atgm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,8 +25,14 @@ pub struct WeaponProfile {
     pub id: String,
     pub name: String,
     pub category: WeaponCategory,
-    /// Muzzle velocity (m/s).
+    /// Muzzle / initial launch velocity (m/s).
     pub velocity: f64,
+    /// Rocket motor acceleration for guided missiles (m/s²); zero for ballistic weapons.
+    #[serde(default)]
+    pub acceleration: f64,
+    /// Cruise speed cap for guided missiles (m/s); zero for ballistic weapons.
+    #[serde(default)]
+    pub max_speed: f64,
     pub gravity_modifier: f64,
     /// Linear drag per second.
     #[serde(default)]
@@ -71,6 +78,56 @@ impl WeaponProfile {
     /// Mounted on a vehicle, so the ground it stands on tilts the barrel.
     pub fn follows_chassis(&self) -> bool {
         matches!(self.category, WeaponCategory::Vehicle | WeaponCategory::Rocket)
+    }
+
+    /// Straight-line SACLOS guided missile (zero ballistic drop; tracks crosshair LOS).
+    pub fn is_guided(&self) -> bool {
+        self.category == WeaponCategory::Atgm
+    }
+
+    /// Exact maximum slant distance covered before `ttl_s` expires (boost + cruise).
+    pub fn guided_max_range(&self) -> f64 {
+        if self.ttl_s <= 0.0 {
+            return 0.0;
+        }
+        let v0 = self.velocity.max(0.0);
+        let vmax = self.max_speed.max(v0);
+        if self.acceleration > 0.0 && vmax > v0 {
+            let t_acc = ((vmax - v0) / self.acceleration).min(self.ttl_s);
+            let d_acc = v0 * t_acc + 0.5 * self.acceleration * t_acc * t_acc;
+            let d_cruise = vmax * (self.ttl_s - t_acc).max(0.0);
+            d_acc + d_cruise
+        } else {
+            v0 * self.ttl_s
+        }
+    }
+
+    /// Exact flight time (s) for a guided missile to cover `slant_distance` (m),
+    /// or `None` if it exceeds `ttl_s`.
+    pub fn guided_time_to(&self, slant_distance: f64) -> Option<f64> {
+        if slant_distance <= 0.0 || self.ttl_s <= 0.0 {
+            return None;
+        }
+        if slant_distance > self.guided_max_range() + 1e-6 {
+            return None;
+        }
+        let v0 = self.velocity.max(0.0);
+        let vmax = self.max_speed.max(v0);
+        let t = if self.acceleration > 0.0 && vmax > v0 {
+            let t_acc = ((vmax - v0) / self.acceleration).min(self.ttl_s);
+            let d_acc = v0 * t_acc + 0.5 * self.acceleration * t_acc * t_acc;
+            if slant_distance <= d_acc {
+                let disc = (v0 * v0 + 2.0 * self.acceleration * slant_distance).max(0.0);
+                (-v0 + disc.sqrt()) / self.acceleration
+            } else {
+                t_acc + (slant_distance - d_acc) / vmax
+            }
+        } else if v0 > 0.0 {
+            slant_distance / v0
+        } else {
+            return None;
+        };
+        (t <= self.ttl_s + 1e-6).then_some(t.min(self.ttl_s))
     }
 }
 

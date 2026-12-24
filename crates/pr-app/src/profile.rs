@@ -96,10 +96,11 @@ fn draw(
     solution: &FiringSolution,
     obstacle: Option<ObstacleCheck>,
     los: Option<DirectLosCheck>,
+    guided: bool,
     colours: &Palette,
 ) {
     let profile = &solution.profile;
-    let scale = Scale::around(rect, profile, los);
+    let scale = Scale::around(rect, profile, (!guided).then_some(los).flatten());
 
     // Subtle horizontal altitude gridlines.
     let grid_stroke = Stroke::new(1.0, colours.hairline.gamma_multiply(0.55));
@@ -121,23 +122,26 @@ fn draw(
     let arc = line(|p| p.arc_z);
     painter.add(Shape::line(ground.clone(), Stroke::new(1.0, colours.muted)));
 
-    // Subtle straight dashed direct-LOS sightline (reverse-slope defilade check).
-    if let Some(los) = los {
-        let from_eye = scale.at(0.0, los.launcher_eye_z);
-        let to_eye = scale.at(solution.distance, los.target_eye_z);
-        let los_colour = if los.exposed {
-            colours.danger.gamma_multiply(0.6)
-        } else {
-            colours.friendly.gamma_multiply(0.55)
-        };
-        dashed_line(
-            painter,
-            from_eye,
-            to_eye,
-            6.0,
-            5.0,
-            Stroke::new(1.0, los_colour),
-        );
+    // Subtle straight dashed direct-LOS sightline (reverse-slope defilade check
+    // for ballistic weapons; guided ATGMs draw the LOS beam as the primary line).
+    if !guided {
+        if let Some(los) = los {
+            let from_eye = scale.at(0.0, los.launcher_eye_z);
+            let to_eye = scale.at(solution.distance, los.target_eye_z);
+            let los_colour = if los.exposed {
+                colours.danger.gamma_multiply(0.6)
+            } else {
+                colours.friendly.gamma_multiply(0.55)
+            };
+            dashed_line(
+                painter,
+                from_eye,
+                to_eye,
+                6.0,
+                5.0,
+                Stroke::new(1.0, los_colour),
+            );
+        }
     }
 
     // Crisp monochrome white trajectory arc; crimson past impact if blocked.
@@ -203,14 +207,26 @@ fn draw(
 
     let shooter_z = profile.first().map_or(0.0, |p| p.arc_z);
     let peak = profile.iter().map(|p| p.arc_z).fold(shooter_z, f64::max);
-    label(
-        painter,
-        rect.left_top(),
-        Align2::LEFT_TOP,
-        format!("PEAK +{:.0} M", peak - shooter_z),
-        colours.muted,
-    );
-    if let Some(los) = los {
+    let left_label = if guided {
+        "DIRECT LOS".to_owned()
+    } else {
+        format!("PEAK +{:.0} M", peak - shooter_z)
+    };
+    label(painter, rect.left_top(), Align2::LEFT_TOP, left_label, colours.muted);
+    if guided {
+        let (status, colour) = if solution.collision.is_some() {
+            ("LOS BLOCKED", colours.danger)
+        } else {
+            ("LOS CLEAR", colours.friendly)
+        };
+        label(
+            painter,
+            rect.center_top(),
+            Align2::CENTER_TOP,
+            status.to_owned(),
+            colour,
+        );
+    } else if let Some(los) = los {
         if los.exposed {
             label(
                 painter,
@@ -263,6 +279,7 @@ impl CalcApp {
                     solution,
                     active_shot.and_then(|s| s.obstacle),
                     active_shot.map(|s| s.los),
+                    self.weapon().is_guided(),
                     colours,
                 );
             }

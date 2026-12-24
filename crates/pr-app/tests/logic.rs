@@ -597,3 +597,16 @@ fn shot_computes_defilade_and_exposed_direct_los() {
         "high-arc mortar should clear 300 m wall at 800 m"
     );
 }
+
+#[test]
+fn atgm_radio_call_reports_signed_pitch_and_los_clearance() {
+    let tow = weapon("atgm_tow");
+    let clear = setup(&tow).solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(700.0, 500.0));
+    let call = radio_call(1, "F8-2", &tow, &clear);
+    assert!(call.contains("| PITCH +0.0° |"), "{call}");
+    assert!(call.contains("| LOS CLEAR"), "{call}");
+
+    let blocked = setup(&tow).solve(&wall(), Vec2::new(100.0, 500.0), 0.0, &target(900.0, 500.0));
+    let blocked_call = radio_call(1, "H8-2", &tow, &blocked);
+    assert!(blocked_call.contains("| LOS BLOCKED at "), "{blocked_call}");
+}

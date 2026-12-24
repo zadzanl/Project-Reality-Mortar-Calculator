@@ -34,6 +34,11 @@ fn big_number(ui: &mut Ui, title: &str, value: String, other: String, colours: &
 
 fn headline(ui: &mut Ui, weapon: &WeaponProfile, solution: &FiringSolution, colours: &Palette) {
     let (elevation, other) = elevation_text(weapon, solution);
+    let pitch_title = if weapon.is_guided() {
+        "LOS PITCH"
+    } else {
+        "ELEVATION"
+    };
     ui.columns(2, |columns| {
         big_number(
             &mut columns[0],
@@ -42,7 +47,7 @@ fn headline(ui: &mut Ui, weapon: &WeaponProfile, solution: &FiringSolution, colo
             format!("{:.0} MIL", solution.azimuth_mils),
             colours,
         );
-        big_number(&mut columns[1], "ELEVATION", elevation, other, colours);
+        big_number(&mut columns[1], pitch_title, elevation, other, colours);
     });
 }
 
@@ -95,7 +100,13 @@ fn blocked_banner(ui: &mut Ui, text: &str, colours: &Palette) {
         });
 }
 
-fn details(ui: &mut Ui, shot: &Shot, solution: &FiringSolution, colours: &Palette) {
+fn details(
+    ui: &mut Ui,
+    weapon: &WeaponProfile,
+    shot: &Shot,
+    solution: &FiringSolution,
+    colours: &Palette,
+) {
     let row = |ui: &mut Ui, name: &str, value: String| {
         ui.label(
             RichText::new(name)
@@ -113,27 +124,37 @@ fn details(ui: &mut Ui, shot: &Shot, solution: &FiringSolution, colours: &Palett
             row(ui, "DISTANCE", format!("{:.0} M", solution.distance));
             row(ui, "TIME OF FLIGHT", format!("{:.1} S", solution.time_of_flight));
             row(ui, "HEIGHT DELTA", format!("{:+.1} M", solution.height_delta));
-            let peak = solution.trajectory.apex_height(solution.elevation_radians);
-            row(ui, "APEX", format!("{peak:.0} M"));
-            if solution.chassis_pitch_deg != 0.0 {
-                let tilt = format!(
-                    "{:+.1}° (MOUNT {:.1}°)",
-                    solution.chassis_pitch_deg, solution.sight_elevation_degrees
-                );
-                row(ui, "VEHICLE TILT", tilt);
-            }
-            let spread = solution.dispersion;
-            let area = format!(
-                "±{:.0} M LONG  ·  ±{:.0} M WIDE",
-                spread.semi_major_m, spread.semi_minor_m
-            );
-            row(ui, "DISPERSION", area);
-            let (los_text, los_colour) = if shot.los.exposed {
-                ("EXPOSED LOS", colours.danger)
-            } else if solution.collision.is_none() {
-                ("DEFILADE (HIDDEN)", colours.friendly)
+            if weapon.is_guided() {
+                row(ui, "MAX RANGE", format!("{:.0} M", weapon.guided_max_range()));
             } else {
-                ("SHIELDED", colours.muted)
+                let peak = solution.trajectory.apex_height(solution.elevation_radians);
+                row(ui, "APEX", format!("{peak:.0} M"));
+                if solution.chassis_pitch_deg != 0.0 {
+                    let tilt = format!(
+                        "{:+.1}° (MOUNT {:.1}°)",
+                        solution.chassis_pitch_deg, solution.sight_elevation_degrees
+                    );
+                    row(ui, "VEHICLE TILT", tilt);
+                }
+                let spread = solution.dispersion;
+                let area = format!(
+                    "±{:.0} M LONG  ·  ±{:.0} M WIDE",
+                    spread.semi_major_m, spread.semi_minor_m
+                );
+                row(ui, "DISPERSION", area);
+            }
+            let (los_text, los_colour) = if weapon.is_guided() {
+                if let Some(hit) = solution.collision {
+                    (format!("BLOCKED AT {:.0} M", hit.distance_m), colours.danger)
+                } else {
+                    ("LOS CLEAR".to_owned(), colours.friendly)
+                }
+            } else if shot.los.exposed {
+                ("EXPOSED LOS".to_owned(), colours.danger)
+            } else if solution.collision.is_none() {
+                ("DEFILADE (HIDDEN)".to_owned(), colours.friendly)
+            } else {
+                ("SHIELDED".to_owned(), colours.muted)
             };
             ui.label(
                 RichText::new("SIGHTLINE")
@@ -206,11 +227,15 @@ impl CalcApp {
             }
         };
         if let Some(hit) = solution.collision {
-            blocked_banner(
-                ui,
-                &format!("BLOCKED  |  TERRAIN AT {:.0} M", hit.distance_m),
-                colours,
-            );
+            let banner = if self.weapon().is_guided() {
+                format!(
+                    "LOS BLOCKED  |  RIDGE AT {:.0} M ({:.0} M ASL)",
+                    hit.distance_m, hit.ground_z
+                )
+            } else {
+                format!("BLOCKED  |  TERRAIN AT {:.0} M", hit.distance_m)
+            };
+            blocked_banner(ui, &banner, colours);
             let weapon = self.weapon();
             if solution.arc == pr_core::ArcMode::Low && weapon.arcs.contains(&pr_core::ArcMode::High)
             {
@@ -289,7 +314,7 @@ impl CalcApp {
         }
         if full {
             ui.add_space(4.0);
-            details(ui, shot, solution, colours);
+            details(ui, self.weapon(), shot, solution, colours);
         }
     }
 

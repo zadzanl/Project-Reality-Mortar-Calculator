@@ -261,6 +261,23 @@ impl DodLayer {
                     }
                 }
             }
+            WeaponCategory::Atgm => {
+                if self.team1.is_none() && self.team2.is_none() {
+                    return WeaponAvailability::Available;
+                }
+                let matches_team = [self.team1.as_deref(), self.team2.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|code| weapon.factions.iter().any(|f| f == code));
+                if matches_team {
+                    WeaponAvailability::Available
+                } else {
+                    WeaponAvailability::Unavailable {
+                        short_badge: "OFF LAYER",
+                        reason: "ATGM NOT IN LAYER FACTIONS".to_owned(),
+                    }
+                }
+            }
         }
     }
 
