@@ -6,12 +6,12 @@ use eframe::egui::{
 };
 use pr_assets::pretty_map_name;
 use pr_core::{
-    grid_to_xy, parse_grid_ref, range_envelope, xy_to_grid, ArcMode, GridRef, Vec2,
-    WeaponCategory, WeaponProfile, GRID_COLUMNS,
+    grid_to_xy, parse_grid_ref, range_envelope, xy_to_grid, ArcMode, GridRef, MortarStatus, Vec2,
+    WeaponAvailability, WeaponCategory, WeaponProfile, GRID_COLUMNS,
 };
 
 use crate::app::CalcApp;
-use crate::arsenal::{offered, on_map, CATEGORIES};
+use crate::arsenal::{offered_for_layer, CATEGORIES};
 use crate::canvas::ClickMode;
 use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
@@ -455,8 +455,10 @@ impl CalcApp {
         let active = self.dod.layer(&map_name, self.settings.layer.as_deref());
         let active_id = active.map(|l| l.id.clone()).unwrap_or_default();
         let active_label = active.map_or_else(|| "NONE".to_owned(), |l| l.label.clone());
+        let has_dods = active.is_some_and(pr_core::DodLayer::has_dods);
         let team1 = active.and_then(|l| l.team1.clone());
         let team2 = active.and_then(|l| l.team2.clone());
+        let assets = active.map(|l| l.assets.clone());
         let colours = theme::palette(self.settings.dark);
         let mut picked = None;
         ui.add_space(3.0);
@@ -487,27 +489,38 @@ impl CalcApp {
                         }
                     }
                 });
-            if ui
-                .add(theme::tile(self.settings.dod, "DOD", colours, vec2(42.0, 22.0)))
-                .on_hover_text("Toggle Dome of Death overlay (D)")
-                .clicked()
+            if has_dods
+                && ui
+                    .add(theme::tile(self.settings.dod, "DOD", colours, vec2(42.0, 22.0)))
+                    .on_hover_text("Toggle Dome of Death overlay (D)")
+                    .clicked()
             {
                 self.settings.dod = !self.settings.dod;
             }
         });
-        if self.settings.dod && (team1.is_some() || team2.is_some()) {
-            ui.horizontal(|ui| {
-                if let Some(t2) = team2 {
+        if team1.is_some() || team2.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(t2) = &team2 {
+                    let prefix = if self.settings.dod && has_dods {
+                        "BLUE DOD: "
+                    } else {
+                        "BLUE: "
+                    };
                     ui.label(
-                        RichText::new(format!("BLUE DOD: {}", t2.to_ascii_uppercase()))
+                        RichText::new(format!("{prefix}{}", t2.to_ascii_uppercase()))
                             .family(semibold_family())
                             .size(10.5)
                             .color(colours.friendly),
                     );
                 }
-                if let Some(t1) = team1 {
+                if let Some(t1) = &team1 {
+                    let prefix = if self.settings.dod && has_dods {
+                        "RED DOD: "
+                    } else {
+                        "RED: "
+                    };
                     ui.label(
-                        RichText::new(format!("RED DOD: {}", t1.to_ascii_uppercase()))
+                        RichText::new(format!("{prefix}{}", t1.to_ascii_uppercase()))
                             .family(semibold_family())
                             .size(10.5)
                             .color(colours.danger),
@@ -515,18 +528,69 @@ impl CalcApp {
                 }
             });
         }
+        if let Some(assets) = assets {
+            let mortar_text = match assets.mortars {
+                MortarStatus::Available => match assets.mortar_note.as_deref() {
+                    Some(note) => format!("MORTARS: {}", note.to_ascii_uppercase()),
+                    None => "MORTARS OK".to_owned(),
+                },
+                MortarStatus::DisabledByMapSize => "NO MORTARS (<2KM)".to_owned(),
+                MortarStatus::DisabledByLayerConfig => match assets.mortar_note.as_deref() {
+                    Some(note) => format!("NO MORTARS ({})", note.to_ascii_uppercase()),
+                    None => "NO MORTARS".to_owned(),
+                },
+                MortarStatus::NoLogistics => "NO MORTARS (NO LOGI)".to_owned(),
+                MortarStatus::Unknown => String::new(),
+            };
+            let vehicles_text: Vec<String> = assets
+                .vehicles
+                .iter()
+                .map(|spawn| {
+                    let short = self
+                        .weapons
+                        .by_id(&spawn.weapon_id)
+                        .map_or(spawn.weapon_id.as_str(), |w| w.name.as_str());
+                    format!("{short} ×{}", spawn.count).to_ascii_uppercase()
+                })
+                .collect();
+            if !mortar_text.is_empty() || !vehicles_text.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    if !mortar_text.is_empty() {
+                        let color = if assets.mortars == MortarStatus::Available {
+                            colours.muted
+                        } else {
+                            colours.danger
+                        };
+                        ui.label(RichText::new(&mortar_text).monospace().size(10.5).color(color));
+                    }
+                    if !vehicles_text.is_empty() {
+                        let sep = if mortar_text.is_empty() { "" } else { "·  " };
+                        ui.label(
+                            RichText::new(format!("{sep}{}", vehicles_text.join("  ·  ")))
+                                .monospace()
+                                .size(10.5)
+                                .color(colours.text),
+                        );
+                    }
+                });
+            }
+        }
         if let Some(id) = picked {
             self.settings.layer = Some(id);
         }
     }
 
-    /// Switch category to its first weapon, preferring one on this map.
+    /// Switch category to its first weapon, preferring one available on this layer.
     fn choose_category(&mut self, category: WeaponCategory) {
         let info = self.map.as_ref().map(|m| &m.info);
+        let layer = self
+            .map
+            .as_ref()
+            .and_then(|m| self.dod.layer(&m.name, self.settings.layer.as_deref()));
         let weapons = &self.weapons.weapons;
-        let first = offered(weapons, info, category, self.settings.all_factions)
+        let first = offered_for_layer(weapons, info, layer, category, self.settings.all_factions)
             .first()
-            .or(offered(weapons, info, category, true).first())
+            .or(offered_for_layer(weapons, info, layer, category, true).first())
             .map(|w| w.id.clone());
         if let Some(id) = first {
             self.select_weapon(&id);
@@ -555,10 +619,9 @@ impl CalcApp {
         }
         self.weapon_list(ui, &current);
         ui.checkbox(&mut self.settings.all_factions, "All factions' weapons");
-        let info = self.map.as_ref().map(|m| &m.info);
-        if info.is_some_and(|info| !on_map(&current, info)) {
+        if let WeaponAvailability::Unavailable { reason, .. } = self.active_weapon_availability() {
             ui.label(
-                RichText::new("NOT FIELDED ON THIS MAP")
+                RichText::new(reason)
                     .family(semibold_family())
                     .size(11.0)
                     .color(colours.danger),
@@ -581,8 +644,18 @@ impl CalcApp {
 
     fn weapon_list(&mut self, ui: &mut Ui, current: &WeaponProfile) {
         let info = self.map.as_ref().map(|m| &m.info);
+        let layer = self
+            .map
+            .as_ref()
+            .and_then(|m| self.dod.layer(&m.name, self.settings.layer.as_deref()));
         let everything = self.settings.all_factions;
-        let list = offered(&self.weapons.weapons, info, current.category, everything);
+        let filtered = offered_for_layer(&self.weapons.weapons, info, layer, current.category, everything);
+        // Never leave the selector empty if a layer disables every weapon in this category.
+        let list = if filtered.is_empty() {
+            offered_for_layer(&self.weapons.weapons, info, layer, current.category, true)
+        } else {
+            filtered
+        };
         let mut chosen = None;
         ComboBox::from_id_salt("weapon")
             .selected_text(current.name.as_str())
@@ -590,6 +663,12 @@ impl CalcApp {
             .height(360.0)
             .show_ui(ui, |ui| {
                 for weapon in list {
+                    let available = layer.is_none_or(|l| l.is_weapon_available(weapon));
+                    let label = if available {
+                        weapon.name.clone()
+                    } else {
+                        format!("{}  [NOT ON LAYER]", weapon.name)
+                    };
                     let factions: Vec<&str> = weapon
                         .factions
                         .iter()
@@ -597,7 +676,7 @@ impl CalcApp {
                         .map(String::as_str)
                         .collect();
                     let row = ui
-                        .selectable_label(weapon.id == current.id, weapon.name.as_str())
+                        .selectable_label(weapon.id == current.id, label)
                         .on_hover_text(factions.join("\n"));
                     if row.clicked() {
                         chosen = Some(weapon.id.clone());

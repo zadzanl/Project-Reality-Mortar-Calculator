@@ -1,6 +1,6 @@
-//! Which weapons to offer on a map.
+//! Which weapons to offer on a map or specific map layer.
 
-use pr_core::{MapInfo, WeaponCategory, WeaponProfile};
+use pr_core::{DodLayer, MapInfo, WeaponCategory, WeaponProfile};
 
 pub const CATEGORIES: [(WeaponCategory, &str); 4] = [
     (WeaponCategory::Mortar, "Mortar"),
@@ -30,5 +30,26 @@ pub fn offered<'a>(
         .iter()
         .filter(|w| w.category == category)
         .filter(|w| everything || map.is_none_or(|info| on_map(w, info)))
+        .collect()
+}
+
+/// Weapons of one category filtered against the active map layer when present.
+pub fn offered_for_layer<'a>(
+    weapons: &'a [WeaponProfile],
+    map: Option<&MapInfo>,
+    layer: Option<&DodLayer>,
+    category: WeaponCategory,
+    everything: bool,
+) -> Vec<&'a WeaponProfile> {
+    weapons
+        .iter()
+        .filter(|w| w.category == category)
+        .filter(|w| {
+            everything
+                || match layer {
+                    Some(layer) => layer.is_weapon_available(w),
+                    None => map.is_none_or(|info| on_map(w, info)),
+                }
+        })
         .collect()
 }

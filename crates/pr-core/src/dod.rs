@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Vec2;
+use crate::{Vec2, WeaponCategory, WeaponProfile};
 
 /// Which team's main base a Dome of Death protects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -60,7 +60,80 @@ impl DodZone {
     }
 }
 
-/// All DOD zones for one map layer (e.g. `gpm_cq/128`).
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Deployable mortar availability on a specific PR:BF2 map layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MortarStatus {
+    /// At least one team can build deployable mortars on this layer.
+    Available,
+    /// Map area is smaller than 2 km x 2 km (`realityassets.MORTAR_MAPAREA`).
+    DisabledByMapSize,
+    /// Disabled by gamemode (`gpm_skirmish`, `gpm_vehicles`, `gpm_cnc`) or
+    /// neither team's faction has a mortar template (`MORTAR_TEMPLATES`, e.g. WW2/ARF).
+    DisabledByLayerConfig,
+    /// Crate-dependent factions have zero logistics/supply vehicles spawned on this layer.
+    NoLogistics,
+    #[default]
+    Unknown,
+}
+
+/// One indirect-fire vehicle weapon spawned on a layer (`GamePlayObjects.con`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerVehicleSpawn {
+    /// Weapon ID matching `data/weapons.toml` (e.g. `"rocket_technical_ub_32_57_mm"`).
+    #[serde(rename = "w")]
+    pub weapon_id: String,
+    /// Team owning the spawner.
+    #[serde(rename = "t")]
+    pub team: DodTeam,
+    /// Number of spawners for this weapon and team on the layer.
+    #[serde(rename = "n")]
+    pub count: u8,
+}
+
+/// Per-layer asset availability extracted from PR:BF2 Python configs & `.con` spawners.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerAssets {
+    #[serde(default)]
+    pub mortars: MortarStatus,
+    /// Short factual reason when mortars are unavailable or restricted to one team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mortar_note: Option<String>,
+    /// Exact mortar weapon ID buildable by Team 1 on this layer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team1_mortar: Option<String>,
+    /// Exact mortar weapon ID buildable by Team 2 on this layer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team2_mortar: Option<String>,
+    /// True on `gpm_vehicles` where infantry grenadier kits are stripped (`VEHICLES_KITS`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_infantry_kits: bool,
+    /// Indirect-fire vehicle weapons spawned on this layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vehicles: Vec<LayerVehicleSpawn>,
+}
+
+/// Result of checking whether a weapon is fielded on the active map layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WeaponAvailability {
+    Available,
+    Unavailable {
+        short_badge: &'static str,
+        reason: String,
+    },
+}
+
+impl WeaponAvailability {
+    pub fn is_available(&self) -> bool {
+        matches!(self, Self::Available)
+    }
+}
+
+/// DOD polygons and asset availability for one map layer (e.g. `gpm_cq/128`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DodLayer {
     /// Canonical layer key, e.g. `"gpm_cq/128"`.
@@ -73,10 +146,17 @@ pub struct DodLayer {
     /// Team 2 faction code from `init.con`, e.g. `"usa"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team2: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<DodZone>,
+    #[serde(default)]
+    pub assets: LayerAssets,
 }
 
 impl DodLayer {
+    pub fn has_dods(&self) -> bool {
+        !self.zones.is_empty()
+    }
+
     /// Return which team's DOD contains `point` (in map metres), if any.
     pub fn contains(&self, point: Vec2, map_size: f64) -> Option<DodTeam> {
         self.zones
@@ -90,6 +170,102 @@ impl DodLayer {
             DodTeam::Team1 => self.team1.as_deref(),
             DodTeam::Team2 => self.team2.as_deref(),
         }
+    }
+
+    /// Check whether `weapon` is actually fielded on this layer (non-blocking warning info).
+    pub fn check_weapon(&self, weapon: &WeaponProfile) -> WeaponAvailability {
+        match weapon.category {
+            WeaponCategory::Mortar => {
+                let fielded = self.assets.team1_mortar.as_deref() == Some(weapon.id.as_str())
+                    || self.assets.team2_mortar.as_deref() == Some(weapon.id.as_str());
+                if fielded {
+                    return WeaponAvailability::Available;
+                }
+                match self.assets.mortars {
+                    MortarStatus::Unknown => WeaponAvailability::Available,
+                    MortarStatus::DisabledByMapSize => WeaponAvailability::Unavailable {
+                        short_badge: "NO MORTAR",
+                        reason: "NO MORTARS ON THIS LAYER (MAP < 2KM)".to_owned(),
+                    },
+                    MortarStatus::DisabledByLayerConfig => {
+                        let reason = match self.assets.mortar_note.as_deref() {
+                            Some(note) => {
+                                format!(
+                                    "MORTARS DISABLED ON THIS LAYER ({})",
+                                    note.to_ascii_uppercase()
+                                )
+                            }
+                            None => "MORTARS DISABLED ON THIS LAYER".to_owned(),
+                        };
+                        WeaponAvailability::Unavailable {
+                            short_badge: "NO MORTAR",
+                            reason,
+                        }
+                    }
+                    MortarStatus::NoLogistics => WeaponAvailability::Unavailable {
+                        short_badge: "NO LOGI",
+                        reason: "NO MORTARS ON THIS LAYER (NO LOGISTICS)".to_owned(),
+                    },
+                    MortarStatus::Available => {
+                        let reason = match self.assets.mortar_note.as_deref() {
+                            Some(note) => {
+                                format!(
+                                    "MORTAR NOT ON THIS LAYER ({})",
+                                    note.to_ascii_uppercase()
+                                )
+                            }
+                            None => "MORTAR TUBE NOT FIELDED ON THIS LAYER".to_owned(),
+                        };
+                        WeaponAvailability::Unavailable {
+                            short_badge: "NO MORTAR",
+                            reason,
+                        }
+                    }
+                }
+            }
+            WeaponCategory::Vehicle | WeaponCategory::Rocket => {
+                if self.assets.vehicles.iter().any(|v| v.weapon_id == weapon.id) {
+                    WeaponAvailability::Available
+                } else {
+                    let reason = if weapon.category == WeaponCategory::Rocket {
+                        "ROCKET TECHNICAL NOT SPAWNED ON THIS LAYER"
+                    } else {
+                        "VEHICLE NOT SPAWNED ON THIS LAYER"
+                    };
+                    WeaponAvailability::Unavailable {
+                        short_badge: "NO VEH",
+                        reason: reason.to_owned(),
+                    }
+                }
+            }
+            WeaponCategory::Grenadier => {
+                if self.assets.no_infantry_kits {
+                    return WeaponAvailability::Unavailable {
+                        short_badge: "VEH ONLY",
+                        reason: "NO INFANTRY GRENADIERS (VEHICLE WARFARE)".to_owned(),
+                    };
+                }
+                if self.team1.is_none() && self.team2.is_none() {
+                    return WeaponAvailability::Available;
+                }
+                let matches_team = [self.team1.as_deref(), self.team2.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|code| weapon.factions.iter().any(|f| f == code));
+                if matches_team {
+                    WeaponAvailability::Available
+                } else {
+                    WeaponAvailability::Unavailable {
+                        short_badge: "OFF LAYER",
+                        reason: "FACTION WEAPON NOT ON THIS LAYER".to_owned(),
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn is_weapon_available(&self, weapon: &WeaponProfile) -> bool {
+        self.check_weapon(weapon).is_available()
     }
 }
 

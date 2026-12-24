@@ -3,7 +3,8 @@
 
 use eframe::egui::{vec2, Align, Context, Frame, Grid, Label, Layout, Margin, RichText, Stroke, Ui};
 use pr_core::{
-    xy_to_grid, FiringSolution, SightSetting, SolutionError, SolutionWarning, Vec2, WeaponProfile,
+    xy_to_grid, FiringSolution, SightSetting, SolutionError, SolutionWarning, Vec2,
+    WeaponAvailability, WeaponProfile,
 };
 
 use crate::app::CalcApp;
@@ -272,9 +273,14 @@ impl CalcApp {
         }
     }
 
-    /// Non-intrusive BF5 warning banners when shooter or active target sits in a DOD.
+    /// Non-blocking BF5 warning banners when shooter/target sit in a DOD or
+    /// the selected weapon is unavailable on the active map layer.
     fn dod_warnings(&self, ui: &mut Ui) {
         let colours = theme::palette(self.settings.dark);
+        if let WeaponAvailability::Unavailable { reason, .. } = self.active_weapon_availability() {
+            blocked_banner(ui, &reason, colours);
+            ui.add_space(3.0);
+        }
         if let Some(team) = self.launcher_dod() {
             let label = self.dod_team_label(team);
             blocked_banner(ui, &format!("IN {label}  |  NO MORTAR / BUILD"), colours);
@@ -416,15 +422,22 @@ impl CalcApp {
         let colours = theme::palette(self.settings.dark);
         let launcher_dod = self.launcher_dod();
         let target_dod = self.active_target_dod();
+        let weapon_badge = match self.active_weapon_availability() {
+            WeaponAvailability::Available => None,
+            WeaponAvailability::Unavailable { short_badge, .. } => Some(short_badge),
+        };
         let Some(shot) = shots.get(self.mission.active) else {
             ui.horizontal(|ui| {
-                if let Some(team) = launcher_dod {
+                let badge = launcher_dod
+                    .map(|team| format!("IN {} DOD", team.short_label()))
+                    .or_else(|| weapon_badge.map(str::to_owned));
+                if let Some(text) = badge {
                     Frame::NONE
                         .fill(colours.danger)
                         .inner_margin(Margin::symmetric(5, 2))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!("IN {} DOD", team.short_label()))
+                                RichText::new(text)
                                     .family(semibold_family())
                                     .size(10.5)
                                     .color(colours.inverted_bg),
@@ -460,7 +473,6 @@ impl CalcApp {
                     Ok(solution) => {
                         let (elev_primary, elev_secondary) = elevation_text(self.weapon(), solution);
                         let obs_blocked = shot.obstacle.is_some_and(|o| !o.clears);
-                        let blocked = solution.collision.is_some() || obs_blocked;
                         let dod_badge = if launcher_dod.is_some() {
                             Some("IN DOD")
                         } else if target_dod.is_some() {
@@ -468,7 +480,13 @@ impl CalcApp {
                         } else {
                             None
                         };
-                        let has_badge = blocked || dod_badge.is_some();
+                        let badge = if solution.collision.is_some() {
+                            Some("BLOCKED")
+                        } else if obs_blocked {
+                            Some("OBS")
+                        } else {
+                            dod_badge.or(weapon_badge)
+                        };
                         ui.label(
                             RichText::new(format!("{:.1}°", solution.azimuth_deg))
                                 .monospace()
@@ -481,7 +499,7 @@ impl CalcApp {
                                 .size(19.0)
                                 .color(colours.text),
                         );
-                        if !has_badge {
+                        if badge.is_none() {
                             ui.label(
                                 RichText::new(elev_secondary.to_ascii_uppercase())
                                     .monospace()
@@ -495,13 +513,6 @@ impl CalcApp {
                                 .size(12.0)
                                 .color(colours.muted),
                         );
-                        let badge = if solution.collision.is_some() {
-                            Some("BLOCKED")
-                        } else if obs_blocked {
-                            Some("OBS")
-                        } else {
-                            dod_badge
-                        };
                         if let Some(label) = badge {
                             Frame::NONE
                                 .fill(colours.danger)
@@ -531,13 +542,14 @@ impl CalcApp {
                                 .size(18.0)
                                 .color(colours.danger),
                         );
-                        if let Some(label) = if launcher_dod.is_some() {
+                        let badge = if launcher_dod.is_some() {
                             Some("IN DOD")
                         } else if target_dod.is_some() {
                             Some("TGT DOD")
                         } else {
-                            None
-                        } {
+                            weapon_badge
+                        };
+                        if let Some(label) = badge {
                             Frame::NONE
                                 .fill(colours.danger)
                                 .inner_margin(Margin::symmetric(4, 2))

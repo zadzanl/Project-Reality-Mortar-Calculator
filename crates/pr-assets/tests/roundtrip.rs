@@ -193,4 +193,59 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
         }
     }
     assert!(checked > 1000, "only checked {checked} zones");
+
+    // Verify per-layer asset availability rules against diverse PR:BF2 v1.9.0.1 layers.
+    use pr_core::{MortarStatus, WeaponAvailability, WeaponsConfig};
+    let weapons = WeaponsConfig::load_default().expect("weapons.toml");
+    let w = |id: &str| weapons.by_id(id).expect(id);
+
+    // 1. < 2 km map: mortars disabled by map size, but Rocket Technical still spawned on INS.
+    let fallujah_ins = catalog
+        .layer("fallujah_west", Some("gpm_insurgency/64"))
+        .expect("fallujah ins");
+    assert_eq!(fallujah_ins.assets.mortars, MortarStatus::DisabledByMapSize);
+    assert!(matches!(
+        fallujah_ins.check_weapon(w("mortar_m252")),
+        WeaponAvailability::Unavailable { short_badge: "NO MORTAR", .. }
+    ));
+    assert!(fallujah_ins.is_weapon_available(w("rocket_technical_ub_32_57_mm")));
+    assert!(fallujah_ins.is_weapon_available(w("aavp_7a1_mk_19")));
+
+    // 2. 4 km AAS vs Skirmish on Adak.
+    assert!(adak_default.is_weapon_available(w("mortar_m252")));
+    assert!(adak_default.is_weapon_available(w("mortar_pp87")));
+    assert!(!adak_default.is_weapon_available(w("mortar_2b14")));
+    let adak_skirmish = catalog
+        .layer("adak", Some("gpm_skirmish/64"))
+        .expect("adak skirmish");
+    assert_eq!(
+        adak_skirmish.assets.mortars,
+        MortarStatus::DisabledByLayerConfig
+    );
+    assert!(!adak_skirmish.is_weapon_available(w("mortar_m252")));
+
+    // 3. 2 km Insurgency on Al Basrah: Insurgent mortars OK, BLUFOR M252 blocked, UB-32 + GMG spawned.
+    let basrah_ins = catalog
+        .layer("albasrah_2", Some("gpm_insurgency/64"))
+        .expect("albasrah ins");
+    assert_eq!(basrah_ins.assets.mortars, MortarStatus::Available);
+    assert!(basrah_ins.is_weapon_available(w("mortar_insurgent")));
+    assert!(!basrah_ins.is_weapon_available(w("mortar_m252")));
+    assert!(basrah_ins.is_weapon_available(w("rocket_technical_ub_32_57_mm")));
+    assert!(basrah_ins.is_weapon_available(w("land_rover_gmg_l134a1")));
+
+    // 4. WW2 layer (Brecourt Assault): no faction mortars.
+    let brecourt = catalog
+        .layer("brecourt_assault", Some("gpm_cq/64"))
+        .expect("brecourt");
+    assert_eq!(brecourt.assets.mortars, MortarStatus::DisabledByLayerConfig);
+    assert!(!brecourt.is_weapon_available(w("mortar_m252")));
+
+    // 5. Vehicle Warfare (Kashan): no mortars and no infantry grenadiers.
+    let kashan_vw = catalog
+        .layer("kashan_desert", Some("gpm_vehicles/64"))
+        .expect("kashan vw");
+    assert_eq!(kashan_vw.assets.mortars, MortarStatus::DisabledByLayerConfig);
+    assert!(kashan_vw.assets.no_infantry_kits);
+    assert!(!kashan_vw.is_weapon_available(w("gl_m16a4")));
 }

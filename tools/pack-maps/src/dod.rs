@@ -1,17 +1,29 @@
-//! Extract PR:BF2 Dome of Death (DOD) polygons from `Levels/<map>/server.zip`
-//! into a compact deflate-compressed `data/dod_layers.bin`.
+//! Extract PR:BF2 Dome of Death (DOD) polygons AND per-layer asset availability
+//! from `Levels/<map>/server.zip`, `mods/pr/python/game/realityconfig_local.py`,
+//! and `mods/pr/content/objects_*_server.zip` into a compact `data/dod_layers.bin`.
 //!
-//! Parses both `CombatArea.*` and `CombatAreaPython.*` blocks from every
-//! `GameModes/<mode>/<size>/GamePlayObjects.con` across all maps in `data/maps.toml`.
+//! Verified PR:BF2 v1.9.0.1 engine rules applied:
+//! - `realityassets.pyc`: `MORTAR_MAPAREA = [INSANE, HUGE, BIG]` (`map_size >= 2000 m`),
+//!   `ASSET_SUPPLY_COST['mortar'] = 2` (only for factions listed in `SUPPLIES_TEMPLATES`).
+//! - `gamemodes/skirmish.pyc`: `ASSET_TEAMS = []` (no deployables / mortars).
+//! - `gamemodes/vehicles.pyc`: `ASSET_TEAMS = []`, `VEHICLES_KITS` (no mortars or grenadiers).
+//! - `gamemodes/cnc.pyc`: `setAssetMapMaximum('mortar', 0)` (mortars disabled).
+//! - `gamemodes/insurgency.pyc`: `checkAssetPlacementRestrictions` blocks mortars for
+//!   attacking Team 2; only Insurgent Team 1 can build mortars.
+//! - `realityconfig_local.py`: `MORTAR_TEMPLATES` (empty for `arf` and all `ww2*` factions)
+//!   and `SUPPLIES_TEMPLATES` (unconventional `taliban`/`hamas`/`meinsurgent` need 0 crates).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::Path;
 
 use pr_assets::encode_dod_catalog;
-use pr_core::{DodCatalog, DodLayer, DodTeam, DodZone, MapCatalog};
+use pr_core::{
+    DodCatalog, DodLayer, DodTeam, DodZone, LayerAssets, LayerVehicleSpawn, MapCatalog,
+    MortarStatus, WeaponCategory, WeaponsConfig,
+};
 use zip::ZipArchive;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -56,6 +68,202 @@ fn read_game_version(mod_dir: &Path) -> String {
         }
     }
     "unknown".to_owned()
+}
+
+struct DeployableConfig {
+    mortar_by_faction: HashMap<String, Option<String>>,
+    crate_factions: HashSet<String>,
+}
+
+/// Parse `C['MORTAR_TEMPLATES']` and `C['SUPPLIES_TEMPLATES']` from `realityconfig_local.py`.
+fn parse_python_deployable_config(mod_dir: &Path) -> Result<DeployableConfig> {
+    let path = mod_dir.join("python/game/realityconfig_local.py");
+    let raw = fs::read(&path)?;
+    let text: String = raw.into_iter().map(char::from).collect();
+
+    let extract_dict = |key: &str| -> Result<&str> {
+        let marker = format!("C['{key}'] = {{");
+        let start = text
+            .find(&marker)
+            .ok_or_else(|| format!("{marker} missing in {}", path.display()))?;
+        let rest = &text[start + marker.len()..];
+        let end = rest
+            .find("\n}")
+            .ok_or_else(|| format!("unterminated {key} dict"))?;
+        Ok(&rest[..end])
+    };
+
+    let mut mortar_by_faction: HashMap<String, Option<String>> = HashMap::new();
+    for line in extract_dict("MORTAR_TEMPLATES")?.lines() {
+        let trimmed = line.trim();
+        let Some((lhs, rhs)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let Some(faction) = single_quoted(lhs) else {
+            continue;
+        };
+        let template = single_quoted(rhs).and_then(mortar_template_to_weapon_id);
+        mortar_by_faction.insert(faction.to_ascii_lowercase(), template.map(str::to_owned));
+    }
+
+    let mut crate_factions: HashSet<String> = HashSet::new();
+    for line in extract_dict("SUPPLIES_TEMPLATES")?.lines() {
+        let trimmed = line.trim();
+        let Some((lhs, _)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if let Some(faction) = single_quoted(lhs) {
+            crate_factions.insert(faction.to_ascii_lowercase());
+        }
+    }
+
+    Ok(DeployableConfig {
+        mortar_by_faction,
+        crate_factions,
+    })
+}
+
+fn single_quoted(text: &str) -> Option<&str> {
+    let start = text.find('\'')? + 1;
+    let rest = &text[start..];
+    let end = rest.find('\'')?;
+    Some(&rest[..end])
+}
+
+fn mortar_template_to_weapon_id(template: &str) -> Option<&'static str> {
+    match template.to_ascii_lowercase().as_str() {
+        "deployable_mortar_m252" => Some("mortar_m252"),
+        "deployable_mortar_pp87" => Some("mortar_pp87"),
+        "deployable_mortar_2b141_podnos" => Some("mortar_2b14"),
+        "deployable_mortar_m252_ins" => Some("mortar_insurgent"),
+        _ => None,
+    }
+}
+
+/// Discover every PR:BF2 vehicle template that carries large or light supply crates
+/// by scanning `.tweak` files in `mods/pr/content/objects_*_server.zip`.
+fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
+    let content = mod_dir.join("content");
+    let mut droppers: HashSet<String> = HashSet::new();
+    let mut vehicle_archives = Vec::new();
+
+    for entry in fs::read_dir(&content)?.flatten() {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        if !lower.ends_with("_server.zip") {
+            continue;
+        }
+        if lower.starts_with("objects_vehicles") {
+            vehicle_archives.push(path.clone());
+        }
+        if !(lower.starts_with("objects_vehicles")
+            || lower.starts_with("objects_weapons")
+            || lower.starts_with("objects_common"))
+        {
+            continue;
+        }
+        let mut zip = ZipArchive::new(BufReader::new(File::open(&path)?))?;
+        for idx in 0..zip.len() {
+            let mut file = zip.by_index(idx)?;
+            if !file.name().to_ascii_lowercase().ends_with(".tweak") {
+                continue;
+            }
+            let mut raw = Vec::new();
+            file.read_to_end(&mut raw)?;
+            let text: String = raw.into_iter().map(char::from).collect();
+            let mut active_tpl: Option<String> = None;
+            for line in text.lines() {
+                let trimmed = line.trim();
+                let lower_line = trimmed.to_ascii_lowercase();
+                if let Some(rest) = lower_line
+                    .strip_prefix("objecttemplate.create ")
+                    .or_else(|| lower_line.strip_prefix("objecttemplate.activesafe "))
+                {
+                    let mut parts = rest.split_whitespace();
+                    let _kind = parts.next();
+                    if let Some(name) = parts.next() {
+                        active_tpl = Some(name.to_owned());
+                    }
+                } else if let Some(rest) = lower_line.strip_prefix("objecttemplate.projectiletemplate ")
+                {
+                    let proj = rest.trim();
+                    if proj.contains("pr_supply_crate") || proj.contains("light_supply_crate") {
+                        if let Some(tpl) = &active_tpl {
+                            droppers.insert(tpl.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: walk vehicle `.tweak` files to find every vehicle attaching one of those droppers
+    // (or directly referencing a supply crate projectile).
+    let mut carriers: HashSet<String> = HashSet::new();
+    for path in vehicle_archives {
+        let mut zip = ZipArchive::new(BufReader::new(File::open(&path)?))?;
+        for idx in 0..zip.len() {
+            let mut file = zip.by_index(idx)?;
+            let entry_lower = file.name().to_ascii_lowercase();
+            if !entry_lower.ends_with(".tweak") {
+                continue;
+            }
+            let mut raw = Vec::new();
+            file.read_to_end(&mut raw)?;
+            let text: String = raw.into_iter().map(char::from).collect();
+            let mut root_pco: Option<String> = None;
+            let mut carries = false;
+            for line in text.lines() {
+                let lower_line = line.trim().to_ascii_lowercase();
+                if root_pco.is_none() {
+                    if let Some(rest) = lower_line
+                        .strip_prefix("objecttemplate.activesafe playercontrolobject ")
+                        .or_else(|| lower_line.strip_prefix("objecttemplate.create playercontrolobject "))
+                    {
+                        if let Some(name) = rest.split_whitespace().next() {
+                            root_pco = Some(name.to_owned());
+                        }
+                    }
+                }
+                if let Some(rest) = lower_line.strip_prefix("objecttemplate.addtemplate ") {
+                    if let Some(child) = rest.split_whitespace().next() {
+                        if droppers.contains(child)
+                            || child.contains("supply_drop_truck")
+                            || child.contains("supply_drop_heli")
+                            || child.contains("supply_drop_light")
+                            || child.contains("supply_drop_boat")
+                            || child.contains("supply_drop_apc")
+                            || child.contains("pr_supply_crate")
+                            || child.contains("light_supply_crate")
+                        {
+                            carries = true;
+                        }
+                    }
+                } else if let Some(rest) =
+                    lower_line.strip_prefix("objecttemplate.projectiletemplate ")
+                {
+                    let proj = rest.trim();
+                    if proj.contains("pr_supply_crate") || proj.contains("light_supply_crate") {
+                        carries = true;
+                    }
+                }
+            }
+            if carries {
+                if let Some(veh) = root_pco {
+                    carriers.insert(veh);
+                } else if let Some(stem) = Path::new(&entry_lower)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                {
+                    carriers.insert(stem.to_owned());
+                }
+            }
+        }
+    }
+    Ok(carriers)
 }
 
 /// Parse `<mode type="..."><maptype players="..." type="..."/></mode>` from `info/*.desc`.
@@ -113,7 +321,6 @@ fn read_zip_text(archive: &mut ZipArchive<BufReader<File>>, name: &str) -> Optio
     let mut file = archive.by_name(name).ok()?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).ok()?;
-    // Latin-1 decode (byte-preserving into UTF-8) for BF2 `.con` files.
     Some(buf.into_iter().map(char::from).collect())
 }
 
@@ -144,7 +351,7 @@ fn layer_factions(
         let Some(text) = read_zip_text(archive, &exact) else {
             return;
         };
-        let mut stack: Vec<(bool, bool)> = Vec::new(); // (active, matched_any_branch)
+        let mut stack: Vec<(bool, bool)> = Vec::new();
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.to_ascii_lowercase().starts_with("rem ") {
@@ -273,7 +480,6 @@ fn parse_dod_zones(text: &str, half_map: f32) -> Vec<DodZone> {
 
     let mut zones = Vec::new();
     for mut area in areas {
-        // Drop closing duplicate vertex equal to first.
         while area.points.len() >= 2 {
             let first = area.points[0];
             let last = *area.points.last().unwrap();
@@ -283,17 +489,14 @@ fn parse_dod_zones(text: &str, half_map: f32) -> Vec<DodZone> {
                 break;
             }
         }
-        // Main-base DODs: Inverted=1, team in {1, 2}, not air-only (2 or 5), >= 3 verts.
         if !area.inverted || area.points.len() < 3 || matches!(area.vehicles, Some(2 | 5)) {
             continue;
         }
-        // BF2 polarity: Inverted=1 + team=1 kills Team 1 -> protects Team 2 (Blue).
         let protected = match area.team {
             Some(1) => DodTeam::Team2,
             Some(2) => DodTeam::Team1,
             _ => continue,
         };
-        // Skip polygons completely outside the playable map square (e.g. distant airbases).
         let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
         let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
         for &[x, z] in &area.points {
@@ -311,6 +514,234 @@ fn parse_dod_zones(text: &str, half_map: f32) -> Vec<DodZone> {
         });
     }
     zones
+}
+
+struct SpawnerSummary {
+    vehicles: Vec<LayerVehicleSpawn>,
+    team1_has_logistics: bool,
+    team2_has_logistics: bool,
+    team1_has_static_mortar: bool,
+    team2_has_static_mortar: bool,
+}
+
+/// Inspect `ObjectTemplate.setObjectTemplate <team> <template>` inside `GamePlayObjects.con`.
+fn parse_spawners(
+    text: &str,
+    vehicle_asset_map: &HashMap<String, String>,
+    supply_carriers: &HashSet<String>,
+) -> SpawnerSummary {
+    let mut counts: BTreeMap<(String, u8), u8> = BTreeMap::new();
+    let mut team1_has_logistics = false;
+    let mut team2_has_logistics = false;
+    let mut team1_has_static_mortar = false;
+    let mut team2_has_static_mortar = false;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("objecttemplate.setobjecttemplate ") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let (Some(team_str), Some(tpl)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(team_num) = team_str.parse::<u8>() else {
+            continue;
+        };
+        if team_num != 1 && team_num != 2 {
+            continue;
+        }
+        let base_tpl = tpl.strip_suffix("_bf2").unwrap_or(tpl);
+        if let Some(weapon_id) = vehicle_asset_map
+            .get(tpl)
+            .or_else(|| vehicle_asset_map.get(base_tpl))
+        {
+            let entry = counts.entry((weapon_id.clone(), team_num)).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        let is_supply = supply_carriers.contains(tpl)
+            || supply_carriers.contains(base_tpl)
+            || tpl.contains("pr_supply_crate")
+            || tpl.contains("light_supply_crate");
+        if is_supply {
+            if team_num == 1 {
+                team1_has_logistics = true;
+            } else {
+                team2_has_logistics = true;
+            }
+        }
+        if tpl.starts_with("fixed_mortar") || tpl.starts_with("deployable_mortar") {
+            if team_num == 1 {
+                team1_has_static_mortar = true;
+            } else {
+                team2_has_static_mortar = true;
+            }
+        }
+    }
+
+    let vehicles = counts
+        .into_iter()
+        .map(|((weapon_id, team_num), count)| LayerVehicleSpawn {
+            weapon_id,
+            team: if team_num == 1 {
+                DodTeam::Team1
+            } else {
+                DodTeam::Team2
+            },
+            count,
+        })
+        .collect();
+
+    SpawnerSummary {
+        vehicles,
+        team1_has_logistics,
+        team2_has_logistics,
+        team1_has_static_mortar,
+        team2_has_static_mortar,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_layer_assets(
+    mode: &str,
+    map_size: f64,
+    team1: Option<&str>,
+    team2: Option<&str>,
+    spawners: SpawnerSummary,
+    mortar_by_faction: &HashMap<String, Option<String>>,
+    crate_factions: &HashSet<String>,
+) -> LayerAssets {
+    let no_infantry_kits = mode == "gpm_vehicles";
+    let vehicles = spawners.vehicles;
+
+    // 1. Gamemodes that globally disable deployable mortars in PR:BF2 Python scripts.
+    if matches!(mode, "gpm_skirmish" | "gpm_vehicles" | "gpm_cnc") {
+        let note = match mode {
+            "gpm_skirmish" => "Skirmish mode",
+            "gpm_vehicles" => "Vehicle Warfare",
+            "gpm_cnc" => "C&C mode",
+            _ => "Layer config",
+        };
+        return LayerAssets {
+            mortars: MortarStatus::DisabledByLayerConfig,
+            mortar_note: Some(note.to_owned()),
+            team1_mortar: None,
+            team2_mortar: None,
+            no_infantry_kits,
+            vehicles,
+        };
+    }
+
+    // 2. Map area rule (`realityassets.MORTAR_MAPAREA`: BIG/HUGE/INSANE => >= 2000 m).
+    if map_size < 2000.0 && !spawners.team1_has_static_mortar && !spawners.team2_has_static_mortar {
+        return LayerAssets {
+            mortars: MortarStatus::DisabledByMapSize,
+            mortar_note: Some("Map < 2 km".to_owned()),
+            team1_mortar: None,
+            team2_mortar: None,
+            no_infantry_kits,
+            vehicles,
+        };
+    }
+
+    // 3. Per-team mortar template, Insurgency attacker restriction, and supply-crate availability.
+    let check_team = |faction: Option<&str>,
+                          is_team2: bool,
+                          has_logi: bool,
+                          has_static: bool|
+     -> (Option<String>, Option<&'static str>) {
+        if mode == "gpm_insurgency" && is_team2 {
+            return (None, Some("insurgency_attacker"));
+        }
+        let Some(code) = faction else {
+            return (None, Some("unknown_faction"));
+        };
+        let Some(mortar_opt) = mortar_by_faction.get(code) else {
+            return (None, Some("no_template"));
+        };
+        let Some(mortar_id) = mortar_opt.as_ref() else {
+            return (None, Some("no_template"));
+        };
+        if map_size < 2000.0 && !has_static {
+            return (None, Some("map_size"));
+        }
+        let needs_crates = crate_factions.contains(code);
+        if needs_crates && !has_logi && !has_static {
+            return (None, Some("no_logistics"));
+        }
+        (Some(mortar_id.clone()), None)
+    };
+
+    let (t1_mortar, t1_block) = check_team(
+        team1,
+        false,
+        spawners.team1_has_logistics,
+        spawners.team1_has_static_mortar,
+    );
+    let (t2_mortar, t2_block) = check_team(
+        team2,
+        true,
+        spawners.team2_has_logistics,
+        spawners.team2_has_static_mortar,
+    );
+
+    let (mortars, mortar_note) = match (&t1_mortar, &t2_mortar) {
+        (Some(_), Some(_)) => (MortarStatus::Available, None),
+        (Some(_), None) => {
+            let note = if mode == "gpm_insurgency" {
+                "Insurgent team only".to_owned()
+            } else if let Some(f1) = team1 {
+                format!("{} only", f1.to_ascii_uppercase())
+            } else {
+                "Team 1 only".to_owned()
+            };
+            (MortarStatus::Available, Some(note))
+        }
+        (None, Some(_)) => {
+            let note = if let Some(f2) = team2 {
+                format!("{} only", f2.to_ascii_uppercase())
+            } else {
+                "Team 2 only".to_owned()
+            };
+            (MortarStatus::Available, Some(note))
+        }
+        (None, None) => {
+            if t1_block == Some("no_logistics") || t2_block == Some("no_logistics") {
+                (MortarStatus::NoLogistics, Some("No logistics".to_owned()))
+            } else if t1_block == Some("no_template") && t2_block == Some("no_template") {
+                let is_ww2 = [team1, team2]
+                    .into_iter()
+                    .flatten()
+                    .any(|f| f.starts_with("ww2"));
+                let note = if is_ww2 {
+                    "WW2 factions (no mortars)"
+                } else {
+                    "Factions have no mortars"
+                };
+                (MortarStatus::DisabledByLayerConfig, Some(note.to_owned()))
+            } else if mode == "gpm_insurgency" {
+                (
+                    MortarStatus::DisabledByLayerConfig,
+                    Some("No mortars on this INS layer".to_owned()),
+                )
+            } else {
+                (
+                    MortarStatus::DisabledByLayerConfig,
+                    Some("No mortars on this layer".to_owned()),
+                )
+            }
+        }
+    };
+
+    LayerAssets {
+        mortars,
+        mortar_note,
+        team1_mortar: t1_mortar,
+        team2_mortar: t2_mortar,
+        no_infantry_kits,
+        vehicles,
+    }
 }
 
 fn mode_priority(mode: &str) -> u8 {
@@ -357,6 +788,25 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         return Err(format!("not a PR install: {} missing", levels_dir.display()).into());
     }
     let game_version = read_game_version(&mod_dir);
+    let deployable_cfg = parse_python_deployable_config(&mod_dir)?;
+    let (mortar_by_faction, crate_factions) = (
+        deployable_cfg.mortar_by_faction,
+        deployable_cfg.crate_factions,
+    );
+    let supply_carriers = discover_supply_carriers(&mod_dir)?;
+    let weapons_cfg = WeaponsConfig::load_default()?;
+    let mut vehicle_asset_map: HashMap<String, String> = HashMap::new();
+    for weapon in &weapons_cfg.weapons {
+        if matches!(
+            weapon.category,
+            WeaponCategory::Vehicle | WeaponCategory::Rocket
+        ) {
+            for asset in &weapon.assets {
+                vehicle_asset_map.insert(asset.to_ascii_lowercase(), weapon.id.clone());
+            }
+        }
+    }
+
     let mut maps: BTreeMap<String, Vec<DodLayer>> = BTreeMap::new();
     let (mut total_layers, mut total_zones, mut total_verts) = (0usize, 0usize, 0usize);
 
@@ -405,11 +855,18 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
                 continue;
             };
             let zones = parse_dod_zones(&gpo_text, half_map);
-            if zones.is_empty() {
-                continue;
-            }
+            let spawners = parse_spawners(&gpo_text, &vehicle_asset_map, &supply_carriers);
             let size_str = size.to_string();
             let (team1, team2) = layer_factions(&mut archive, &names, &mode, &size_str);
+            let assets = evaluate_layer_assets(
+                &mode,
+                info.size,
+                team1.as_deref(),
+                team2.as_deref(),
+                spawners,
+                &mortar_by_faction,
+                &crate_factions,
+            );
             let maptype = desc_types.get(&(mode.clone(), size)).map(String::as_str);
             let label = format_layer_label(&mode, size, maptype);
             total_layers += 1;
@@ -421,6 +878,7 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
                 team1,
                 team2,
                 zones,
+                assets,
             });
         }
         if !layers.is_empty() {
@@ -436,16 +894,55 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
     }
     fs::write(out_path, &encoded)?;
     println!(
-        "extracted PR {} DOD layers -> {}: {} maps, {} layers, {} zones, {} verts ({} B raw JSON -> {} B / {:.1} KB compressed)",
+        "extracted PR {} layers -> {}: {} maps, {} layers, {} DOD zones, {} verts, {} supply carriers ({} B raw JSON -> {} B / {:.1} KB compressed)",
         dod_catalog.game_version,
         out_path.display(),
         dod_catalog.maps.len(),
         total_layers,
         total_zones,
         total_verts,
+        supply_carriers.len(),
         raw_json.len(),
         encoded.len(),
         encoded.len() as f64 / 1024.0,
     );
+
+    // Spot-check diverse maps & layers for immediate sanity verification.
+    println!("\n--- Spot-Check Summary ---");
+    for (map_id, layer_id) in [
+        ("adak", "gpm_cq/128"),
+        ("adak", "gpm_skirmish/64"),
+        ("fallujah_west", "gpm_cq/64"),
+        ("fallujah_west", "gpm_insurgency/64"),
+        ("albasrah_2", "gpm_insurgency/64"),
+        ("brecourt_assault", "gpm_cq/64"),
+        ("kashan_desert", "gpm_cq/64"),
+        ("kashan_desert", "gpm_vehicles/64"),
+        ("muttrah_city_2", "gpm_cq/64"),
+        ("ramiel", "gpm_insurgency/64"),
+    ] {
+        if let Some(layer) = dod_catalog.layer(map_id, Some(layer_id)) {
+            if layer.id == layer_id {
+                let vehs: Vec<String> = layer
+                    .assets
+                    .vehicles
+                    .iter()
+                    .map(|v| format!("{}({})x{}", v.weapon_id, v.team.short_label(), v.count))
+                    .collect();
+                println!(
+                    "  {map_id:18} {:18} | {:?} vs {:?} | mortars={:?} ({:?}) t1={:?} t2={:?} | dods={} | veh=[{}]",
+                    layer.id,
+                    layer.team1,
+                    layer.team2,
+                    layer.assets.mortars,
+                    layer.assets.mortar_note,
+                    layer.assets.team1_mortar,
+                    layer.assets.team2_mortar,
+                    layer.zones.len(),
+                    vehs.join(", "),
+                );
+            }
+        }
+    }
     Ok(())
 }

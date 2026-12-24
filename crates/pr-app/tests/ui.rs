@@ -624,4 +624,25 @@ fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
     app.mission.targets[0].at = bf2_to_map(-481.952, -392.716, info.size);
     assert_eq!(app.launcher_dod(), None);
     assert_eq!(app.active_target_dod(), None);
+
+    // Layer availability: M252 is available on Adak AAS 128, but warns on Adak Skirmish 64.
+    assert!(app.active_weapon_availability().is_available());
+    app.select_layer("gpm_skirmish/64");
+    assert!(!app.active_weapon_availability().is_available());
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+            ..Default::default()
+        },
+    );
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(384.0, 820.0))),
+            ..Default::default()
+        },
+    );
 }

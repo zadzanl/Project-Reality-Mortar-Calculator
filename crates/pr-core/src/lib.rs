@@ -19,7 +19,7 @@ pub use ballistics::{
 };
 pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
-    DodLayer, DodTeam, DodZone,
+    DodLayer, DodTeam, DodZone, LayerAssets, LayerVehicleSpawn, MortarStatus, WeaponAvailability,
 };
 pub use grid::{
     grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, pr_keypad_scale, xy_to_grid,

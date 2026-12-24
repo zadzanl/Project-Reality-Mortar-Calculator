@@ -510,3 +510,29 @@ fn near_obstacle_blocks_low_arc_and_clears_high_arc_with_radio_warning() {
     let high_obs = high_shot.obstacle.expect("obstacle checked");
     assert!(high_obs.clears && high_obs.clearance_m > 30.0, "{high_obs:?}");
 }
+
+#[test]
+fn offered_for_layer_filters_mortars_and_vehicles_by_selected_layer() {
+    use pr_app::arsenal::offered_for_layer;
+    use pr_assets::load_default_dod_catalog;
+
+    let weapons = WeaponsConfig::load_default().expect("weapons");
+    let maps = MapCatalog::load_default().expect("maps");
+    let dod = load_default_dod_catalog().expect("dod");
+
+    // Fallujah West (1 km): no mortars offered when filtering by layer, but Rocket Technical IS offered on INS 64.
+    let fallujah = maps.get("fallujah_west").unwrap();
+    let fallujah_aas = dod.layer("fallujah_west", Some("gpm_cq/64")).unwrap();
+    let fallujah_ins = dod.layer("fallujah_west", Some("gpm_insurgency/64")).unwrap();
+    assert!(offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_aas), WeaponCategory::Mortar, false).is_empty());
+    assert!(offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_aas), WeaponCategory::Rocket, false).is_empty());
+    assert_eq!(
+        offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_ins), WeaponCategory::Rocket, false).len(),
+        1
+    );
+    // Checking "All factions' weapons" restores all 4 mortar profiles.
+    assert_eq!(
+        offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_aas), WeaponCategory::Mortar, true).len(),
+        4
+    );
+}

@@ -15,8 +15,10 @@ use pr_assets::DirMapProvider;
 use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
 use pr_core::{
     grid_to_xy, DodCatalog, DodLayer, DodTeam, GridRef, Heightmap, MapCatalog, MapInfo,
-    NearObstacle, WeaponProfile, WeaponsConfig,
+    NearObstacle, WeaponAvailability, WeaponProfile, WeaponsConfig,
 };
+
+use crate::arsenal::on_map;
 
 use crate::canvas::{CanvasState, ClickMode};
 use crate::cli::Args;
@@ -377,6 +379,24 @@ impl CalcApp {
             Some(code) => format!("{color} DOD ({code})"),
             None => format!("{color} DOD"),
         }
+    }
+
+    /// Check whether the currently selected weapon is actually available on the
+    /// active map + layer (non-blocking warning telemetry).
+    pub fn active_weapon_availability(&self) -> WeaponAvailability {
+        let weapon = self.weapon();
+        if let Some(layer) = self.active_dod_layer() {
+            return layer.check_weapon(weapon);
+        }
+        if let Some(map) = &self.map {
+            if !on_map(weapon, &map.info) {
+                return WeaponAvailability::Unavailable {
+                    short_badge: "OFF MAP",
+                    reason: "NOT FIELDED ON THIS MAP".to_owned(),
+                };
+            }
+        }
+        WeaponAvailability::Available
     }
 
     /// Make `loaded` the current map, dropping the previous one's images.
