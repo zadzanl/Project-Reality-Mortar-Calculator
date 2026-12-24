@@ -6,17 +6,18 @@ Ultra-lightweight, offline-first native indirect-fire calculator for **Project R
 
 - **34 PR:BF2 v1.9.0.1 `.tweak`-verified weapons:** Deployable Mortars (`M252`, `2B14-1 Podnos`, `PP-87`), Man-Handled Grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`, etc.), Vehicle AGL/GMGs (`Mk 19`, `L134A1`, `BMP-2M AG-17`, Fennek, RIB), and the `UB-32-57` Rocket Technical.
 - **Exact PR ballistics:** Closed-form linear drag (`k = drag / (32 * mass)`), calibrated range-sight advice, terrain obstruction raycast, vehicle chassis slope compensation, dispersion ellipse + splash ring, and 16-bit bilinear heightmap sampling (supporting both legacy `14.86` and PR game-table `14.73` mortar gravity).
+- **80 maps / 663 PR:BF2 Dome of Death (DOD) layers (45 KB bundled):** Per-layer selector (`AAS 128`, `AAS 64`, `INS`, `SKIRMISH`, `COOP`), ear-clipped concave BF5 overlays (Blue Team 2 / Red Team 1), `D` toggle hotkey, and active `IN DOD` / `TARGET IN DOD` point-in-polygon warnings.
 - **84 PR 1.9 maps packed into 92.75 MB** (down from 351 MB): custom `.prmap` archive format (lossy WebP minimap + lossless 2D-predictor deflate `u16` heightmap) with runtime contours and single-active-map memory management.
-- **Battlefield V–inspired Deploy-Map HUD:** Cold smoked glass (`#080B0E`), `0px` corners, `1px` crisp hairlines, bundled SIL-OFL `Jost` + `Barlow Semi Condensed` typography, stark white-on-black active inversions, multi-target fire missions (`T1..T12`) + barrage lines, 2D elevation profile, desktop `--compact` overlay, and `< 720 pt` mobile bottom-sheet + built-in touch Grid/Keypad picker.
+- **Battlefield V–inspired Deploy-Map HUD:** Cold smoked glass (`#080B0E`), `0px` corners, `1px` crisp hairlines, bundled SIL-OFL `Jost` + `Barlow Semi Condensed` typography, stark white-on-black active inversions, multi-target fire missions (`T1..T12`) with tactical tags (`FOB`, `HAB`, `TOW`, `ROOF`, `INF`) + barrage / splash-spaced auto-sheaf, `28×` zoom + center-reticle placement (`R` / `LOCK`), relative Spotter Correction pad (`ADD/DROP`, `LEFT/RIGHT`), near-obstacle clearance check, live multi-salvo `FIRED` countdown timer, 2D elevation profile, desktop `--compact` overlay, and `< 720 pt` mobile bottom-sheet + built-in touch Grid/Keypad picker.
 
 ## Verified Release Footprint
 
 | Target | Artifact Size | Notes |
 | --- | --- | --- |
-| **Windows / Linux / macOS** | **~4.5 MB** stripped | Single native binary; auto-discovers `packed_maps/` |
-| **Web / iOS Offline PWA** | **1.34 MB** gzipped (`3.28 MB` raw) | Two-tier Service Worker caches each `.prmap` on demand |
-| **Android Lite APK (`arm64-v8a`)** | **3.66 MB** | 16 KB page aligned (`minSdk 24`, `targetSdk 35`) |
-| **Android Full Offline APK** | **96.42 MB** | All 84 `.prmap` files bundled uncompressed |
+| **Windows / Linux / macOS** | **~4.6 MB** stripped | Single native binary; auto-discovers `packed_maps/` |
+| **Web / iOS Offline PWA** | **1.40 MB** gzipped (`3.36 MB` raw) | Two-tier Service Worker caches each `.prmap` on demand |
+| **Android Lite APK (`arm64-v8a`)** | **~3.7 MB** (`3.72 MB` `.so`) | 16 KB page aligned (`minSdk 24`, `targetSdk 35`) |
+| **Android Full Offline APK** | **96.51 MB** | All 84 `.prmap` files bundled uncompressed; 70.1 MB PSS RAM on Android 15 |
 | **Release Map Pack (`pr-maps-pack.zip`)** | **92.77 MB** | Hosted separately under release tag `maps-v1.9.0.1` |
 
 ## Workspace Layout
@@ -30,7 +31,7 @@ Ultra-lightweight, offline-first native indirect-fire calculator for **Project R
 ├── tools/
 │   ├── pack-maps/      # Maintainer CLI: extracted maps -> packed_maps/*.prmap + manifest.json
 │   └── extract-game-data/ # Maintainer script extracting weapons.toml & maps.toml from PR:BF2
-├── data/               # Calibrated PR:BF2 v1.9.0.1 weapons.toml & maps.toml
+├── data/               # Calibrated PR:BF2 v1.9.0.1 weapons.toml, maps.toml & dod_layers.bin
 ├── web/                # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
 ├── android/            # Minimal Gradle 8.14 / AGP 8.9 wrapper (lite & full flavors, 16 KB aligned)
 └── docs/               # AUDIT.md, PRD.md, PLAN.md, GAME_DATA.md, golden_tests.json
@@ -65,7 +66,7 @@ Requires `rustup target add wasm32-unknown-unknown` and `trunk`:
 cd web
 trunk build --release --public-url ./
 ```
-Place `packed_maps/` inside `web/dist/packed_maps/` and serve `web/dist/` via any static HTTP server (e.g. `python3 -m http.server`). On iOS Safari, choose **Share → Add to Home Screen** for fullscreen offline play. For GitHub Pages under `/pr-fire-support/`, pass `--public-url /pr-fire-support/`.
+Place `packed_maps/` inside `web/dist/packed_maps/` and serve `web/dist/` via any static HTTP server (e.g. `python3 -m http.server`). On iOS Safari, choose **Share → Add to Home Screen** for fullscreen offline play. For GitHub Pages, pass `--public-url /<repo-name>/` (CI sets this automatically from the repository name).
 
 ### Android (`arm64-v8a`, 16 KB Aligned)
 Requires Android SDK (`platforms;android-35`, `build-tools;35.0.1`), NDK, JDK 17+, `rustup target add aarch64-linux-android`, and `cargo-ndk`:
