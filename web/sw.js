@@ -1,17 +1,17 @@
-// Two-tier Offline Service Worker:
+// Two-tier Offline Service Worker for PR Fire Support:
 // - Tier 1 (SHELL_CACHE): precaches the app shell (.html, .js, .wasm, icons,
 //   webmanifest) and caches packed_maps/manifest.json on demand.
 // - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
 //   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
 
-const SHELL_CACHE = "pr-mortar-shell-v1";
-const MAPS_CACHE = "pr-mortar-maps-v1";
+const SHELL_CACHE = "pr-fire-support-shell-v1";
+const MAPS_CACHE = "pr-fire-support-maps-v1";
 
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./pr-mortar.js",
-  "./pr-mortar_bg.wasm",
+  "./pr-fire-support.js",
+  "./pr-fire-support_bg.wasm",
   "./manifest.webmanifest",
   "./icon-192.png",
   "./icon-512.png",

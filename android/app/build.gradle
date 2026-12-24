@@ -6,12 +6,12 @@ def appVersionName = project.findProperty("versionName") ?: "0.1.0"
 def appVersionCode = (project.findProperty("versionCode") ?: "1").toInteger()
 
 android {
-    namespace "com.projectreality.prmortar"
+    namespace "com.cihaimasuiro.prfiresupport"
     compileSdk 35
     buildToolsVersion "35.0.1"
 
     defaultConfig {
-        applicationId "com.projectreality.prmortar"
+        applicationId "com.cihaimasuiro.prfiresupport"
         minSdk 24
         targetSdk 35
         versionCode appVersionCode
@@ -52,12 +52,12 @@ android {
     }
 
     signingConfigs {
-        if (System.getenv("PR_KEYSTORE_PATH")) {
+        if (System.getenv("ANDROID_KEYSTORE_PATH")) {
             release {
-                storeFile file(System.getenv("PR_KEYSTORE_PATH"))
-                storePassword System.getenv("PR_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("PR_KEY_ALIAS")
-                keyPassword System.getenv("PR_KEY_PASSWORD")
+                storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
             }
         }
     }

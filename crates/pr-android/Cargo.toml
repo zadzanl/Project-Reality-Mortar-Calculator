@@ -3,11 +3,11 @@ name = "pr-android"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Android NativeActivity entry point and AssetManager map provider for PR Indirect Fire Calculator"
+description = "Android NativeActivity entry point and AssetManager map provider for PR Fire Support"
 publish = false
 
 [lib]
-name = "pr_mortar"
+name = "pr_fire_support"
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use pr_core::{parse_grid_ref, GridRef};
 
-pub const USAGE: &str = "usage: pr-mortar [--maps DIR] [--map NAME] [--weapon ID] \
+pub const USAGE: &str = "usage: pr-fire-support [--maps DIR] [--map NAME] [--weapon ID] \
     [--launcher GRID] [--target GRID]... [--size WIDTHxHEIGHT] [--compact]";
 
 #[derive(Debug, Default, Clone, PartialEq)]

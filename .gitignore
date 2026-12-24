@@ -11,8 +11,9 @@ android/local.properties
 android/app/build/
 android/app/src/main/jniLibs/
 
-# Generated compact map packs and raw game archives
+# Generated compact map packs, local release zip, and raw game archives
 packed_maps/
+pr-maps-pack.zip
 raw_map_data/*.zip
 
 # IDE & OS

@@ -1,10 +1,12 @@
-//! Convert `processed_maps/<map>/` into `packed_maps/<map>.prmap`.
+//! Maintainer CLI: pack extracted map folders (`<input>/<map>/`) into
+//! `packed_maps/<map>.prmap` + `packed_maps/manifest.json`.
 //!
 //! Only maps listed in `data/maps.toml` are packed. With `--game`, heightmaps
 //! come from the installed game, so a patched map is never packed stale.
 //!
-//!     cargo run --release -p pack-maps -- [--game "C:/.../Project Reality BF2"]
-//!         [--maps processed_maps] [--out packed_maps] [--quality 75] [map ...]
+//!     cargo run --release -p pack-maps -- --input <dir>
+//!         [--game "C:/.../Project Reality BF2"] [--out packed_maps] [--quality 75] [map ...]
+//!     cargo run --release -p pack-maps -- --manifest-only [--out packed_maps]
 //!
 //! The WebP encoder is C (libwebp), so building this tool needs a C compiler.
 //! The calculator itself does not.
@@ -30,7 +32,7 @@ type Outcome = std::result::Result<(String, usize), String>;
 const LINE_NEIGHBOUR: usize = 4;
 
 struct Args {
-    maps: PathBuf,
+    input: Option<PathBuf>,
     out: PathBuf,
     game: Option<PathBuf>,
     quality: f32,
@@ -52,7 +54,7 @@ struct Image {
 
 fn parse_args() -> Result<Args> {
     let mut args = Args {
-        maps: PathBuf::from("processed_maps"),
+        input: None,
         out: PathBuf::from("packed_maps"),
         game: None,
         quality: 75.0,
@@ -67,13 +69,16 @@ fn parse_args() -> Result<Args> {
         }
         let mut value = || input.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--maps" => args.maps = value()?.into(),
+            "--input" | "--maps" => args.input = Some(value()?.into()),
             "--out" => args.out = value()?.into(),
             "--game" => args.game = Some(value()?.into()),
             "--quality" => args.quality = value()?.parse()?,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}").into()),
             map => args.only.push(map.to_owned()),
         }
+    }
+    if !args.manifest_only && args.input.is_none() {
+        return Err("missing --input <dir> (or pass --manifest-only)".into());
     }
     Ok(args)
 }
@@ -168,7 +173,11 @@ fn grid_line_contrast(image: &Image) -> f64 {
 }
 
 fn pack_map(args: &Args, name: &str, info: &MapInfo) -> Result<(MapPack, f64, bool)> {
-    let folder = args.maps.join(name);
+    let input_dir = args
+        .input
+        .as_deref()
+        .ok_or("missing --input <dir> for packing")?;
+    let folder = input_dir.join(name);
     let repo = repo_heights(&folder)?;
     let mut heights = repo.data;
     let mut refreshed = false;

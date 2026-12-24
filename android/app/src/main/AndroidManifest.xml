@@ -7,8 +7,8 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="PR Mortar"
-        android:theme="@style/Theme.PRMortar">
+        android:label="PR Fire"
+        android:theme="@style/Theme.PRFireSupport">
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
@@ -16,7 +16,7 @@
             android:launchMode="singleTask">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="pr_mortar" />
+                android:value="pr_fire_support" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

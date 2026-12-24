@@ -3,7 +3,7 @@ name = "pack-maps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Maintainer tool: processed_maps/ to .prmap files"
+description = "Maintainer tool: extracted map folders to compact .prmap archives"
 publish = false
 
 [dependencies]

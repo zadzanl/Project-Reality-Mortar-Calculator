@@ -5,11 +5,10 @@
 //! matches live `calculator/static/js/heightmap.js` and logs exact comparison
 //! against `legacyNoFlipReference` (the unflipped legacy JS test suite bug).
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 
-use flate2::read::GzDecoder;
 use pr_core::grid::legacy_grid;
 use pr_core::{
     parse_grid_ref, solve_firing_solution, ArcMode, Heightmap, SolutionError, SolutionWarning,
@@ -145,9 +144,10 @@ struct LegacyNoFlipRef {
 }
 
 #[derive(Deserialize)]
-struct HeightmapJson {
+struct HeightmapFixture {
+    map_name: String,
     resolution: usize,
-    data: Vec<u16>,
+    samples: Vec<[usize; 2]>,
 }
 
 /// The original web calculator's mortar: 148.64 m/s, gravity 14.86, 89 degree stop.
@@ -276,25 +276,32 @@ fn golden_map_pipeline_7_cases_match_live_y_flip_and_report_unflipped_divergence
 
     assert_eq!(golden.map_pipeline_tests.len(), 7);
 
+    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("map_pipeline_samples.json");
+    let fixture_raw = fs::read_to_string(&fixture_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
+    let fixtures: BTreeMap<String, HeightmapFixture> =
+        serde_json::from_str(&fixture_raw).expect("parse map_pipeline_samples.json");
+
     let mut y_flip_divergent_maps = Vec::new();
 
     for tc in &golden.map_pipeline_tests {
-        let gz_path = repo_root()
-            .join("processed_maps")
-            .join(&tc.map_name)
-            .join("heightmap.json.gz");
-        let file = File::open(&gz_path)
-            .unwrap_or_else(|e| panic!("failed to open {}: {e}", gz_path.display()));
-        let mut dec = GzDecoder::new(file);
-        let mut json_str = String::new();
-        dec.read_to_string(&mut json_str).expect("gunzip heightmap");
-        let parsed_hm: HeightmapJson = serde_json::from_str(&json_str).expect("parse heightmap json");
+        let fx = fixtures
+            .get(&tc.id)
+            .unwrap_or_else(|| panic!("missing fixture for {}", tc.id));
+        assert_eq!(fx.map_name, tc.map_name, "{}", tc.id);
+        let mut data = vec![0u16; fx.resolution * fx.resolution];
+        for &[idx, value] in &fx.samples {
+            data[idx] = value as u16;
+        }
 
         let hm = Heightmap::new(
-            parsed_hm.resolution,
+            fx.resolution,
             tc.map_metadata.map_size,
             tc.map_metadata.height_scale,
-            parsed_hm.data,
+            data,
         )
         .expect("construct heightmap");
         assert_eq!(hm.resolution, tc.map_metadata.heightmap_resolution);

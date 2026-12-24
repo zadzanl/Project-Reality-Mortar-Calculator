@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PRMortar"
+rootProject.name = "PRFireSupport"
 include(":app")

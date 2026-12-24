@@ -78,17 +78,17 @@ fn has_prmap_files(folder: &Path) -> bool {
     })
 }
 
-/// Per-user OS application data roots for `pr-mortar` (stdlib only, no extra crates).
+/// Per-user OS application data roots for `pr-fire-support` (stdlib only, no extra crates).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn app_data_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(target_os = "windows")]
     {
         if let Some(dir) = std::env::var_os("APPDATA") {
-            roots.push(PathBuf::from(dir).join("pr-mortar"));
+            roots.push(PathBuf::from(dir).join("pr-fire-support"));
         }
         if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-            roots.push(PathBuf::from(dir).join("pr-mortar"));
+            roots.push(PathBuf::from(dir).join("pr-fire-support"));
         }
     }
     #[cfg(target_os = "macos")]
@@ -98,21 +98,21 @@ pub fn app_data_roots() -> Vec<PathBuf> {
                 PathBuf::from(home)
                     .join("Library")
                     .join("Application Support")
-                    .join("pr-mortar"),
+                    .join("pr-fire-support"),
             );
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            roots.push(PathBuf::from(xdg).join("pr-mortar"));
+            roots.push(PathBuf::from(xdg).join("pr-fire-support"));
         }
         if let Some(home) = std::env::var_os("HOME") {
             roots.push(
                 PathBuf::from(home)
                     .join(".local")
                     .join("share")
-                    .join("pr-mortar"),
+                    .join("pr-fire-support"),
             );
         }
     }
@@ -143,7 +143,7 @@ pub fn candidate_map_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             roots.push(exe_dir.to_path_buf());
-            // Inside a macOS `PR Mortar.app/Contents/MacOS/pr-mortar` bundle,
+            // Inside a macOS `PR Fire Support.app/Contents/MacOS/pr-fire-support` bundle,
             // bundled map packs live in `Contents/Resources/`.
             if exe_dir.file_name().is_some_and(|n| n == "MacOS") {
                 if let Some(contents) = exe_dir.parent() {

@@ -2,8 +2,8 @@
 target = "index.html"
 dist = "dist"
 public_url = "./"
-# Deterministic filenames (`pr-mortar.js`, `pr-mortar_bg.wasm`) so `sw.js` can
-# precache the exact app shell cleanly across static hosts and GitHub Pages.
+# Deterministic filenames (`pr-fire-support.js`, `pr-fire-support_bg.wasm`) so
+# `sw.js` can precache the exact app shell cleanly across static hosts and Pages.
 filehash = false
 
 [serve]

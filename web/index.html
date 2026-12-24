@@ -7,12 +7,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="PR Mortar" />
-  <title>PR Indirect Fire Calculator</title>
+  <meta name="apple-mobile-web-app-title" content="PR Fire" />
+  <title>PR Fire Support</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
-  <link data-trunk rel="rust" href="../crates/pr-app/Cargo.toml" data-bin="pr-mortar" data-cargo-profile="wasm-release" data-wasm-opt="z" />
+  <link data-trunk rel="rust" href="../crates/pr-app/Cargo.toml" data-bin="pr-fire-support" data-cargo-profile="wasm-release" data-wasm-opt="z" />
   <link data-trunk rel="copy-file" href="manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="sw.js" />
   <link data-trunk rel="copy-file" href="icon-192.png" />
@@ -40,7 +40,7 @@
       user-select: none;
       -webkit-touch-callout: none;
     }
-    canvas#pr_mortar_canvas {
+    canvas#pr_fire_support_canvas {
       display: block;
       position: fixed;
       inset: 0;
@@ -66,8 +66,8 @@
   </style>
 </head>
 <body>
-  <canvas id="pr_mortar_canvas"></canvas>
-  <div id="loading">Loading PR Indirect Fire Calculator...</div>
+  <canvas id="pr_fire_support_canvas"></canvas>
+  <div id="loading">LOADING PR FIRE SUPPORT...</div>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

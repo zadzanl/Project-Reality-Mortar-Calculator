@@ -18,7 +18,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("PR Mortar Calculator")
+            .with_title("PR Fire Support")
             .with_inner_size(args.window.unwrap_or([1280.0, 820.0]))
             .with_min_inner_size([360.0, 180.0]),
         // Scripted runs must not move the user's remembered window.
@@ -26,7 +26,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "pr-mortar",
+        "pr-fire-support",
         options,
         Box::new(move |creation| Ok(Box::new(CalcApp::new(creation, args)?))),
     )
@@ -35,6 +35,6 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     wasm_bindgen_futures::spawn_local(async {
-        pr_app::web::start("pr_mortar_canvas").await;
+        pr_app::web::start("pr_fire_support_canvas").await;
     });
 }

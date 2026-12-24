@@ -1,11 +1,17 @@
 name: Build Native Release
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       version:
         description: 'Release version tag (e.g., v1.0.0)'
         required: true
+        type: string
+      maps_tag:
+        description: 'GitHub Release tag hosting pr-maps-pack.zip'
+        required: false
+        default: 'maps-v1.9.0.1'
         type: string
       publish_release:
         description: 'Publish GitHub Release with artifacts'
@@ -20,6 +26,9 @@ on:
   push:
     tags:
       - 'v*'
+
+env:
+  DEFAULT_MAPS_TAG: maps-v1.9.0.1
 
 permissions: {}
 
@@ -42,6 +51,38 @@ jobs:
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+  fetch-maps:
+    name: Fetch Release-Hosted Map Pack
+    needs: test
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    outputs:
+      has_maps: ${{ steps.download.outputs.has_maps }}
+      maps_tag: ${{ steps.download.outputs.maps_tag }}
+    steps:
+      - name: Download pr-maps-pack.zip from GitHub Release
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.maps_tag }}"
+          TAG="${TAG:-$DEFAULT_MAPS_TAG}"
+          echo "maps_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          if gh release download "$TAG" --repo "${{ github.repository }}" -p "pr-maps-pack.zip" -D dist 2>/dev/null; then
+            ls -lh dist/pr-maps-pack.zip
+            echo "has_maps=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Release tag ${TAG} with pr-maps-pack.zip not found yet; skipping Full APK and Pages map bundle."
+            echo "has_maps=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.download.outputs.has_maps == 'true'
+        with:
+          name: pr-maps-pack
+          path: dist/pr-maps-pack.zip
+
   build-desktop:
     name: Build ${{ matrix.platform }}
     needs: test
@@ -55,22 +96,22 @@ jobs:
           - os: windows-latest
             platform: Windows-x86_64
             target: x86_64-pc-windows-msvc
-            archive: pr-mortar-windows-x86_64.zip
+            archive: pr-fire-support-windows-x86_64.zip
             kind: windows
           - os: ubuntu-22.04
             platform: Linux-x86_64
             target: x86_64-unknown-linux-gnu
-            archive: pr-mortar-linux-x86_64.tar.gz
+            archive: pr-fire-support-linux-x86_64.tar.gz
             kind: linux
           - os: macos-14
             platform: macOS-arm64
             target: aarch64-apple-darwin
-            archive: pr-mortar-macos-arm64.zip
+            archive: pr-fire-support-macos-arm64.zip
             kind: macos
           - os: macos-14
             platform: macOS-x86_64
             target: x86_64-apple-darwin
-            archive: pr-mortar-macos-x86_64.zip
+            archive: pr-fire-support-macos-x86_64.zip
             kind: macos
     steps:
       - uses: actions/checkout@v4
@@ -84,32 +125,32 @@ jobs:
         if: matrix.kind == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
       - name: Build stripped release binary
-        run: cargo build --release -p pr-app --target ${{ matrix.target }}
+        run: cargo build --release -p pr-app --bin pr-fire-support --target ${{ matrix.target }}
       - name: Package Windows ZIP
         if: matrix.kind == 'windows'
         shell: powershell
         run: |
-          New-Item -ItemType Directory -Force dist\pr-mortar | Out-Null
-          Copy-Item target\${{ matrix.target }}\release\pr-mortar.exe dist\pr-mortar\
+          New-Item -ItemType Directory -Force dist\pr-fire-support | Out-Null
+          Copy-Item target\${{ matrix.target }}\release\pr-fire-support.exe dist\pr-fire-support\
           @"
-          PR Mortar Calculator (Windows x86_64)
-          -------------------------------------
-          Extract pr-maps-pack.zip into a `packed_maps\` folder next to `pr-mortar.exe`
-          (or into `%APPDATA%\pr-mortar\packed_maps\`), then double-click `pr-mortar.exe`.
-          "@ | Set-Content -Encoding UTF8 dist\pr-mortar\README.txt
-          Compress-Archive -Path dist\pr-mortar\* -DestinationPath dist\${{ matrix.archive }} -CompressionLevel Optimal -Force
+          PR Fire Support (Windows x86_64)
+          --------------------------------
+          Extract pr-maps-pack.zip so `packed_maps\` sits next to `pr-fire-support.exe`
+          (or in `%APPDATA%\pr-fire-support\packed_maps\`), then double-click `pr-fire-support.exe`.
+          "@ | Set-Content -Encoding UTF8 dist\pr-fire-support\README.txt
+          Compress-Archive -Path dist\pr-fire-support\* -DestinationPath dist\${{ matrix.archive }} -CompressionLevel Optimal -Force
       - name: Package Linux tar.gz
         if: matrix.kind == 'linux'
         run: |
-          mkdir -p dist/pr-mortar
-          cp target/${{ matrix.target }}/release/pr-mortar dist/pr-mortar/
-          cat <<'EOF' > dist/pr-mortar/README.txt
-          PR Mortar Calculator (Linux x86_64, glibc 2.35+)
-          ------------------------------------------------
-          Extract pr-maps-pack.zip into a `packed_maps/` folder next to `pr-mortar`
-          (or into `~/.local/share/pr-mortar/packed_maps/`), then run `./pr-mortar`.
+          mkdir -p dist/pr-fire-support
+          cp target/${{ matrix.target }}/release/pr-fire-support dist/pr-fire-support/
+          cat <<'EOF' > dist/pr-fire-support/README.txt
+          PR Fire Support (Linux x86_64, glibc 2.35+)
+          -------------------------------------------
+          Extract pr-maps-pack.zip so `packed_maps/` sits next to `pr-fire-support`
+          (or in `~/.local/share/pr-fire-support/packed_maps/`), then run `./pr-fire-support`.
           EOF
-          tar -czf dist/${{ matrix.archive }} -C dist pr-mortar
+          tar -czf dist/${{ matrix.archive }} -C dist pr-fire-support
       - name: Package macOS .app bundle
         if: matrix.kind == 'macos'
         run: |
@@ -119,21 +160,21 @@ jobs:
             VERSION="${VERSION#v}"
           fi
           VERSION="${VERSION:-0.1.0}"
-          APP="dist/PR Mortar.app"
+          APP="dist/PR Fire Support.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
-          chmod +x "$APP/Contents/MacOS/pr-mortar"
+          cp "target/${{ matrix.target }}/release/pr-fire-support" "$APP/Contents/MacOS/pr-fire-support"
+          chmod +x "$APP/Contents/MacOS/pr-fire-support"
           cat <<EOF > "$APP/Contents/Info.plist"
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
             <key>CFBundleDevelopmentRegion</key><string>en</string>
-            <key>CFBundleExecutable</key><string>pr-mortar</string>
-            <key>CFBundleIdentifier</key><string>com.projectreality.pr-mortar</string>
+            <key>CFBundleExecutable</key><string>pr-fire-support</string>
+            <key>CFBundleIdentifier</key><string>com.cihaimasuiro.prfiresupport</string>
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-            <key>CFBundleName</key><string>PR Mortar</string>
-            <key>CFBundleDisplayName</key><string>PR Mortar Calculator</string>
+            <key>CFBundleName</key><string>PR Fire Support</string>
+            <key>CFBundleDisplayName</key><string>PR Fire Support</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundleVersion</key><string>${VERSION}</string>
@@ -142,40 +183,15 @@ jobs:
           </dict>
           </plist>
           EOF
-          (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Mortar.app" "${{ matrix.archive }}")
+          (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Fire Support.app" "${{ matrix.archive }}")
       - uses: actions/upload-artifact@v4
         with:
-          name: pr-mortar-${{ matrix.platform }}
+          name: pr-fire-support-${{ matrix.platform }}
           path: dist/${{ matrix.archive }}
-
-  build-maps:
-    name: Pack 84 PR Maps (.prmap)
-    needs: test
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build and run pack-maps
-        run: cargo run --release -p pack-maps -- --maps processed_maps --out packed_maps
-      - name: Verify manifest.json and package maps archive
-        run: |
-          test -f packed_maps/manifest.json
-          mkdir -p dist
-          zip -0 -r dist/pr-maps-pack.zip packed_maps
-          ls -lh dist/pr-maps-pack.zip packed_maps/manifest.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pr-maps-pack
-          path: dist/pr-maps-pack.zip
 
   build-wasm:
     name: Build Offline WASM PWA (Local Web + iOS)
-    needs: [test, build-maps]
+    needs: [test, fetch-maps]
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -195,42 +211,51 @@ jobs:
           curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz \
             | tar -xz -C /usr/local/bin
           trunk --version
-      - name: Build release WASM PWA
+      - name: Build portable offline WASM PWA shell
         working-directory: web
         run: |
-          trunk build --release
+          trunk build --release --public-url ./
           rm -f dist/.trunk-lock
-          WASM_FILE="dist/pr-mortar_bg.wasm"
+          WASM_FILE="dist/pr-fire-support_bg.wasm"
           RAW_BYTES=$(stat -c%s "$WASM_FILE")
           GZ_BYTES=$(gzip -9 -c "$WASM_FILE" | wc -c)
           echo "WASM raw: ${RAW_BYTES} bytes, gzip: ${GZ_BYTES} bytes"
           test "$GZ_BYTES" -lt 2097152
-      - name: Package lightweight Web PWA shell ZIP
+      - name: Package portable Web PWA shell ZIP
         run: |
           mkdir -p dist
-          (cd web/dist && zip -9 -r ../../dist/pr-mortar-web-pwa.zip .)
-          ls -lh dist/pr-mortar-web-pwa.zip
+          (cd web/dist && zip -9 -r ../../dist/pr-fire-support-web-pwa.zip .)
+          ls -lh dist/pr-fire-support-web-pwa.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: pr-mortar-web-pwa
-          path: dist/pr-mortar-web-pwa.zip
-      - name: Bundle packed_maps into GitHub Pages site
+          name: pr-fire-support-web-pwa
+          path: dist/pr-fire-support-web-pwa.zip
+      - name: Build GitHub Pages bundle with /pr-fire-support/ base URL
+        if: needs.fetch-maps.outputs.has_maps == 'true'
+        working-directory: web
+        run: |
+          trunk build --release --public-url /pr-fire-support/
+          rm -f dist/.trunk-lock
+      - name: Download release map pack for GitHub Pages
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         uses: actions/download-artifact@v4
         with:
           name: pr-maps-pack
           path: /tmp/maps-pack
       - name: Stage GitHub Pages artifact
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
           unzip -q /tmp/maps-pack/pr-maps-pack.zip -d web/dist
           test -f web/dist/packed_maps/manifest.json
       - uses: actions/upload-pages-artifact@v3
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         with:
           path: web/dist
 
   deploy-pages:
     name: Deploy Offline PWA to GitHub Pages
-    needs: [build-wasm]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.deploy_pages)
+    needs: [fetch-maps, build-wasm]
+    if: needs.fetch-maps.outputs.has_maps == 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.deploy_pages))
     runs-on: ubuntu-22.04
     permissions:
       pages: write
@@ -245,7 +270,7 @@ jobs:
 
   build-android:
     name: Build Android arm64-v8a APKs (Lite & Full)
-    needs: [test, build-maps]
+    needs: [test, fetch-maps]
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -272,31 +297,34 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" >/dev/null 2>&1 || true
       - name: Check Android clippy
         run: cargo ndk -t arm64-v8a -P 24 clippy -p pr-android -- -D warnings
-      - name: Build 16 KB aligned arm64-v8a libpr_mortar.so
+      - name: Build 16 KB aligned arm64-v8a libpr_fire_support.so
         env:
           RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
         run: |
           cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release -p pr-android
-          SO="android/app/src/main/jniLibs/arm64-v8a/libpr_mortar.so"
+          SO="android/app/src/main/jniLibs/arm64-v8a/libpr_fire_support.so"
           ls -lh "$SO"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           "$READELF" -l "$SO" | grep LOAD | tee /tmp/load_segs.txt
           grep -q "0x4000" /tmp/load_segs.txt
-      - name: Download packed_maps for Full APK
+      - name: Download release map pack for Full APK
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         uses: actions/download-artifact@v4
         with:
           name: pr-maps-pack
           path: /tmp/maps-pack
-      - name: Extract packed_maps
+      - name: Extract packed_maps for Full APK
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
           unzip -q /tmp/maps-pack/pr-maps-pack.zip -d .
           test -f packed_maps/manifest.json
-      - name: Assemble Lite and Full release APKs
+      - name: Assemble signed/unsigned Lite (and Full) release APKs
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          PR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          PR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          PR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
@@ -306,27 +334,33 @@ jobs:
           VERSION="${VERSION:-0.1.0}"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
-            export PR_KEYSTORE_PATH=/tmp/release.keystore
+            export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
           fi
           chmod +x android/gradlew
-          (cd android && ./gradlew --no-daemon assembleLiteRelease assembleFullRelease -PversionName="$VERSION")
+          TASKS="assembleLiteRelease"
+          if [ "$HAS_MAPS" = "true" ]; then
+            TASKS="$TASKS assembleFullRelease"
+          fi
+          (cd android && ./gradlew --no-daemon $TASKS -PversionName="$VERSION")
           mkdir -p dist
-          LITE_APK=$(ls android/app/build/outputs/apk/lite/release/*.apk | head -n1)
-          FULL_APK=$(ls android/app/build/outputs/apk/full/release/*.apk | head -n1)
           ZIPALIGN=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n1)
+          LITE_APK=$(ls android/app/build/outputs/apk/lite/release/*.apk | head -n1)
           "$ZIPALIGN" -c -P 16 4 "$LITE_APK"
-          "$ZIPALIGN" -c -P 16 4 "$FULL_APK"
-          cp "$LITE_APK" dist/pr-mortar-android-arm64-lite.apk
-          cp "$FULL_APK" dist/pr-mortar-android-arm64-full.apk
+          cp "$LITE_APK" dist/pr-fire-support-android-arm64-lite.apk
+          if [ "$HAS_MAPS" = "true" ]; then
+            FULL_APK=$(ls android/app/build/outputs/apk/full/release/*.apk | head -n1)
+            "$ZIPALIGN" -c -P 16 4 "$FULL_APK"
+            cp "$FULL_APK" dist/pr-fire-support-android-arm64-full.apk
+          fi
           ls -lh dist/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: pr-mortar-android
+          name: pr-fire-support-android
           path: dist/*.apk
 
   release:
     name: Publish GitHub Release
-    needs: [build-desktop, build-maps, build-wasm, build-android]
+    needs: [fetch-maps, build-desktop, build-wasm, build-android]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     runs-on: ubuntu-22.04
     permissions:
@@ -354,26 +388,26 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
-          name: PR Indirect Fire Calculator ${{ steps.tag.outputs.name }}
+          name: PR Fire Support ${{ steps.tag.outputs.name }}
           generate_release_notes: true
           body: |
-            ### Quick Start
-            1. Download your platform archive (`pr-mortar-*.zip` / `.tar.gz`) and `pr-maps-pack.zip`.
-            2. Extract `pr-maps-pack.zip` so `packed_maps/` sits next to the executable (or in your OS app-data folder: `%APPDATA%\pr-mortar\packed_maps`, `~/.local/share/pr-mortar/packed_maps`, or `~/Library/Application Support/pr-mortar/packed_maps`).
-            3. Launch `pr-mortar` (no `--maps` flag needed).
+            ### Quick Start (Desktop)
+            1. Download your platform archive (`pr-fire-support-*.zip` / `.tar.gz`) and `pr-maps-pack.zip` (also hosted under `${{ needs.fetch-maps.outputs.maps_tag }}`).
+            2. Extract `pr-maps-pack.zip` so `packed_maps/` sits next to `pr-fire-support` (or in your OS app-data folder: `%APPDATA%\pr-fire-support\packed_maps`, `~/.local/share/pr-fire-support/packed_maps`, or `~/Library/Application Support/pr-fire-support/packed_maps`).
+            3. Launch `pr-fire-support` (no `--maps` flag needed).
 
             ### Android (`arm64-v8a`, 16 KB Page Aligned)
-            - **Full Offline APK** (`pr-mortar-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
-            - **Lite APK** (`pr-mortar-android-arm64-lite.apk`): tiny core app; copy desired `.prmap` files into `Android/data/com.projectreality.prmortar/files/packed_maps/` and tap **Reload maps**.
+            - **Full Offline APK** (`pr-fire-support-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
+            - **Lite APK** (`pr-fire-support-android-arm64-lite.apk`): tiny ~3.7 MB core app; copy desired `.prmap` files into `Android/data/com.cihaimasuiro.prfiresupport/files/packed_maps/` and tap **RELOAD MAPS**.
 
             ### Local Web / iOS Offline PWA
             - Open the hosted GitHub Pages URL in Safari on iOS → **Share → Add to Home Screen** (each map caches offline automatically on first open).
-            - Or unzip `pr-mortar-web-pwa.zip` + `pr-maps-pack.zip` together and serve with any static HTTP server (e.g. `python3 -m http.server`).
+            - Or unzip `pr-fire-support-web-pwa.zip` + `pr-maps-pack.zip` together and serve with any static HTTP server (e.g. `python3 -m http.server`).
 
             ### macOS First Launch (Unsigned Build)
-            Right-click **PR Mortar.app** → **Open**, or run:
+            Right-click **PR Fire Support.app** → **Open**, or run:
             ```sh
-            xattr -cr "PR Mortar.app"
+            xattr -cr "PR Fire Support.app"
             ```
           files: |
             release-artifacts/*.zip
