@@ -149,18 +149,25 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
     assert!(encoded.len() < 150 * 1024, "too large: {} bytes", encoded.len());
     assert_eq!(decode_dod_catalog(&encoded).expect("decode"), catalog);
 
-    // Verify Adak gpm_cq/128: default layer, Blue DOD (Team 2 / US) North G1, Red DOD (Team 1 / PLA) East L7.
-    let adak_default = catalog.layer("adak", None).expect("adak default layer");
-    assert_eq!(adak_default.id, "gpm_cq/128");
-    assert_eq!(adak_default.team1.as_deref(), Some("ch"));
-    assert_eq!(adak_default.team2.as_deref(), Some("usa"));
+    // Verify Adak gpm_cq/64 (Std) is default, and gpm_cq/128 (Lrg) has Blue DOD North G1 + Red DOD East L7.
+    let adak_std = catalog.layer("adak", None).expect("adak default layer");
+    assert_eq!(adak_std.id, "gpm_cq/64");
+    assert_eq!(adak_std.label, "AAS 64 (Std)");
+
+    let adak_128 = catalog
+        .layer("adak", Some("gpm_cq/128"))
+        .expect("adak gpm_cq/128");
+    assert_eq!(adak_128.id, "gpm_cq/128");
+    assert_eq!(adak_128.label, "AAS 128 (Lrg)");
+    assert_eq!(adak_128.team1.as_deref(), Some("ch"));
+    assert_eq!(adak_128.team2.as_deref(), Some("usa"));
 
     let us_main = bf2_to_map(67.532, 1769.240, 4096.0);
     let ch_main = bf2_to_map(1576.905, -131.317, 4096.0);
     let airport = bf2_to_map(-557.074, 344.005, 4096.0);
-    assert_eq!(adak_default.contains(us_main, 4096.0), Some(DodTeam::Team2));
-    assert_eq!(adak_default.contains(ch_main, 4096.0), Some(DodTeam::Team1));
-    assert_eq!(adak_default.contains(airport, 4096.0), None);
+    assert_eq!(adak_128.contains(us_main, 4096.0), Some(DodTeam::Team2));
+    assert_eq!(adak_128.contains(ch_main, 4096.0), Some(DodTeam::Team1));
+    assert_eq!(adak_128.contains(airport, 4096.0), None);
 
     // Every single extracted DOD polygon across all 80 maps must triangulate cleanly.
     let map_catalog = MapCatalog::load_default().expect("maps.toml");
@@ -212,9 +219,9 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
     assert!(fallujah_ins.is_weapon_available(w("aavp_7a1_mk_19")));
 
     // 2. 4 km AAS vs Skirmish on Adak.
-    assert!(adak_default.is_weapon_available(w("mortar_m252")));
-    assert!(adak_default.is_weapon_available(w("mortar_pp87")));
-    assert!(!adak_default.is_weapon_available(w("mortar_2b14")));
+    assert!(adak_128.is_weapon_available(w("mortar_m252")));
+    assert!(adak_128.is_weapon_available(w("mortar_pp87")));
+    assert!(!adak_128.is_weapon_available(w("mortar_2b14")));
     let adak_skirmish = catalog
         .layer("adak", Some("gpm_skirmish/64"))
         .expect("adak skirmish");
@@ -223,6 +230,23 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
         MortarStatus::DisabledByLayerConfig
     );
     assert!(!adak_skirmish.is_weapon_available(w("mortar_m252")));
+
+    // 2b. Lashkar Valley defaults to INS 64 (Std) (GER vs Taliban) with 2x Fennek 40 mm GMG.
+    let lashkar_std = catalog.layer("lashkar_valley", None).expect("lashkar default");
+    assert_eq!(lashkar_std.id, "gpm_insurgency/64");
+    assert_eq!(lashkar_std.label, "INS 64 (Std)");
+    assert_eq!(lashkar_std.team1.as_deref(), Some("taliban"));
+    assert_eq!(lashkar_std.team2.as_deref(), Some("ger"));
+    assert!(lashkar_std.is_weapon_available(w("fennek_40_mm_gmg")));
+    assert_eq!(
+        lashkar_std
+            .assets
+            .vehicles
+            .iter()
+            .find(|v| v.weapon_id == "fennek_40_mm_gmg")
+            .map(|v| v.count),
+        Some(2)
+    );
 
     // 3. 2 km Insurgency on Al Basrah: Insurgent mortars OK, BLUFOR M252 blocked, UB-32 + GMG spawned.
     let basrah_ins = catalog
@@ -234,12 +258,17 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
     assert!(basrah_ins.is_weapon_available(w("rocket_technical_ub_32_57_mm")));
     assert!(basrah_ins.is_weapon_available(w("land_rover_gmg_l134a1")));
 
-    // 4. WW2 layer (Brecourt Assault): no faction mortars.
+    // 4. WW2 layers: Brecourt Assault has no mortars, while Omaha Beach has pre-placed static M252s for Team 1.
     let brecourt = catalog
         .layer("brecourt_assault", Some("gpm_cq/64"))
         .expect("brecourt");
     assert_eq!(brecourt.assets.mortars, MortarStatus::DisabledByLayerConfig);
     assert!(!brecourt.is_weapon_available(w("mortar_m252")));
+    let omaha = catalog
+        .layer("omaha_beach", Some("gpm_cq/64"))
+        .expect("omaha");
+    assert_eq!(omaha.assets.mortars, MortarStatus::Available);
+    assert!(omaha.is_weapon_available(w("mortar_m252")));
 
     // 5. Vehicle Warfare (Kashan): no mortars and no infantry grenadiers.
     let kashan_vw = catalog

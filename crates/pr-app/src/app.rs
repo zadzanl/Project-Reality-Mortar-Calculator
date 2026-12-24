@@ -18,7 +18,7 @@ use pr_core::{
     NearObstacle, WeaponAvailability, WeaponProfile, WeaponsConfig,
 };
 
-use crate::arsenal::on_map;
+use crate::arsenal::{offered_for_layer, on_map};
 
 use crate::canvas::{CanvasState, ClickMode};
 use crate::cli::Args;
@@ -338,6 +338,28 @@ impl CalcApp {
 
     pub fn select_layer(&mut self, layer_id: &str) {
         self.settings.layer = Some(layer_id.to_owned());
+        self.sync_weapon_to_layer();
+    }
+
+    /// When layer-filtered mode is active (`!all_factions`) and the current weapon
+    /// is not available on the active layer, switch to the first available weapon
+    /// in the same category (if any exist on that layer).
+    pub(crate) fn sync_weapon_to_layer(&mut self) {
+        if self.settings.all_factions || self.active_weapon_availability().is_available() {
+            return;
+        }
+        let category = self.weapon().category;
+        let info = self.map.as_ref().map(|m| &m.info);
+        let layer = self
+            .map
+            .as_ref()
+            .and_then(|m| self.dod.layer(&m.name, self.settings.layer.as_deref()));
+        let first = offered_for_layer(&self.weapons.weapons, info, layer, category, false)
+            .first()
+            .map(|w| w.id.clone());
+        if let Some(id) = first {
+            self.select_weapon(&id);
+        }
     }
 
     pub fn dod_enabled(&self) -> bool {
@@ -434,6 +456,9 @@ impl CalcApp {
             ground: loaded.ground,
         });
         self.place_scripted();
+        if changed_map {
+            self.sync_weapon_to_layer();
+        }
     }
 
     fn place_scripted(&mut self) {

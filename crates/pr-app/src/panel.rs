@@ -576,7 +576,7 @@ impl CalcApp {
             }
         }
         if let Some(id) = picked {
-            self.settings.layer = Some(id);
+            self.select_layer(&id);
         }
     }
 

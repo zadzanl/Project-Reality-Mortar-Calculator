@@ -520,8 +520,27 @@ struct SpawnerSummary {
     vehicles: Vec<LayerVehicleSpawn>,
     team1_has_logistics: bool,
     team2_has_logistics: bool,
-    team1_has_static_mortar: bool,
-    team2_has_static_mortar: bool,
+    team1_static_mortar: Option<String>,
+    team2_static_mortar: Option<String>,
+}
+
+fn static_mortar_weapon_id(tpl: &str) -> Option<&'static str> {
+    if tpl == "stationary_m252" || tpl == "fixed_mortar" || tpl.starts_with("deployable_mortar_m252")
+    {
+        if tpl.contains("_ins") {
+            Some("mortar_insurgent")
+        } else {
+            Some("mortar_m252")
+        }
+    } else if tpl == "fixed_mortar_ins" {
+        Some("mortar_insurgent")
+    } else if tpl.starts_with("deployable_mortar_pp87") {
+        Some("mortar_pp87")
+    } else if tpl.starts_with("deployable_mortar_2b14") {
+        Some("mortar_2b14")
+    } else {
+        None
+    }
 }
 
 /// Inspect `ObjectTemplate.setObjectTemplate <team> <template>` inside `GamePlayObjects.con`.
@@ -533,8 +552,8 @@ fn parse_spawners(
     let mut counts: BTreeMap<(String, u8), u8> = BTreeMap::new();
     let mut team1_has_logistics = false;
     let mut team2_has_logistics = false;
-    let mut team1_has_static_mortar = false;
-    let mut team2_has_static_mortar = false;
+    let mut team1_static_mortar: Option<String> = None;
+    let mut team2_static_mortar: Option<String> = None;
 
     for raw in text.lines() {
         let trimmed = raw.trim();
@@ -571,11 +590,11 @@ fn parse_spawners(
                 team2_has_logistics = true;
             }
         }
-        if tpl.starts_with("fixed_mortar") || tpl.starts_with("deployable_mortar") {
+        if let Some(static_id) = static_mortar_weapon_id(tpl) {
             if team_num == 1 {
-                team1_has_static_mortar = true;
+                team1_static_mortar = Some(static_id.to_owned());
             } else {
-                team2_has_static_mortar = true;
+                team2_static_mortar = Some(static_id.to_owned());
             }
         }
     }
@@ -597,8 +616,8 @@ fn parse_spawners(
         vehicles,
         team1_has_logistics,
         team2_has_logistics,
-        team1_has_static_mortar,
-        team2_has_static_mortar,
+        team1_static_mortar,
+        team2_static_mortar,
     }
 }
 
@@ -634,7 +653,10 @@ fn evaluate_layer_assets(
     }
 
     // 2. Map area rule (`realityassets.MORTAR_MAPAREA`: BIG/HUGE/INSANE => >= 2000 m).
-    if map_size < 2000.0 && !spawners.team1_has_static_mortar && !spawners.team2_has_static_mortar {
+    if map_size < 2000.0
+        && spawners.team1_static_mortar.is_none()
+        && spawners.team2_static_mortar.is_none()
+    {
         return LayerAssets {
             mortars: MortarStatus::DisabledByMapSize,
             mortar_note: Some("Map < 2 km".to_owned()),
@@ -645,12 +667,16 @@ fn evaluate_layer_assets(
         };
     }
 
-    // 3. Per-team mortar template, Insurgency attacker restriction, and supply-crate availability.
+    // 3. Per-team mortar template, Insurgency attacker restriction, static mortars, and crates.
     let check_team = |faction: Option<&str>,
-                          is_team2: bool,
-                          has_logi: bool,
-                          has_static: bool|
+                      is_team2: bool,
+                      has_logi: bool,
+                      static_mortar: Option<&str>|
      -> (Option<String>, Option<&'static str>) {
+        // Pre-placed map mortars (e.g. Omaha Beach WN71/WN73 `stationary_m252`) bypass deployable rules.
+        if let Some(static_id) = static_mortar {
+            return (Some(static_id.to_owned()), None);
+        }
         if mode == "gpm_insurgency" && is_team2 {
             return (None, Some("insurgency_attacker"));
         }
@@ -663,11 +689,11 @@ fn evaluate_layer_assets(
         let Some(mortar_id) = mortar_opt.as_ref() else {
             return (None, Some("no_template"));
         };
-        if map_size < 2000.0 && !has_static {
+        if map_size < 2000.0 {
             return (None, Some("map_size"));
         }
         let needs_crates = crate_factions.contains(code);
-        if needs_crates && !has_logi && !has_static {
+        if needs_crates && !has_logi {
             return (None, Some("no_logistics"));
         }
         (Some(mortar_id.clone()), None)
@@ -677,13 +703,13 @@ fn evaluate_layer_assets(
         team1,
         false,
         spawners.team1_has_logistics,
-        spawners.team1_has_static_mortar,
+        spawners.team1_static_mortar.as_deref(),
     );
     let (t2_mortar, t2_block) = check_team(
         team2,
         true,
         spawners.team2_has_logistics,
-        spawners.team2_has_static_mortar,
+        spawners.team2_static_mortar.as_deref(),
     );
 
     let (mortars, mortar_note) = match (&t1_mortar, &t2_mortar) {
@@ -756,6 +782,18 @@ fn mode_priority(mode: &str) -> u8 {
     }
 }
 
+fn size_priority(size: u32) -> u8 {
+    // PR:BF2 standard layer order (`realitycore.getMapLayerName`):
+    // 64 = Standard (primary), 128 = Large, 32 = Alternative, 16 = Infantry.
+    match size {
+        64 => 0,
+        128 => 1,
+        32 => 2,
+        16 => 3,
+        _ => 4,
+    }
+}
+
 fn format_layer_label(mode: &str, size: u32, maptype: Option<&str>) -> String {
     let prefix = match mode {
         "gpm_cq" => "AAS",
@@ -767,13 +805,17 @@ fn format_layer_label(mode: &str, size: u32, maptype: Option<&str>) -> String {
         other => other.strip_prefix("gpm_").unwrap_or(other),
     };
     let variant = match maptype {
+        Some("headon") => Some("Head-On"),
         Some("aasinfantry" | "coopinfantry") => Some("Inf"),
         Some("aasalternative" | "coopalternative") => Some("Alt"),
-        Some("aasfullassets" | "coopfullassets") if size == 64 => Some("Std"),
         Some("aasfulllarge" | "aaslarge" | "coopfulllarge" | "cooplarge") => Some("Lrg"),
-        Some("aasfullassets") if size == 128 => Some("Lrg"),
-        Some("headon") => Some("Head-On"),
-        _ => None,
+        _ => match size {
+            16 => Some("Inf"),
+            32 => Some("Alt"),
+            64 => Some("Std"),
+            128 => Some("Lrg"),
+            _ => None,
+        },
     };
     match variant {
         Some(tag) => format!("{prefix} {size} ({tag})"),
@@ -844,6 +886,7 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         gpo_entries.sort_by(|a, b| {
             mode_priority(&a.0)
                 .cmp(&mode_priority(&b.0))
+                .then_with(|| size_priority(a.1).cmp(&size_priority(b.1)))
                 .then_with(|| b.1.cmp(&a.1))
                 .then_with(|| a.0.cmp(&b.0))
         });
@@ -910,12 +953,16 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
     // Spot-check diverse maps & layers for immediate sanity verification.
     println!("\n--- Spot-Check Summary ---");
     for (map_id, layer_id) in [
+        ("adak", "gpm_cq/64"),
         ("adak", "gpm_cq/128"),
         ("adak", "gpm_skirmish/64"),
+        ("lashkar_valley", "gpm_insurgency/64"),
+        ("lashkar_valley", "gpm_insurgency/128"),
         ("fallujah_west", "gpm_cq/64"),
         ("fallujah_west", "gpm_insurgency/64"),
         ("albasrah_2", "gpm_insurgency/64"),
         ("brecourt_assault", "gpm_cq/64"),
+        ("omaha_beach", "gpm_cq/64"),
         ("kashan_desert", "gpm_cq/64"),
         ("kashan_desert", "gpm_vehicles/64"),
         ("muttrah_city_2", "gpm_cq/64"),

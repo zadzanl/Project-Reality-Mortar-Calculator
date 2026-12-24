@@ -123,7 +123,7 @@ splash_m = 10.0
 dispersion_deg = 0.15
 min_elev_deg = -4.0
 max_elev_deg = 30.0
-arcs = ["low", "high"]
+arcs = ["low"]
 factions = ["mec", "ru"]
 assets = ["mec_ifv_bmp2m", "mec_ifv_bmp2m_bf2", "ru_ifv_bmp2m", "ru_ifv_bmp2m_bf2"]
 
@@ -139,7 +139,7 @@ splash_m = 12.0
 dispersion_deg = 0.15
 min_elev_deg = -5.6
 max_elev_deg = 19.4
-arcs = ["low", "high"]
+arcs = ["low"]
 factions = ["ger"]
 assets = ["ger_jep_fennek_agl"]
 
@@ -155,7 +155,7 @@ splash_m = 12.0
 dispersion_deg = 0.15
 min_elev_deg = -15.0
 max_elev_deg = 30.0
-arcs = ["low", "high"]
+arcs = ["low"]
 factions = ["us", "usa"]
 assets = ["us_jep_hmmwv_mk19"]
 
@@ -203,7 +203,7 @@ splash_m = 12.0
 dispersion_deg = 0.15
 min_elev_deg = -21.0
 max_elev_deg = 29.0
-arcs = ["low", "high"]
+arcs = ["low"]
 factions = ["ch", "gb", "pl", "us", "usa"]
 assets = ["boat_rib_agl_mk19"]
 
@@ -219,7 +219,7 @@ splash_m = 19.0
 dispersion_deg = 2.0
 min_elev_deg = 3.0
 max_elev_deg = 30.0
-arcs = ["low", "high"]
+arcs = ["low"]
 factions = ["arf", "fsa", "hamas", "meinsurgent", "taliban"]
 assets = ["civ_atm_technical_rocket"]
 

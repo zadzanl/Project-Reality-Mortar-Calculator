@@ -580,6 +580,8 @@ fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
     );
 
     assert!(app.dod_enabled());
+    assert_eq!(app.active_dod_layer().unwrap().id, "gpm_cq/64");
+    app.select_layer("gpm_cq/128");
     assert_eq!(app.active_dod_layer().unwrap().id, "gpm_cq/128");
 
     // Place YOU in North G1 US Main (Blue DOD) and T1 in East L7 PLA Main (Red DOD).
@@ -645,4 +647,49 @@ fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
             ..Default::default()
         },
     );
+}
+
+#[test]
+fn lashkar_valley_defaults_to_ins_standard_with_fennek_and_syncs_on_layer_switch() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("lashkar_valley")
+        .expect("lashkar")
+        .clone();
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![0; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "lashkar_valley".to_owned(),
+            info,
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+    assert_eq!(app.active_dod_layer().unwrap().id, "gpm_insurgency/64");
+    assert_eq!(app.active_dod_layer().unwrap().label, "INS 64 (Std)");
+
+    // Switching from INS 128 (CF, no vehicles) back to INS 64 (Std) auto-selects Fennek 40 mm GMG.
+    app.select_layer("gpm_insurgency/128");
+    app.select_weapon("aavp_7a1_mk_19");
+    assert!(!app.active_weapon_availability().is_available());
+    app.select_layer("gpm_insurgency/64");
+    assert!(app.active_weapon_availability().is_available());
+
+    // Fennek fire solution renders cleanly on flat ground at 600 m (low-arc only, never trapped in High).
+    app.mission.launcher = Some(Vec2::new(600.0, 1000.0));
+    app.mission.add_target(Vec2::new(1200.0, 1000.0));
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(384.0, 820.0))),
+            ..Default::default()
+        },
+    );
+    assert!(app.canvas_rect().is_some());
 }

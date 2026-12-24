@@ -295,6 +295,9 @@ def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
                 name = VEHICLE_NAMES.get(vehicle.removesuffix("_bf2"), vehicle)
                 stats = ballistics(game, gun, projectile)
                 key = (name, stats["velocity"], stats["drag"], stats["splash_m"], low, high)
+                # High-angle solutions only exist if barrel elevation clears the peak-range angle.
+                peak_deg = 45.0 if stats["drag"] <= 0 else 31.5
+                arcs = ["low", "high"] if high > peak_deg + 2.0 else ["low"]
                 entry = groups.setdefault(
                     key,
                     {
@@ -303,7 +306,7 @@ def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
                         **stats,
                         "min_elev_deg": low,
                         "max_elev_deg": high,
-                        "arcs": ["low", "high"],
+                        "arcs": arcs,
                         "factions": set(),
                         "assets": set(),
                         "maps": set(),
