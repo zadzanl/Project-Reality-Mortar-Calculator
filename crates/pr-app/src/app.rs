@@ -12,9 +12,10 @@ use eframe::egui::{
 use eframe::egui::WindowLevel;
 #[cfg(not(target_arch = "wasm32"))]
 use pr_assets::DirMapProvider;
-use pr_assets::{pretty_map_name, MapProvider};
+use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
 use pr_core::{
-    grid_to_xy, GridRef, Heightmap, MapCatalog, MapInfo, NearObstacle, WeaponProfile, WeaponsConfig,
+    grid_to_xy, DodCatalog, DodLayer, DodTeam, GridRef, Heightmap, MapCatalog, MapInfo,
+    NearObstacle, WeaponProfile, WeaponsConfig,
 };
 
 use crate::canvas::{CanvasState, ClickMode};
@@ -63,6 +64,7 @@ pub struct CalcApp {
     pub keypad: GridPicker,
     pub(crate) weapons: WeaponsConfig,
     pub(crate) catalog: MapCatalog,
+    pub(crate) dod: DodCatalog,
     pub(crate) settings: Settings,
     pub(crate) provider: Option<Arc<dyn MapProvider>>,
     pub(crate) maps: Vec<String>,
@@ -139,6 +141,7 @@ impl CalcApp {
     fn with_settings(args: Args, mut settings: Settings) -> Result<Self, StartError> {
         let weapons = WeaponsConfig::load_default()?;
         let catalog = MapCatalog::load_default()?;
+        let dod = load_default_dod_catalog()?;
         if let Some(id) = &args.weapon {
             weapons
                 .by_id(id)
@@ -151,6 +154,9 @@ impl CalcApp {
                 .ok_or_else(|| format!("unknown map {name}"))?;
             settings.map = Some(name.clone());
         }
+        if let Some(layer) = &args.layer {
+            settings.layer = Some(layer.clone());
+        }
         if weapons.by_id(&settings.weapon).is_none() {
             settings.weapon = Settings::default().weapon;
         }
@@ -161,6 +167,7 @@ impl CalcApp {
             keypad: GridPicker::default(),
             weapons,
             catalog,
+            dod,
             settings,
             provider: None,
             maps: Vec::new(),
@@ -320,6 +327,58 @@ impl CalcApp {
         }
     }
 
+    /// Active Dome of Death layer for the loaded map, defaulting to the
+    /// largest AAS (`gpm_cq`) layer when available.
+    pub fn active_dod_layer(&self) -> Option<&DodLayer> {
+        let map = self.map.as_ref()?;
+        self.dod.layer(&map.name, self.settings.layer.as_deref())
+    }
+
+    pub fn select_layer(&mut self, layer_id: &str) {
+        self.settings.layer = Some(layer_id.to_owned());
+    }
+
+    pub fn dod_enabled(&self) -> bool {
+        self.settings.dod
+    }
+
+    pub fn set_dod_enabled(&mut self, enabled: bool) {
+        self.settings.dod = enabled;
+    }
+
+    /// Which team's DOD currently contains the shooter `YOU`, if any.
+    pub fn launcher_dod(&self) -> Option<DodTeam> {
+        let (map, spot, layer) = (
+            self.map.as_ref()?,
+            self.mission.launcher?,
+            self.active_dod_layer()?,
+        );
+        layer.contains(spot, map.info.size)
+    }
+
+    /// Which team's DOD currently contains the active target, if any.
+    pub fn active_target_dod(&self) -> Option<DodTeam> {
+        let (map, target, layer) = (
+            self.map.as_ref()?,
+            self.mission.active_target()?,
+            self.active_dod_layer()?,
+        );
+        layer.contains(target.at, map.info.size)
+    }
+
+    /// Human-readable faction code for a DOD team on the active layer (e.g. `BLUE DOD (USA)`).
+    pub(crate) fn dod_team_label(&self, team: DodTeam) -> String {
+        let color = team.short_label();
+        let faction = self
+            .active_dod_layer()
+            .and_then(|layer| layer.team_faction(team))
+            .map(str::to_ascii_uppercase);
+        match faction {
+            Some(code) => format!("{color} DOD ({code})"),
+            None => format!("{color} DOD"),
+        }
+    }
+
     /// Make `loaded` the current map, dropping the previous one's images.
     pub fn install_map(&mut self, context: &Context, loaded: LoadedMap) {
         let options = TextureOptions {
@@ -327,11 +386,22 @@ impl CalcApp {
             ..TextureOptions::LINEAR
         };
         let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
+        let changed_map = self.map.as_ref().is_some_and(|m| m.name != loaded.name);
         // Positions and vehicle tilt tweaks belong to the map they were placed on.
-        if self.map.as_ref().is_some_and(|m| m.name != loaded.name) {
+        if changed_map {
             self.mission = Mission::default();
             self.salvos.clear();
             self.inputs.pitch_offset_deg = 0.0;
+            self.settings.layer = self
+                .dod
+                .layers_for(&loaded.name)
+                .first()
+                .map(|l| l.id.clone());
+        } else if self.map.is_none() {
+            self.settings.layer = self
+                .dod
+                .layer(&loaded.name, self.settings.layer.as_deref())
+                .map(|l| l.id.clone());
         }
         if switching {
             self.canvas.reset();
@@ -460,6 +530,7 @@ impl CalcApp {
             Key::F => self.canvas.view = None,
             Key::G => self.settings.grid = !self.settings.grid,
             Key::L => self.settings.grid_labels = !self.settings.grid_labels,
+            Key::D => self.settings.dod = !self.settings.dod,
             Key::C => self.settings.contours = !self.settings.contours,
             Key::R => self.canvas.crosshair = !self.canvas.crosshair,
             _ => {

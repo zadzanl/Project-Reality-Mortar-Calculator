@@ -136,3 +136,61 @@ fn manifest_roundtrips_and_sorts_entries() {
     assert_eq!(MapManifest::from_json(&json).unwrap(), manifest);
     assert!(MapManifest::from_json(r#"{"version": 99, "maps": []}"#).is_err());
 }
+
+#[test]
+fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
+    use pr_assets::{decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog};
+    use pr_core::{bf2_to_map, signed_area2, triangulate_polygon, DodTeam, MapCatalog};
+
+    let catalog = load_default_dod_catalog().expect("bundled dod catalog");
+    assert!(catalog.maps.len() >= 80, "{} maps", catalog.maps.len());
+
+    let encoded = encode_dod_catalog(&catalog).expect("encode");
+    assert!(encoded.len() < 150 * 1024, "too large: {} bytes", encoded.len());
+    assert_eq!(decode_dod_catalog(&encoded).expect("decode"), catalog);
+
+    // Verify Adak gpm_cq/128: default layer, Blue DOD (Team 2 / US) North G1, Red DOD (Team 1 / PLA) East L7.
+    let adak_default = catalog.layer("adak", None).expect("adak default layer");
+    assert_eq!(adak_default.id, "gpm_cq/128");
+    assert_eq!(adak_default.team1.as_deref(), Some("ch"));
+    assert_eq!(adak_default.team2.as_deref(), Some("usa"));
+
+    let us_main = bf2_to_map(67.532, 1769.240, 4096.0);
+    let ch_main = bf2_to_map(1576.905, -131.317, 4096.0);
+    let airport = bf2_to_map(-557.074, 344.005, 4096.0);
+    assert_eq!(adak_default.contains(us_main, 4096.0), Some(DodTeam::Team2));
+    assert_eq!(adak_default.contains(ch_main, 4096.0), Some(DodTeam::Team1));
+    assert_eq!(adak_default.contains(airport, 4096.0), None);
+
+    // Every single extracted DOD polygon across all 80 maps must triangulate cleanly.
+    let map_catalog = MapCatalog::load_default().expect("maps.toml");
+    let mut checked = 0usize;
+    for (map_id, layers) in &catalog.maps {
+        let size = map_catalog.get(map_id).expect(map_id).size;
+        for layer in layers {
+            for zone in &layer.zones {
+                let pts = zone.map_points(size);
+                let tris = triangulate_polygon(&pts);
+                assert!(!tris.is_empty(), "{map_id} {} produced 0 triangles", layer.id);
+                let mut tri_area = 0.0;
+                for &[a, b, c] in &tris {
+                    assert!(a < pts.len() && b < pts.len() && c < pts.len());
+                    let (pa, pb, pc) = (pts[a], pts[b], pts[c]);
+                    tri_area +=
+                        0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)).abs();
+                }
+                let poly_area = 0.5 * signed_area2(&pts).abs();
+                if poly_area > 10.0 {
+                    let rel_err = (tri_area - poly_area).abs() / poly_area;
+                    assert!(
+                        rel_err < 0.05,
+                        "{map_id} {} area mismatch: tri={tri_area:.1} vs poly={poly_area:.1} (err={rel_err:.3})",
+                        layer.id
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 1000, "only checked {checked} zones");
+}

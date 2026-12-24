@@ -4,6 +4,7 @@
 //! No UI or filesystem dependencies, so every front end can share it.
 
 pub mod ballistics;
+pub mod dod;
 pub mod grid;
 pub mod heightmap;
 pub mod trajectory;
@@ -15,6 +16,10 @@ pub use ballistics::{
     range_envelope, sight_setting, solve_firing_solution, solve_with_terrain, ArcMode,
     DispersionEllipse, FiringSolution, NearObstacle, ObstacleCheck, SightSetting, SolutionError,
     SolutionWarning, SolveOptions, TerrainCollision, TrajectoryPoint,
+};
+pub use dod::{
+    bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
+    DodLayer, DodTeam, DodZone,
 };
 pub use grid::{
     grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, pr_keypad_scale, xy_to_grid,

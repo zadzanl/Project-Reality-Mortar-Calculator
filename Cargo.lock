@@ -1868,6 +1868,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "miniz_oxide 0.8.9",
+ "pr-core",
  "serde",
  "serde_json",
  "wasm-bindgen",

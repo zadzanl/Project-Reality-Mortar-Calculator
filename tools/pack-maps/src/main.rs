@@ -24,6 +24,8 @@ use pr_assets::{pretty_map_name, MapManifest, MapManifestEntry, MapPack};
 use pr_core::{pr_grid_offset, pr_grid_scale, MapCatalog, MapInfo};
 use serde::Deserialize;
 
+mod dod;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// A packed map's report line and size, or why it failed.
 type Outcome = std::result::Result<(String, usize), String>;
@@ -37,6 +39,7 @@ struct Args {
     game: Option<PathBuf>,
     quality: f32,
     manifest_only: bool,
+    extract_dod: bool,
     only: Vec<String>,
 }
 
@@ -59,26 +62,44 @@ fn parse_args() -> Result<Args> {
         game: None,
         quality: 75.0,
         manifest_only: false,
+        extract_dod: false,
         only: Vec::new(),
     };
+    let mut out_set = false;
     let mut input = std::env::args().skip(1);
     while let Some(arg) = input.next() {
         if arg == "--manifest-only" {
             args.manifest_only = true;
             continue;
         }
+        if arg == "--extract-dod" {
+            args.extract_dod = true;
+            continue;
+        }
         let mut value = || input.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--input" | "--maps" => args.input = Some(value()?.into()),
-            "--out" => args.out = value()?.into(),
+            "--out" => {
+                args.out = value()?.into();
+                out_set = true;
+            }
             "--game" => args.game = Some(value()?.into()),
             "--quality" => args.quality = value()?.parse()?,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}").into()),
             map => args.only.push(map.to_owned()),
         }
     }
+    if args.extract_dod {
+        if !out_set {
+            args.out = PathBuf::from("data/dod_layers.bin");
+        }
+        if args.game.is_none() {
+            return Err("--extract-dod requires --game <PR BF2 install dir>".into());
+        }
+        return Ok(args);
+    }
     if !args.manifest_only && args.input.is_none() {
-        return Err("missing --input <dir> (or pass --manifest-only)".into());
+        return Err("missing --input <dir> (or pass --manifest-only / --extract-dod)".into());
     }
     Ok(args)
 }
@@ -277,6 +298,11 @@ fn main() -> Result<()> {
     if let Some(unknown) = args.only.iter().find(|name| catalog.get(name).is_none()) {
         return Err(format!("{unknown} is not in data/maps.toml").into());
     }
+    if args.extract_dod {
+        let game = args.game.as_deref().ok_or("missing --game")?;
+        return dod::extract_all(game, &args.out, &catalog);
+    }
+
     fs::create_dir_all(&args.out)?;
 
     if args.manifest_only {

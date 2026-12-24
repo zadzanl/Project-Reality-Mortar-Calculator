@@ -168,6 +168,13 @@ impl CalcApp {
                 self.settings.grid_labels = !self.settings.grid_labels;
             }
             if ui
+                .add(theme::tile(self.settings.dod, "DOD", colours, vec2(44.0, H)))
+                .on_hover_text("Dome of Death restricted zones (D)")
+                .clicked()
+            {
+                self.settings.dod = !self.settings.dod;
+            }
+            if ui
                 .add(theme::tile(
                     self.settings.contours,
                     "CONTOURS",

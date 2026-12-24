@@ -11,6 +11,8 @@ pub const STORAGE_KEY: &str = "pr-fire-support-settings";
 #[serde(default)]
 pub struct Settings {
     pub map: Option<String>,
+    /// Selected map layer ID for DOD overlay (e.g. `"gpm_cq/128"`).
+    pub layer: Option<String>,
     pub weapon: String,
     /// Preferred arc for weapons that offer both.
     pub arc: Option<ArcMode>,
@@ -22,6 +24,8 @@ pub struct Settings {
     /// Overlay viewport-edge A-M / 1-13 grid indices (off by default to avoid
     /// doubling up on minimaps with baked-in PR grid borders).
     pub grid_labels: bool,
+    /// Render main-base Dome of Death (DOD) boundaries for the selected layer.
+    pub dod: bool,
     pub contours: bool,
     pub contour_opacity: f32,
     pub rings: bool,
@@ -36,6 +40,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             map: None,
+            layer: None,
             weapon: "mortar_m252".to_owned(),
             arc: None,
             all_factions: false,
@@ -43,6 +48,7 @@ impl Default for Settings {
             dark: true,
             grid: true,
             grid_labels: false,
+            dod: true,
             contours: false,
             contour_opacity: 0.8,
             rings: true,

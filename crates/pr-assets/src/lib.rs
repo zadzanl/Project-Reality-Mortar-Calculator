@@ -11,9 +11,11 @@ use std::fmt;
 use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
 
+pub mod dod;
 pub mod manifest;
 pub mod provider;
 
+pub use dod::{decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog};
 pub use manifest::{pretty_map_name, MapManifest, MapManifestEntry, MANIFEST_VERSION};
 pub use provider::{MapProvider, MemoryMapProvider, PackCallback};
 #[cfg(not(target_arch = "wasm32"))]

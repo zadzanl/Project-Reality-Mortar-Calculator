@@ -4,14 +4,15 @@ use std::path::PathBuf;
 
 use pr_core::{parse_grid_ref, GridRef};
 
-pub const USAGE: &str = "usage: pr-fire-support [--maps DIR] [--map NAME] [--weapon ID] \
-    [--launcher GRID] [--target GRID]... [--size WIDTHxHEIGHT] [--compact]";
+pub const USAGE: &str = "usage: pr-fire-support [--maps DIR] [--map NAME] [--layer ID] \
+    [--weapon ID] [--launcher GRID] [--target GRID]... [--size WIDTHxHEIGHT] [--compact]";
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Args {
     /// Folder holding `.prmap` files.
     pub maps_dir: Option<PathBuf>,
     pub map: Option<String>,
+    pub layer: Option<String>,
     pub weapon: Option<String>,
     pub launcher: Option<GridRef>,
     pub targets: Vec<GridRef>,
@@ -48,6 +49,7 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match flag.as_str() {
             "--maps" => args.maps_dir = Some(value.into()),
             "--map" => args.map = Some(value),
+            "--layer" => args.layer = Some(value),
             "--weapon" => args.weapon = Some(value),
             "--launcher" => args.launcher = Some(grid(&value)?),
             "--target" => args.targets.push(grid(&value)?),

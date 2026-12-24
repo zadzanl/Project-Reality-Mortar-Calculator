@@ -4,10 +4,11 @@
 use std::time::Instant;
 
 use pr_core::{
-    check_near_obstacle, grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, range_envelope,
-    sight_setting, solve_firing_solution, solve_with_terrain, xy_to_grid, ArcMode, GridRef,
-    Heightmap, MapCatalog, NearObstacle, SolutionError, SolveOptions, Trajectory, Vec3,
-    WeaponProfile, WeaponsConfig, GRID_COLUMNS, PR_GAME_GRAVITY,
+    bf2_to_map, check_near_obstacle, grid_to_xy, parse_grid_ref, point_in_polygon, pr_grid_offset,
+    pr_grid_scale, range_envelope, sight_setting, signed_area2, solve_firing_solution,
+    solve_with_terrain, triangulate_polygon, xy_to_grid, ArcMode, GridRef, Heightmap, MapCatalog,
+    NearObstacle, SolutionError, SolveOptions, Trajectory, Vec2, Vec3, WeaponProfile,
+    WeaponsConfig, GRID_COLUMNS, PR_GAME_GRAVITY,
 };
 
 const MILS_PER_RADIAN: f64 = 6400.0 / std::f64::consts::TAU;
@@ -358,4 +359,54 @@ fn near_obstacle_clearance_distinguishes_blocked_low_arc_from_high_arc() {
         height_m: 12.0,
     };
     assert!(check_near_obstacle(&low, 1.5, behind).is_none());
+}
+
+#[test]
+fn bf2_coordinates_map_to_top_left_origin_matching_adak_bases() {
+    // Adak is 4096 m wide: BF2 origin (0, 0) maps to (2048, 2048); +Z North maps to -Y.
+    assert_eq!(bf2_to_map(0.0, 0.0, 4096.0), Vec2::new(2048.0, 2048.0));
+    assert_eq!(bf2_to_map(-2048.0, 2048.0, 4096.0), Vec2::new(0.0, 0.0));
+    assert_eq!(bf2_to_map(2048.0, -2048.0, 4096.0), Vec2::new(4096.0, 4096.0));
+
+    // Adak gpm_cq/128 US Main (North G1) and PLA Main (East L7).
+    let us_main = bf2_to_map(67.532, 1769.240, 4096.0);
+    let ch_main = bf2_to_map(1576.905, -131.317, 4096.0);
+    let us_grid = xy_to_grid(us_main.x, us_main.y, 4096.0).unwrap();
+    let ch_grid = xy_to_grid(ch_main.x, ch_main.y, 4096.0).unwrap();
+    assert_eq!((us_grid.column, us_grid.row), ('G', 1), "{us_grid}");
+    assert_eq!((ch_grid.column, ch_grid.row), ('L', 7), "{ch_grid}");
+}
+
+#[test]
+fn concave_polygon_containment_and_ear_clipping_match_exact_area() {
+    // Concave U-shaped polygon: outer 100x100 with a 60x60 notch cut from the top center.
+    let u_shape = vec![
+        Vec2::new(0.0, 0.0),
+        Vec2::new(20.0, 0.0),
+        Vec2::new(20.0, 60.0),
+        Vec2::new(80.0, 60.0),
+        Vec2::new(80.0, 0.0),
+        Vec2::new(100.0, 0.0),
+        Vec2::new(100.0, 100.0),
+        Vec2::new(0.0, 100.0),
+    ];
+    assert!(point_in_polygon(Vec2::new(10.0, 30.0), &u_shape));
+    assert!(point_in_polygon(Vec2::new(90.0, 30.0), &u_shape));
+    assert!(point_in_polygon(Vec2::new(50.0, 80.0), &u_shape));
+    // Inside the concave notch must be OUTSIDE!
+    assert!(!point_in_polygon(Vec2::new(50.0, 30.0), &u_shape));
+    assert!(!point_in_polygon(Vec2::new(-10.0, 50.0), &u_shape));
+
+    let tris = triangulate_polygon(&u_shape);
+    assert_eq!(tris.len(), u_shape.len() - 2);
+    let tri_area: f64 = tris
+        .iter()
+        .map(|&[a, b, c]| {
+            let (pa, pb, pc) = (u_shape[a], u_shape[b], u_shape[c]);
+            0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)).abs()
+        })
+        .sum();
+    let expected = 0.5 * signed_area2(&u_shape).abs(); // 100*100 - 60*60 = 6400
+    assert!((expected - 6400.0).abs() < 1e-6);
+    assert!((tri_area - expected).abs() < 1e-6, "{tri_area} vs {expected}");
 }

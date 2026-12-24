@@ -4,12 +4,12 @@
 use std::f64::consts::TAU;
 
 use eframe::egui::{
-    pos2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui,
+    pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui,
     Vec2 as Offset,
 };
 use pr_core::{
     calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, range_envelope,
-    xy_to_grid, FiringSolution, Vec2, GRID_COLUMNS,
+    triangulate_polygon, xy_to_grid, DodLayer, DodTeam, FiringSolution, Vec2, GRID_COLUMNS,
 };
 
 use crate::app::{ActiveMap, CalcApp};
@@ -98,6 +98,48 @@ impl Sheet<'_> {
         if contours {
             let tint = Color32::WHITE.gamma_multiply(opacity);
             self.painter.image(self.map.contours.id(), whole, uv, tint);
+        }
+    }
+
+    /// BF5 translucent Dome of Death (DOD) polygons triangulated via ear clipping
+    /// so concave BF2 polygons render cleanly with zero fan-fill glitches.
+    fn dod_zones(&self, layer: &DodLayer) {
+        let size = self.map.info.size;
+        let whole = Rect::from_min_max(
+            self.at(Vec2::new(0.0, 0.0)),
+            self.at(Vec2::new(size, size)),
+        );
+        let clip = whole.intersect(self.rect);
+        if !clip.is_positive() {
+            return;
+        }
+        let painter = self.painter.with_clip_rect(clip);
+        for zone in &layer.zones {
+            let map_pts = zone.map_points(size);
+            if map_pts.len() < 3 {
+                continue;
+            }
+            let base = match zone.team {
+                DodTeam::Team2 => DARK.friendly,
+                DodTeam::Team1 => DARK.danger,
+            };
+            let fill = faded(base, 31); // ~12% translucent BF5 wash
+            let border = Stroke::new(1.5, faded(base, 195));
+            let screen_pts: Vec<Pos2> = map_pts.iter().map(|&p| self.at(p)).collect();
+            let triangles = triangulate_polygon(&map_pts);
+            if !triangles.is_empty() {
+                let mut mesh = Mesh::default();
+                mesh.vertices.reserve(screen_pts.len());
+                for &pos in &screen_pts {
+                    mesh.colored_vertex(pos, fill);
+                }
+                mesh.indices.reserve(triangles.len() * 3);
+                for [a, b, c] in triangles {
+                    mesh.add_triangle(a as u32, b as u32, c as u32);
+                }
+                painter.add(Shape::mesh(mesh));
+            }
+            painter.add(Shape::closed_line(screen_pts, border));
         }
     }
 
@@ -400,6 +442,11 @@ impl CalcApp {
             map,
         };
         sheet.base(self.settings.contours, self.settings.contour_opacity);
+        if self.settings.dod {
+            if let Some(layer) = self.active_dod_layer() {
+                sheet.dod_zones(layer);
+            }
+        }
         if self.settings.grid {
             sheet.grid(self.settings.grid_labels);
         }

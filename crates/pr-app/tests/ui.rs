@@ -554,3 +554,74 @@ fn salvo_timer_renders_live_countdown_on_desktop_and_mobile() {
     assert_eq!(app.salvos.active().len(), 1);
     assert_eq!(app.salvos.active()[0].label, "T1 FOB");
 }
+
+#[test]
+fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
+    use pr_core::{bf2_to_map, DodTeam};
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("adak")
+        .expect("adak")
+        .clone();
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![0; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "adak".to_owned(),
+            info: info.clone(),
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+
+    assert!(app.dod_enabled());
+    assert_eq!(app.active_dod_layer().unwrap().id, "gpm_cq/128");
+
+    // Place YOU in North G1 US Main (Blue DOD) and T1 in East L7 PLA Main (Red DOD).
+    app.mission.launcher = Some(bf2_to_map(67.532, 1769.240, info.size));
+    app.mission.add_target(bf2_to_map(1576.905, -131.317, info.size));
+    assert_eq!(app.launcher_dod(), Some(DodTeam::Team2));
+    assert_eq!(app.active_target_dod(), Some(DodTeam::Team1));
+
+    // Render both desktop and narrow mobile viewports cleanly with concave DOD meshes + warnings.
+    for size in [vec2(1280.0, 820.0), vec2(384.0, 820.0)] {
+        run(
+            &mut app,
+            &context,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        );
+        assert!(app.canvas_rect().is_some());
+    }
+
+    // Hotkey D toggles DOD overlay cleanly.
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+            events: vec![Event::Key {
+                key: Key::D,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(!app.dod_enabled());
+
+    // Moving pins to mid-map clears both DOD warnings.
+    app.mission.launcher = Some(bf2_to_map(-557.074, 344.005, info.size));
+    app.mission.targets[0].at = bf2_to_map(-481.952, -392.716, info.size);
+    assert_eq!(app.launcher_dod(), None);
+    assert_eq!(app.active_target_dod(), None);
+}

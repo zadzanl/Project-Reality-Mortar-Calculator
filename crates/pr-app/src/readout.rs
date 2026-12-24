@@ -272,9 +272,25 @@ impl CalcApp {
         }
     }
 
+    /// Non-intrusive BF5 warning banners when shooter or active target sits in a DOD.
+    fn dod_warnings(&self, ui: &mut Ui) {
+        let colours = theme::palette(self.settings.dark);
+        if let Some(team) = self.launcher_dod() {
+            let label = self.dod_team_label(team);
+            blocked_banner(ui, &format!("IN {label}  |  NO MORTAR / BUILD"), colours);
+            ui.add_space(3.0);
+        }
+        if let Some(team) = self.active_target_dod() {
+            let label = self.dod_team_label(team);
+            blocked_banner(ui, &format!("TARGET IN {label}"), colours);
+            ui.add_space(3.0);
+        }
+    }
+
     pub(crate) fn readout(&mut self, ui: &mut Ui, shots: &[Shot]) {
         let colours = theme::palette(self.settings.dark);
         theme::section_header(ui, "FIRE SOLUTION", colours);
+        self.dod_warnings(ui);
         let Some(shot) = shots.get(self.mission.active) else {
             let hint = if self.mission.launcher.is_none() {
                 "Shift+click the map to place shooter."
@@ -386,6 +402,7 @@ impl CalcApp {
             });
         });
         ui.separator();
+        self.dod_warnings(ui);
         match shots.get(self.mission.active) {
             Some(shot) => self.solution_card(ui, shot, false),
             None => {
@@ -397,18 +414,36 @@ impl CalcApp {
     /// Permanent top live firing-solution bar for narrow (`< 720 pt`) screens.
     pub(crate) fn mobile_readout_bar(&mut self, ui: &mut Ui, shots: &[Shot]) {
         let colours = theme::palette(self.settings.dark);
+        let launcher_dod = self.launcher_dod();
+        let target_dod = self.active_target_dod();
         let Some(shot) = shots.get(self.mission.active) else {
             ui.horizontal(|ui| {
+                if let Some(team) = launcher_dod {
+                    Frame::NONE
+                        .fill(colours.danger)
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("IN {} DOD", team.short_label()))
+                                    .family(semibold_family())
+                                    .size(10.5)
+                                    .color(colours.inverted_bg),
+                            );
+                        });
+                }
                 let hint = if self.mission.launcher.is_none() {
-                    "TAP SET LAUNCHER, THEN SET TARGET"
+                    "TAP LAUNCHER, THEN TARGET"
                 } else {
-                    "TAP SET TARGET ON MAP OR KEYPAD"
+                    "TAP TARGET ON MAP OR KEYPAD"
                 };
-                ui.label(
-                    RichText::new(hint)
-                        .family(semibold_family())
-                        .size(11.5)
-                        .color(colours.muted),
+                ui.add(
+                    Label::new(
+                        RichText::new(hint)
+                            .family(semibold_family())
+                            .size(11.5)
+                            .color(colours.muted),
+                    )
+                    .truncate(),
                 );
             });
             return;
@@ -426,6 +461,14 @@ impl CalcApp {
                         let (elev_primary, elev_secondary) = elevation_text(self.weapon(), solution);
                         let obs_blocked = shot.obstacle.is_some_and(|o| !o.clears);
                         let blocked = solution.collision.is_some() || obs_blocked;
+                        let dod_badge = if launcher_dod.is_some() {
+                            Some("IN DOD")
+                        } else if target_dod.is_some() {
+                            Some("TGT DOD")
+                        } else {
+                            None
+                        };
+                        let has_badge = blocked || dod_badge.is_some();
                         ui.label(
                             RichText::new(format!("{:.1}°", solution.azimuth_deg))
                                 .monospace()
@@ -438,7 +481,7 @@ impl CalcApp {
                                 .size(19.0)
                                 .color(colours.text),
                         );
-                        if !blocked {
+                        if !has_badge {
                             ui.label(
                                 RichText::new(elev_secondary.to_ascii_uppercase())
                                     .monospace()
@@ -452,12 +495,14 @@ impl CalcApp {
                                 .size(12.0)
                                 .color(colours.muted),
                         );
-                        if blocked {
-                            let label = if solution.collision.is_some() {
-                                "BLOCKED"
-                            } else {
-                                "OBS"
-                            };
+                        let badge = if solution.collision.is_some() {
+                            Some("BLOCKED")
+                        } else if obs_blocked {
+                            Some("OBS")
+                        } else {
+                            dod_badge
+                        };
+                        if let Some(label) = badge {
                             Frame::NONE
                                 .fill(colours.danger)
                                 .inner_margin(Margin::symmetric(4, 2))
@@ -486,6 +531,25 @@ impl CalcApp {
                                 .size(18.0)
                                 .color(colours.danger),
                         );
+                        if let Some(label) = if launcher_dod.is_some() {
+                            Some("IN DOD")
+                        } else if target_dod.is_some() {
+                            Some("TGT DOD")
+                        } else {
+                            None
+                        } {
+                            Frame::NONE
+                                .fill(colours.danger)
+                                .inner_margin(Margin::symmetric(4, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(label)
+                                            .family(semibold_family())
+                                            .size(10.5)
+                                            .color(colours.inverted_bg),
+                                    );
+                                });
+                        }
                         ui.add(
                             Label::new(
                                 RichText::new(format!("· {}", compact_error(error)))

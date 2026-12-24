@@ -368,6 +368,7 @@ impl CalcApp {
             };
             toggle(&mut self.settings.grid, "GRID");
             toggle(&mut self.settings.grid_labels, "LABELS");
+            toggle(&mut self.settings.dod, "DOD");
             toggle(&mut self.settings.contours, "CONTOURS");
             toggle(&mut self.settings.rings, "RINGS");
             toggle(&mut self.settings.dispersion, "SPREAD");
@@ -439,6 +440,83 @@ impl CalcApp {
         });
         if let Some(name) = chosen {
             self.pick_map(ui.ctx(), &name);
+        }
+        self.layer_picker(ui);
+    }
+
+    fn layer_picker(&mut self, ui: &mut Ui) {
+        let Some(map_name) = self.map.as_ref().map(|m| m.name.clone()) else {
+            return;
+        };
+        let layers = self.dod.layers_for(&map_name);
+        if layers.is_empty() {
+            return;
+        }
+        let active = self.dod.layer(&map_name, self.settings.layer.as_deref());
+        let active_id = active.map(|l| l.id.clone()).unwrap_or_default();
+        let active_label = active.map_or_else(|| "NONE".to_owned(), |l| l.label.clone());
+        let team1 = active.and_then(|l| l.team1.clone());
+        let team2 = active.and_then(|l| l.team2.clone());
+        let colours = theme::palette(self.settings.dark);
+        let mut picked = None;
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("LAYER")
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.muted),
+            );
+            ComboBox::from_id_salt("dod-layer")
+                .selected_text(active_label)
+                .width(172.0)
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    for layer in layers {
+                        let text = match (&layer.team1, &layer.team2) {
+                            (Some(t1), Some(t2)) => format!(
+                                "{}  ({} vs {})",
+                                layer.label,
+                                t1.to_ascii_uppercase(),
+                                t2.to_ascii_uppercase()
+                            ),
+                            _ => layer.label.clone(),
+                        };
+                        if ui.selectable_label(layer.id == active_id, text).clicked() {
+                            picked = Some(layer.id.clone());
+                        }
+                    }
+                });
+            if ui
+                .add(theme::tile(self.settings.dod, "DOD", colours, vec2(42.0, 22.0)))
+                .on_hover_text("Toggle Dome of Death overlay (D)")
+                .clicked()
+            {
+                self.settings.dod = !self.settings.dod;
+            }
+        });
+        if self.settings.dod && (team1.is_some() || team2.is_some()) {
+            ui.horizontal(|ui| {
+                if let Some(t2) = team2 {
+                    ui.label(
+                        RichText::new(format!("BLUE DOD: {}", t2.to_ascii_uppercase()))
+                            .family(semibold_family())
+                            .size(10.5)
+                            .color(colours.friendly),
+                    );
+                }
+                if let Some(t1) = team1 {
+                    ui.label(
+                        RichText::new(format!("RED DOD: {}", t1.to_ascii_uppercase()))
+                            .family(semibold_family())
+                            .size(10.5)
+                            .color(colours.danger),
+                    );
+                }
+            });
+        }
+        if let Some(id) = picked {
+            self.settings.layer = Some(id);
         }
     }
 
@@ -843,6 +921,7 @@ impl CalcApp {
                 .size(11.5),
         )
         .show(ui, |ui| {
+            ui.checkbox(&mut self.settings.dod, "Dome of Death zones (D)");
             ui.checkbox(&mut self.settings.grid_labels, "Viewport grid labels (L)");
             ui.checkbox(&mut self.settings.rings, "Range rings");
             ui.checkbox(&mut self.settings.dispersion, "Dispersion ellipse");
@@ -870,7 +949,7 @@ impl CalcApp {
         }
         ui.weak(
             "Shift+click: shooter · Ctrl+click: add · Right-click: remove · \
-             F fit · G grid · L labels · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
+             F fit · G grid · L labels · D dod · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
         );
     }
 }

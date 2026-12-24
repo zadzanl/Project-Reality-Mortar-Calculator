@@ -230,11 +230,11 @@ jobs:
         with:
           name: pr-fire-support-web-pwa
           path: dist/pr-fire-support-web-pwa.zip
-      - name: Build GitHub Pages bundle with /pr-fire-support/ base URL
+      - name: Build GitHub Pages bundle with repository base URL
         if: needs.fetch-maps.outputs.has_maps == 'true'
         working-directory: web
         run: |
-          trunk build --release --public-url /pr-fire-support/
+          trunk build --release --public-url "/${{ github.event.repository.name }}/"
           rm -f dist/.trunk-lock
       - name: Download release map pack for GitHub Pages
         if: needs.fetch-maps.outputs.has_maps == 'true'
