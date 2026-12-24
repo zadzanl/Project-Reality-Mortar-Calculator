@@ -259,20 +259,57 @@ def mortars(game: Game, source: str) -> list[dict]:
         shells = [s for s in shells if s[1] and re.search(r"mortar_(he|frag)_shell$", s[1].name)]
         for gun, projectile, ancestors in sorted(shells, key=lambda s: "frag" in s[1].name)[:1]:
             low, high = pitch_limits(gun, ancestors)
-            # The barrel joint carries the limits; fall back to the known range.
+            stats = ballistics(game, gun, projectile)
             result.append(
                 {
                     "id": ident,
                     "name": name,
                     "category": "mortar",
-                    **ballistics(game, gun, projectile),
+                    **stats,
                     "min_elev_deg": low,
                     "max_elev_deg": high,
-                    "arcs": ["high"],
+                    "arcs": usable_arcs(stats, low, high),
                     "factions": sorted(factions.get(root, ())),
                 }
             )
     return result
+
+
+def usable_arcs(stats: dict, low_deg: float, high_deg: float) -> list[str]:
+    """Return arcs with a real (>= 25 m) level-ground span within mount limits and TTL."""
+    v = stats["velocity"]
+    g = ENGINE_GRAVITY * stats["gravity_modifier"]
+    k = stats["drag"]
+    ttl = stats["ttl_s"]
+
+    def flight(deg: float) -> tuple[float, float]:
+        angle = math.radians(deg)
+        vx, vy = v * math.cos(angle), v * math.sin(angle)
+        if vy <= 0.0:
+            return 0.0, 0.0
+        if k <= 0.0:
+            t = 2.0 * vy / g
+            return vx * t, t
+        apex = math.log1p(k * vy / g) / k
+        early, late = apex, apex + 1.0
+        while (vy + g / k) * (-math.expm1(-k * late)) / k - g * late / k > 0.0:
+            late *= 2.0
+        for _ in range(40):
+            mid = 0.5 * (early + late)
+            h = (vy + g / k) * (-math.expm1(-k * mid)) / k - g * mid / k
+            early, late = (mid, late) if h > 0.0 else (early, mid)
+        return vx * (-math.expm1(-k * late)) / k, late
+
+    samples = [(d / 2.0, *flight(d / 2.0)) for d in range(1, 180)]
+    peak_deg = max(samples, key=lambda item: item[1])[0]
+    low_ranges = [r for d, r, t in samples if low_deg <= d <= min(high_deg, peak_deg) and t <= ttl]
+    high_ranges = [r for d, r, t in samples if max(low_deg, peak_deg) < d <= high_deg and t <= ttl]
+    arcs = []
+    if low_ranges and max(low_ranges) - min(low_ranges) >= 25.0:
+        arcs.append("low")
+    if high_ranges and max(high_ranges) - min(high_ranges) >= 25.0:
+        arcs.append("high")
+    return arcs or ["low"]
 
 
 def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
@@ -295,9 +332,7 @@ def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
                 name = VEHICLE_NAMES.get(vehicle.removesuffix("_bf2"), vehicle)
                 stats = ballistics(game, gun, projectile)
                 key = (name, stats["velocity"], stats["drag"], stats["splash_m"], low, high)
-                # High-angle solutions only exist if barrel elevation clears the peak-range angle.
-                peak_deg = 45.0 if stats["drag"] <= 0 else 31.5
-                arcs = ["low", "high"] if high > peak_deg + 2.0 else ["low"]
+                arcs = usable_arcs(stats, low, high)
                 entry = groups.setdefault(
                     key,
                     {
@@ -477,7 +512,7 @@ def grenade_launchers(game: Game) -> list[dict]:
                 # Handheld: the soldier's view limit, not a value from a .tweak file.
                 "min_elev_deg": -60.0,
                 "max_elev_deg": 85.0,
-                "arcs": ["low", "high"],
+                "arcs": usable_arcs(entry, -60.0, 85.0),
                 "factions": sorted(entry["factions"]),
                 "assets": sorted(entry["assets"]),
                 "sight_marks": sorted(entry["sight_marks"]),

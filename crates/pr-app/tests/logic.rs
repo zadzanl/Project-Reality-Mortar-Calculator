@@ -536,3 +536,49 @@ fn offered_for_layer_filters_mortars_and_vehicles_by_selected_layer() {
         4
     );
 }
+
+#[test]
+fn every_layer_offered_weapon_is_available_and_solves_cleanly() {
+    use pr_app::arsenal::{offered_for_layer, CATEGORIES};
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{range_envelope, solve_firing_solution, SolveOptions, Vec3};
+
+    let weapons = WeaponsConfig::load_default().expect("weapons");
+    let maps = MapCatalog::load_default().expect("maps");
+    let dod = load_default_dod_catalog().expect("dod");
+
+    let mut pairs_checked = 0usize;
+    for (map_id, layers) in &dod.maps {
+        let info = maps.get(map_id).expect(map_id);
+        for layer in layers {
+            for (category, _) in CATEGORIES {
+                let list = offered_for_layer(&weapons.weapons, Some(info), Some(layer), category, false);
+                for weapon in &list {
+                    assert!(
+                        layer.is_weapon_available(weapon),
+                        "{map_id} {}: offered unavailable {}",
+                        layer.id,
+                        weapon.id
+                    );
+                }
+                if let Some(first) = list.first() {
+                    let (near, far) = range_envelope(first, PR_GAME_GRAVITY).expect("envelope");
+                    let mid = 0.5 * (near + far);
+                    let sol = solve_firing_solution(
+                        first,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(mid, 0.0, 0.0),
+                        SolveOptions {
+                            arc: first.default_arc(),
+                            base_gravity: PR_GAME_GRAVITY,
+                            ..Default::default()
+                        },
+                    );
+                    assert!(sol.is_ok(), "{map_id} {} {}: {sol:?}", layer.id, first.id);
+                    pairs_checked += 1;
+                }
+            }
+        }
+    }
+    assert!(pairs_checked > 1000, "checked {pairs_checked} layer/category defaults");
+}

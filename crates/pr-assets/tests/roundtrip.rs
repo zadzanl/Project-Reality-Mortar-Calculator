@@ -278,3 +278,109 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
     assert!(kashan_vw.assets.no_infantry_kits);
     assert!(!kashan_vw.is_weapon_available(w("gl_m16a4")));
 }
+
+#[test]
+fn exhaustive_84_map_layer_and_weapon_sanity_check() {
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{
+        range_envelope, solve_firing_solution, MapCatalog, SolveOptions, Vec3, WeaponCategory,
+        WeaponsConfig, PR_GAME_GRAVITY,
+    };
+
+    let maps = MapCatalog::load_default().expect("maps.toml");
+    let weapons = WeaponsConfig::load_default().expect("weapons.toml");
+    let dod = load_default_dod_catalog().expect("dod_layers.bin");
+
+    // 1. Every map in maps.toml is covered in dod_layers.bin except GunGame-only maps.
+    for map_id in maps.maps.keys() {
+        if dod.layers_for(map_id).is_empty() {
+            assert!(
+                matches!(map_id.as_str(), "deagle5" | "shipment"),
+                "unexpected map missing from dod_layers.bin: {map_id}"
+            );
+        }
+    }
+
+    // 2. Every layer's team factions, mortars, and spawned vehicles reference valid weapons.toml IDs.
+    let mut layer_count = 0usize;
+    for (map_id, layers) in &dod.maps {
+        assert!(maps.get(map_id).is_some(), "unknown map in dod_layers: {map_id}");
+        for layer in layers {
+            layer_count += 1;
+            assert!(
+                layer.team1.is_some() && layer.team2.is_some(),
+                "{map_id} {} missing faction(s): {:?} vs {:?}",
+                layer.id,
+                layer.team1,
+                layer.team2
+            );
+            for mortar_id in [&layer.assets.team1_mortar, &layer.assets.team2_mortar]
+                .into_iter()
+                .flatten()
+            {
+                let profile = weapons
+                    .by_id(mortar_id)
+                    .unwrap_or_else(|| panic!("{map_id} {}: unknown mortar {mortar_id}", layer.id));
+                assert_eq!(profile.category, WeaponCategory::Mortar);
+            }
+            for spawn in &layer.assets.vehicles {
+                let profile = weapons.by_id(&spawn.weapon_id).unwrap_or_else(|| {
+                    panic!("{map_id} {}: unknown vehicle {}", layer.id, spawn.weapon_id)
+                });
+                assert!(matches!(
+                    profile.category,
+                    WeaponCategory::Vehicle | WeaponCategory::Rocket
+                ));
+                assert!(spawn.count >= 1);
+            }
+        }
+    }
+    assert!(layer_count >= 700, "expected 700+ layers, got {layer_count}");
+
+    // 3. Every single weapon produces a valid solution on its default arc AND every listed arc is reachable.
+    for weapon in &weapons.weapons {
+        let (near, far) = range_envelope(weapon, PR_GAME_GRAVITY)
+            .unwrap_or_else(|| panic!("{}: empty range envelope", weapon.id));
+        assert!(far > near + 10.0, "{}: invalid envelope ({near}, {far})", weapon.id);
+
+        let mid = 0.5 * (near + far);
+        let default_sol = solve_firing_solution(
+            weapon,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(mid, 0.0, 0.0),
+            SolveOptions {
+                arc: weapon.default_arc(),
+                base_gravity: PR_GAME_GRAVITY,
+                ..Default::default()
+            },
+        );
+        assert!(
+            default_sol.is_ok(),
+            "{} failed default arc {:?} at mid-range {mid:.0} m: {default_sol:?}",
+            weapon.id,
+            weapon.default_arc()
+        );
+
+        for &arc in &weapon.arcs {
+            let reachable = (1..=20).any(|step| {
+                let d = near + (far - near) * f64::from(step) / 21.0;
+                solve_firing_solution(
+                    weapon,
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(d, 0.0, 0.0),
+                    SolveOptions {
+                        arc,
+                        base_gravity: PR_GAME_GRAVITY,
+                        ..Default::default()
+                    },
+                )
+                .is_ok()
+            });
+            assert!(
+                reachable,
+                "{} lists impossible arc {arc:?} (elev [{}, {}])",
+                weapon.id, weapon.min_elev_deg, weapon.max_elev_deg
+            );
+        }
+    }
+}
