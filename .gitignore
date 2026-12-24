@@ -1,27 +1,23 @@
-# Node modules
-node_modules/
+# Rust build outputs
+target/
 
-# Android build outputs and compiled native .so libs
-android/app/build/
-android/app/src/main/jniLibs/
+# Web / Trunk build output
+web/dist/
+
+# Android build outputs and compiled native libraries
 android/.gradle/
 android/build/
 android/local.properties
+android/app/build/
+android/app/src/main/jniLibs/
 
-# www directory (generated from calculator files)
-www/
+# Generated compact map packs and raw game archives
+packed_maps/
+raw_map_data/*.zip
 
-# Zipped map files
-raw_map_data/*
-
-# IDE files
+# IDE & OS
 .idea/
 .vscode/
 *.iml
 .DS_Store
-__pycache__
-
-# Rust build outputs, web dist, and generated map packs
-target/
-packed_maps/
-web/dist/
+__pycache__/
