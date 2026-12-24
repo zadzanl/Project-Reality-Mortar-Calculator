@@ -636,3 +636,191 @@ fn mortar_drum_and_horizon_dial_projection_match_in_game_scales() {
     let y_down = pitch_to_y(rect, 0.0, 19.0, -5.0);
     assert!(y_up < y_horiz && y_horiz < y_down);
 }
+
+#[test]
+fn prspy_parses_ranks_english_servers_and_matches_maps_and_layers() {
+    use pr_app::prspy::{
+        is_english_server, match_map_and_layer, parse_server_info, rank_servers,
+        select_top_english_server,
+    };
+    use pr_assets::load_default_dod_catalog;
+
+    let fixture = r#"{
+      "servers": [
+        {
+          "serverId": "eng-alliance",
+          "countryFlag": "EU",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [ENG] Alliance EU | OpenBF2 Test | alliance-community.com",
+            "mapname": "Pavlovsk Bay",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "96",
+            "maxplayers": "100",
+            "bf2_mapsize": "32",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "ru-tiktok",
+          "countryFlag": "RU",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [RU]TikTok War | OpenBF2 Test",
+            "mapname": "Beirut",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "98",
+            "maxplayers": "100",
+            "bf2_mapsize": "128",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "br-gaza",
+          "countryFlag": "BR",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [LATINO] REALITYBRASIL.org | Foxtrot",
+            "mapname": "Gaza",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "69",
+            "maxplayers": "100",
+            "bf2_mapsize": "32",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "vg-coop",
+          "countryFlag": "DE",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] VETERANS-GAMING COOP",
+            "mapname": "Pavlovsk Bay",
+            "gametype": "gpm_coop",
+            "gamevariant": "pr",
+            "numplayers": "18",
+            "maxplayers": "42",
+            "bf2_mapsize": "64",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "ar-fallujah",
+          "countryFlag": "SA",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [AR] Arabic Battlefield",
+            "mapname": "Fallujah West",
+            "gametype": "gpm_insurgency",
+            "gamevariant": "pr",
+            "numplayers": "2",
+            "maxplayers": "100",
+            "bf2_mapsize": "128",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "gg-asad",
+          "countryFlag": "x1",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [LATAMSQUAD] GunGame",
+            "mapname": "Asad Khal",
+            "gametype": "gpm_gungame",
+            "gamevariant": "pr",
+            "numplayers": "5",
+            "maxplayers": "100",
+            "bf2_mapsize": "16",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "locked-eng",
+          "countryFlag": "US",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [ENG] Private Event",
+            "mapname": "Muttrah City",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "99",
+            "maxplayers": "100",
+            "bf2_mapsize": "64",
+            "password": "1"
+          }
+        },
+        {
+          "serverId": "custom-map",
+          "countryFlag": "EU",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [ENG] Test Map",
+            "mapname": "Nonexistent Custom Map",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "1",
+            "maxplayers": "100",
+            "bf2_mapsize": "64",
+            "password": "0"
+          }
+        }
+      ]
+    }"#;
+
+    let servers = parse_server_info(fixture).expect("parses PRSPY fixture");
+    assert_eq!(servers.len(), 8);
+
+    // Top English server must skip locked (99), Russian (98), Co-Op (18), GunGame (5) and pick Alliance EU (96).
+    let top = select_top_english_server(&servers, false).expect("top english");
+    assert_eq!(top.id, "eng-alliance");
+    assert_eq!(
+        top.clean_name(),
+        "[ENG] Alliance EU | OpenBF2 Test | alliance-community.com"
+    );
+    assert!(is_english_server(top));
+    assert!(!is_english_server(&servers[1])); // [RU]
+    assert!(!is_english_server(&servers[2])); // [LATINO]
+    assert!(!is_english_server(&servers[4])); // [AR]
+
+    // Co-Op excluded by default, included when toggled on.
+    assert!(rank_servers(&servers, false).iter().all(|s| !s.is_coop() && !s.is_gungame() && !s.passworded));
+    assert!(rank_servers(&servers, true).iter().any(|s| s.id == "vg-coop"));
+
+    // Deterministic map + layer matching across exact names, `_2` variants, aliases, and unknown maps.
+    let catalog = MapCatalog::load_default().expect("maps.toml");
+    let dod = load_default_dod_catalog().expect("dod_layers.bin");
+    let all_maps: Vec<String> = catalog.maps.keys().cloned().collect();
+
+    let m_pavlovsk = match_map_and_layer(top, &all_maps, &catalog, &dod).expect("pavlovsk");
+    assert_eq!(m_pavlovsk.map_id, "pavlovsk_bay");
+    assert_eq!(m_pavlovsk.layer_id.as_deref(), Some("gpm_cq/32"));
+
+    let m_beirut = match_map_and_layer(&servers[1], &all_maps, &catalog, &dod).expect("beirut");
+    assert_eq!(m_beirut.map_id, "beirut");
+    assert_eq!(m_beirut.layer_id.as_deref(), Some("gpm_cq/128"));
+
+    let m_gaza = match_map_and_layer(&servers[2], &all_maps, &catalog, &dod).expect("gaza");
+    assert_eq!(m_gaza.map_id, "gaza_2");
+    assert_eq!(m_gaza.layer_id.as_deref(), Some("gpm_cq/32"));
+
+    let m_fallujah = match_map_and_layer(&servers[4], &all_maps, &catalog, &dod).expect("fallujah");
+    assert_eq!(m_fallujah.map_id, "fallujah_west");
+    assert_eq!(m_fallujah.layer_id.as_deref(), Some("gpm_insurgency/128"));
+
+    // Irregular display names & `- BETA` suffix resolve cleanly.
+    for (display, expected_id) in [
+        ("Al Basrah", "albasrah_2"),
+        ("Muttrah City", "muttrah_city_2"),
+        ("Korengal Valley", "korengal"),
+        ("Road to Damascus - BETA", "road_to_damascus"),
+        ("Adak - BETA", "adak"),
+        ("Kafr Halab", "kafar_halab"),
+        ("Operation Barracuda", "op_barracuda"),
+        ("Route E-106", "route"),
+        ("Tad Sae Offensive", "tad_sae"),
+    ] {
+        let mut probe = top.clone();
+        probe.map_name = display.to_owned();
+        let matched = match_map_and_layer(&probe, &all_maps, &catalog, &dod)
+            .unwrap_or_else(|| panic!("failed to match {display}"));
+        assert_eq!(matched.map_id, expected_id, "{display}");
+    }
+
+    // Unknown custom map returns None cleanly.
+    assert!(match_map_and_layer(&servers[7], &all_maps, &catalog, &dod).is_none());
+}

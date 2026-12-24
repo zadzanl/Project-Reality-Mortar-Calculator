@@ -26,9 +26,11 @@ miniz_oxide = { version = "0.8", optional = true }
 pr-assets = { path = "../pr-assets" }
 pr-core = { path = "../pr-core" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["clipboard"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
 png = "0.17"
@@ -50,5 +52,6 @@ web-sys = { version = "0.3", features = [
     "Document",
     "Element",
     "HtmlCanvasElement",
+    "Response",
     "Window",
 ] }

@@ -16,6 +16,7 @@ use crate::canvas::ClickMode;
 use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
 use crate::mission::{TargetTag, MAX_TARGETS};
+use crate::prspy::{is_english_server, match_map_and_layer, rank_servers, select_top_english_server};
 use crate::theme::{self, semibold_family};
 
 /// One building floor (m).
@@ -401,7 +402,32 @@ impl CalcApp {
 
     fn map_picker(&mut self, ui: &mut Ui) {
         let colours = theme::palette(self.settings.dark);
-        theme::section_header(ui, "MAP", colours);
+        let now_s = ui.input(|i| i.time);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("MAP")
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.muted),
+            );
+            ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
+                let label = if self.prspy.in_flight { "SYNC..." } else { "LIVE" };
+                if ui
+                    .add(theme::tile(self.prspy.open, label, colours, vec2(52.0, 20.0)))
+                    .on_hover_text("Fetch active PR:BF2 servers from PRSPY and sync map + layer")
+                    .clicked()
+                {
+                    self.prspy.open = !self.prspy.open;
+                    if self.prspy.open && self.prspy.servers.is_empty() {
+                        self.prspy.fetch(ui.ctx(), now_s, false);
+                    }
+                }
+            });
+        });
+        ui.separator();
+        if self.prspy.open {
+            self.prspy_drawer(ui, now_s);
+        }
         let current = self.settings.map.clone().unwrap_or_default();
         let mut chosen = None;
         ui.horizontal(|ui| {
@@ -442,9 +468,149 @@ impl CalcApp {
             }
         });
         if let Some(name) = chosen {
+            self.prspy.synced_label = None;
             self.pick_map(ui.ctx(), &name);
         }
         self.layer_picker(ui);
+    }
+
+    fn prspy_drawer(&mut self, ui: &mut Ui, now_s: f64) {
+        let colours = theme::palette(self.settings.dark);
+        let cooldown = self.prspy.cooldown_remaining_s(now_s);
+        let mut chosen_server = None;
+        let mut sync_top_clicked = false;
+        let mut refresh_clicked = false;
+
+        eframe::egui::Frame::NONE
+            .fill(colours.inset)
+            .stroke(eframe::egui::Stroke::new(1.0, colours.hairline))
+            .inner_margin(eframe::egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(theme::action("TOP [ENG]", vec2(74.0, 22.0)))
+                        .on_hover_text("Load the most populated English PvP server")
+                        .clicked()
+                    {
+                        sync_top_clicked = true;
+                    }
+                    let refresh_label = if self.prspy.in_flight {
+                        "..."
+                    } else if cooldown > 0.5 && !self.prspy.servers.is_empty() {
+                        "WAIT"
+                    } else {
+                        "REFRESH"
+                    };
+                    let can_refresh =
+                        !self.prspy.in_flight && (self.prspy.servers.is_empty() || cooldown <= 0.0);
+                    if ui
+                        .add_enabled(can_refresh, theme::action(refresh_label, vec2(62.0, 22.0)))
+                        .on_hover_text(if cooldown > 0.5 {
+                            format!("PRSPY cooldown: {:.0} s", cooldown.ceil())
+                        } else {
+                            "Refresh live PRSPY server list".to_owned()
+                        })
+                        .clicked()
+                    {
+                        refresh_clicked = true;
+                    }
+                    ui.checkbox(&mut self.prspy.include_coop, "Co-Op");
+                });
+
+                if let Some(err) = &self.prspy.error {
+                    ui.label(
+                        RichText::new(err)
+                            .size(11.0)
+                            .color(colours.danger),
+                    );
+                } else if self.prspy.in_flight && self.prspy.servers.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Fetching PRSPY...").size(11.5).color(colours.muted));
+                    });
+                } else {
+                    let top_id = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
+                        .map(|s| s.id.clone());
+                    let ranked: Vec<_> = rank_servers(&self.prspy.servers, self.prspy.include_coop)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    if ranked.is_empty() {
+                        ui.label(
+                            RichText::new("No populated servers matched.")
+                                .size(11.5)
+                                .color(colours.muted),
+                        );
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("prspy-servers")
+                            .max_height(155.0)
+                            .show(ui, |ui| {
+                                for server in &ranked {
+                                    let is_top = top_id.as_deref() == Some(server.id.as_str())
+                                        && is_english_server(server);
+                                    let has_pack = match_map_and_layer(
+                                        server,
+                                        &self.maps,
+                                        &self.catalog,
+                                        &self.dod,
+                                    )
+                                    .is_some();
+                                    let layer_text = format!(
+                                        "{} {}",
+                                        server.mode_short(),
+                                        server.layer_abbr()
+                                    );
+                                    let row_text = format!(
+                                        "{:>3}/{:<3}  {} — {} ({})",
+                                        server.players,
+                                        server.max_players,
+                                        server.clean_name(),
+                                        server.map_name,
+                                        layer_text.trim()
+                                    );
+                                    let color = if !has_pack {
+                                        colours.muted
+                                    } else if is_top {
+                                        colours.friendly
+                                    } else {
+                                        colours.text
+                                    };
+                                    let label = RichText::new(row_text).monospace().size(11.0).color(color);
+                                    if ui
+                                        .add_enabled(
+                                            has_pack,
+                                            eframe::egui::Button::new(label)
+                                                .frame(false)
+                                                .truncate(),
+                                        )
+                                        .clicked()
+                                    {
+                                        chosen_server = Some(server.clone());
+                                    }
+                                }
+                            });
+                    }
+                }
+            });
+        ui.add_space(4.0);
+
+        if refresh_clicked {
+            self.prspy.fetch(ui.ctx(), now_s, false);
+        }
+        if sync_top_clicked {
+            if self.prspy.servers.is_empty() {
+                self.prspy.fetch(ui.ctx(), now_s, true);
+            } else if let Some(top) =
+                select_top_english_server(&self.prspy.servers, self.prspy.include_coop).cloned()
+            {
+                chosen_server = Some(top);
+            }
+        }
+        if let Some(server) = chosen_server {
+            self.apply_live_server(ui.ctx(), &server);
+            self.prspy.open = false;
+        }
     }
 
     fn layer_picker(&mut self, ui: &mut Ui) {
@@ -1025,6 +1191,10 @@ impl CalcApp {
             ui.checkbox(&mut self.settings.dispersion, "Dispersion ellipse");
             ui.checkbox(&mut self.settings.profile, "Elevation profile (wide)");
             ui.checkbox(&mut self.settings.sight_preview, "Sight preview");
+            ui.checkbox(
+                &mut self.settings.auto_sync_prspy,
+                "Auto-sync top [ENG] PRSPY server on launch",
+            );
             ui.checkbox(&mut self.settings.dark, "Dark smoked-glass theme");
             ui.add(
                 Slider::new(&mut self.settings.contour_opacity, 0.2..=1.0)

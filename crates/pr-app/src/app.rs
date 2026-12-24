@@ -27,6 +27,7 @@ use crate::keypad::{GridPicker, PickerTarget};
 use crate::library::{available_maps, LoadedMap, Loader};
 use crate::mission::{Mission, SalvoTracker};
 use crate::panel::Inputs;
+use crate::prspy::{match_map_and_layer, select_top_english_server, LiveServer, PrspyClient};
 use crate::settings::{Settings, STORAGE_KEY};
 use crate::theme;
 use crate::view::MapView;
@@ -94,6 +95,10 @@ pub struct CalcApp {
     pub(crate) loader: Loader,
     pub(crate) map: Option<ActiveMap>,
     pub(crate) envelope_cache: Option<CachedEnvelope>,
+    pub(crate) prspy: PrspyClient,
+    pending_layer: Option<String>,
+    auto_sync_triggered: bool,
+    had_cli_map: bool,
     pub(crate) canvas: CanvasState,
     pub(crate) inputs: Inputs,
     pub(crate) message: Option<String>,
@@ -172,6 +177,7 @@ impl CalcApp {
                 .ok_or_else(|| format!("unknown weapon {id}"))?;
             settings.weapon.clone_from(id);
         }
+        let had_cli_map = args.map.is_some();
         if let Some(name) = &args.map {
             catalog
                 .get(name)
@@ -198,6 +204,10 @@ impl CalcApp {
             loader: Loader::default(),
             map: None,
             envelope_cache: None,
+            prspy: PrspyClient::default(),
+            pending_layer: None,
+            auto_sync_triggered: false,
+            had_cli_map,
             canvas: CanvasState::default(),
             inputs: Inputs::default(),
             message: None,
@@ -444,6 +454,58 @@ impl CalcApp {
         WeaponAvailability::Available
     }
 
+    /// Apply a live PRSPY server's map and layer to the calculator.
+    pub(crate) fn apply_live_server(&mut self, context: &Context, server: &LiveServer) {
+        let Some(matched) =
+            match_map_and_layer(server, &self.maps, &self.catalog, &self.dod)
+        else {
+            self.message = Some(format!(
+                "PRSPY: '{}' is not in your installed map packs.",
+                server.map_name
+            ));
+            return;
+        };
+        self.prspy.synced_label = Some(format!(
+            "{} ({}/{})",
+            server.clean_name(),
+            server.players,
+            server.max_players
+        ));
+        let already_loaded = self.map.as_ref().is_some_and(|m| m.name == matched.map_id);
+        if already_loaded {
+            if let Some(layer_id) = matched.layer_id {
+                self.select_layer(&layer_id);
+            }
+        } else {
+            self.pending_layer = matched.layer_id;
+            self.pick_map(context, &matched.map_id);
+        }
+    }
+
+    fn poll_prspy(&mut self, context: &Context, now_s: f64) {
+        if self.settings.auto_sync_prspy
+            && !self.auto_sync_triggered
+            && !self.had_cli_map
+            && !self.maps.is_empty()
+            && self.mission.launcher.is_none()
+            && self.mission.targets.is_empty()
+        {
+            self.auto_sync_triggered = true;
+            self.prspy.fetch(context, now_s, true);
+        }
+        if self.prspy.poll() && self.prspy.apply_top_on_finish {
+            self.prspy.apply_top_on_finish = false;
+            let pins_empty = self.mission.launcher.is_none() && self.mission.targets.is_empty();
+            if pins_empty || self.prspy.open {
+                let top = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
+                    .cloned();
+                if let Some(server) = top {
+                    self.apply_live_server(context, &server);
+                }
+            }
+        }
+    }
+
     /// Make `loaded` the current map, dropping the previous one's images.
     pub fn install_map(&mut self, context: &Context, loaded: LoadedMap) {
         let options = TextureOptions {
@@ -452,20 +514,23 @@ impl CalcApp {
         };
         let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
         let changed_map = self.map.as_ref().is_some_and(|m| m.name != loaded.name);
+        let pending = self.pending_layer.take();
         // Positions and vehicle tilt tweaks belong to the map they were placed on.
         if changed_map {
             self.mission = Mission::default();
             self.salvos.clear();
             self.inputs.pitch_offset_deg = 0.0;
-            self.settings.layer = self
-                .dod
-                .layers_for(&loaded.name)
-                .first()
+            self.settings.layer = pending
+                .as_deref()
+                .and_then(|id| self.dod.layer(&loaded.name, Some(id)))
+                .or_else(|| self.dod.layers_for(&loaded.name).first())
                 .map(|l| l.id.clone());
         } else if self.map.is_none() {
-            self.settings.layer = self
-                .dod
-                .layer(&loaded.name, self.settings.layer.as_deref())
+            self.settings.layer = pending
+                .as_deref()
+                .or(self.settings.layer.as_deref())
+                .and_then(|id| self.dod.layer(&loaded.name, Some(id)))
+                .or_else(|| self.dod.layers_for(&loaded.name).first())
                 .map(|l| l.id.clone());
         }
         if switching {
@@ -715,8 +780,9 @@ impl CalcApp {
             }
         }
         self.finish_loading(&context);
-        self.refresh_envelope_cache();
         let now_s = ui.input(|i| i.time);
+        self.poll_prspy(&context, now_s);
+        self.refresh_envelope_cache();
         self.salvos.prune(now_s);
         if !self.salvos.active().is_empty() {
             context.request_repaint_after(Duration::from_millis(100));

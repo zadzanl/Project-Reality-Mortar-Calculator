@@ -16,6 +16,7 @@ pub mod mission;
 mod overlay;
 mod panel;
 mod profile;
+pub mod prspy;
 mod readout;
 #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
 mod screenshot;

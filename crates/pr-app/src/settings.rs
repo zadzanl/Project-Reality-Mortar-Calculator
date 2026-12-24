@@ -32,6 +32,9 @@ pub struct Settings {
     pub dispersion: bool,
     pub profile: bool,
     pub sight_preview: bool,
+    /// Fetch PRSPY once on startup and load the top populated English server
+    /// (only when no CLI `--map` or pins are present).
+    pub auto_sync_prspy: bool,
     pub always_on_top: bool,
     /// Only the readout, in a small window over the game.
     pub compact: bool,
@@ -56,6 +59,7 @@ impl Default for Settings {
             dispersion: true,
             profile: true,
             sight_preview: true,
+            auto_sync_prspy: false,
             always_on_top: false,
             compact: false,
         }
