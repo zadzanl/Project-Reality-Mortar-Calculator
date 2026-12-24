@@ -467,3 +467,25 @@ fn mobile_grid_picker_renders_every_step_without_os_keyboard() {
         assert!(canvas.height() > 200.0, "step {step:?}: {canvas:?}");
     }
 }
+
+#[test]
+fn mobile_no_shot_bar_keeps_fixed_height_without_overflow() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    app.select_weapon("gl_m16a4");
+    app.mission.launcher = Some(Vec2::new(50.0, 50.0));
+    app.mission.add_target(Vec2::new(950.0, 950.0)); // out of range -> NO SHOT
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 800.0))),
+        ..Default::default()
+    };
+    run(&mut app, &context, input.clone());
+    let no_shot_top = app.canvas_rect().expect("canvas").top();
+
+    // Move target into range; top bar height must stay stable with zero jitter.
+    app.mission.targets[0].at = Vec2::new(200.0, 50.0);
+    run(&mut app, &context, input);
+    let valid_top = app.canvas_rect().expect("canvas").top();
+    assert!((no_shot_top - valid_top).abs() < 2.0, "{no_shot_top} vs {valid_top}");
+}

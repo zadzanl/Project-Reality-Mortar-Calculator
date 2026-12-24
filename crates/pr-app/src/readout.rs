@@ -1,8 +1,10 @@
 //! BF5 monochrome firing-solution telemetry: stark white hero numerals,
 //! cool-grey uppercase micro-labels, 1px hairlines, and crimson warnings.
 
-use eframe::egui::{vec2, Align, Context, Frame, Grid, Layout, Margin, RichText, Stroke, Ui};
-use pr_core::{xy_to_grid, FiringSolution, SightSetting, SolutionWarning, Vec2, WeaponProfile};
+use eframe::egui::{vec2, Align, Context, Frame, Grid, Label, Layout, Margin, RichText, Stroke, Ui};
+use pr_core::{
+    xy_to_grid, FiringSolution, SightSetting, SolutionError, SolutionWarning, Vec2, WeaponProfile,
+};
 
 use crate::app::CalcApp;
 use crate::fire::{elevation_text, radio_call, tilt_hint, Shot};
@@ -53,6 +55,28 @@ fn sight_advice(sight: SightSetting) -> String {
         (None, None) => "NO MARKS".to_owned(),
     };
     format!("SIGHT {:.0} M  |  {marks}", sight.equivalent_range_m)
+}
+
+fn compact_error(error: &SolutionError) -> String {
+    match error {
+        SolutionError::OutOfRangeMin {
+            distance,
+            min_distance,
+        } => format!("TOO CLOSE · {distance:.0}M (MIN {min_distance:.0}M)"),
+        SolutionError::OutOfRangeMax {
+            distance,
+            height_delta,
+        } => format!("{distance:.0}M ({height_delta:+.0}M)"),
+        SolutionError::AngleTooHigh {
+            required_deg,
+            max_deg,
+        } => format!("{required_deg:.1}° > MAX {max_deg:.1}°"),
+        SolutionError::AngleTooLow {
+            required_deg,
+            min_deg,
+        } => format!("{required_deg:.1}° < MIN {min_deg:.1}°"),
+        SolutionError::InvalidCoordinate(msg) => msg.to_ascii_uppercase(),
+    }
 }
 
 fn blocked_banner(ui: &mut Ui, text: &str, colours: &Palette) {
@@ -216,13 +240,15 @@ impl CalcApp {
             return;
         };
         self.solution_card(ui, shot, true);
-        ui.add_space(4.0);
-        if ui
-            .add(theme::action("COPY CALL", vec2(96.0, 26.0)))
-            .on_hover_text("Ctrl+C")
-            .clicked()
-        {
-            self.copy_call(ui.ctx());
+        if shot.solution.is_ok() {
+            ui.add_space(4.0);
+            if ui
+                .add(theme::action("COPY CALL", vec2(96.0, 26.0)))
+                .on_hover_text("Ctrl+C")
+                .clicked()
+            {
+                self.copy_call(ui.ctx());
+            }
         }
     }
 
@@ -279,68 +305,76 @@ impl CalcApp {
         };
 
         let mut copy_clicked = false;
-        ui.horizontal(|ui| {
-            match &shot.solution {
-                Ok(solution) => {
-                    let (elev_primary, elev_secondary) = elevation_text(self.weapon(), solution);
-                    ui.label(
-                        RichText::new(format!("{:.1}°", solution.azimuth_deg))
-                            .monospace()
-                            .size(21.0)
-                            .color(colours.text),
-                    );
-                    ui.label(
-                        RichText::new(elev_primary.to_ascii_uppercase())
-                            .monospace()
-                            .size(21.0)
-                            .color(colours.text),
-                    );
-                    ui.label(
-                        RichText::new(elev_secondary.to_ascii_uppercase())
-                            .monospace()
-                            .size(12.5)
-                            .color(colours.muted),
-                    );
-                    ui.label(
-                        RichText::new(format!("{:.0} M", solution.distance))
-                            .monospace()
-                            .size(13.5)
-                            .color(colours.muted),
-                    );
-                    if solution.collision.is_some() {
-                        Frame::NONE
-                            .fill(colours.danger)
-                            .inner_margin(Margin::symmetric(5, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("BLOCKED")
-                                        .family(semibold_family())
-                                        .size(11.0)
-                                        .color(colours.inverted_bg),
-                                );
-                            });
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 34.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                match &shot.solution {
+                    Ok(solution) => {
+                        let (elev_primary, elev_secondary) = elevation_text(self.weapon(), solution);
+                        ui.label(
+                            RichText::new(format!("{:.1}°", solution.azimuth_deg))
+                                .monospace()
+                                .size(21.0)
+                                .color(colours.text),
+                        );
+                        ui.label(
+                            RichText::new(elev_primary.to_ascii_uppercase())
+                                .monospace()
+                                .size(21.0)
+                                .color(colours.text),
+                        );
+                        ui.label(
+                            RichText::new(elev_secondary.to_ascii_uppercase())
+                                .monospace()
+                                .size(12.5)
+                                .color(colours.muted),
+                        );
+                        ui.label(
+                            RichText::new(format!("{:.0} M", solution.distance))
+                                .monospace()
+                                .size(13.5)
+                                .color(colours.muted),
+                        );
+                        if solution.collision.is_some() {
+                            Frame::NONE
+                                .fill(colours.danger)
+                                .inner_margin(Margin::symmetric(5, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("BLOCKED")
+                                            .family(semibold_family())
+                                            .size(11.0)
+                                            .color(colours.inverted_bg),
+                                    );
+                                });
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(theme::action("COPY", vec2(52.0, 34.0))).clicked() {
+                                copy_clicked = true;
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        ui.label(
+                            RichText::new("NO SHOT")
+                                .monospace()
+                                .size(18.0)
+                                .color(colours.danger),
+                        );
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("· {}", compact_error(error)))
+                                    .monospace()
+                                    .size(13.0)
+                                    .color(colours.muted),
+                            )
+                            .truncate(),
+                        );
                     }
                 }
-                Err(error) => {
-                    ui.label(
-                        RichText::new("NO SHOT")
-                            .monospace()
-                            .size(18.0)
-                            .color(colours.danger),
-                    );
-                    ui.label(
-                        RichText::new(error.to_string())
-                            .size(12.0)
-                            .color(colours.muted),
-                    );
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(theme::action("COPY", vec2(52.0, 34.0))).clicked() {
-                    copy_clicked = true;
-                }
-            });
-        });
+            },
+        );
         if copy_clicked {
             self.copy_call(ui.ctx());
         }
