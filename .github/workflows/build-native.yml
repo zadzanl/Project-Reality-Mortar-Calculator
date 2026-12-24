@@ -1,0 +1,384 @@
+name: Build Native Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g., v1.0.0)'
+        required: true
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release with artifacts'
+        required: false
+        default: false
+        type: boolean
+      deploy_pages:
+        description: 'Deploy Offline WASM PWA to GitHub Pages'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+jobs:
+  test:
+    name: Test & Clippy (Ubuntu 22.04)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux GUI dev libs
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  build-desktop:
+    name: Build ${{ matrix.platform }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows-x86_64
+            target: x86_64-pc-windows-msvc
+            archive: pr-mortar-windows-x86_64.zip
+            kind: windows
+          - os: ubuntu-22.04
+            platform: Linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            archive: pr-mortar-linux-x86_64.tar.gz
+            kind: linux
+          - os: macos-14
+            platform: macOS-arm64
+            target: aarch64-apple-darwin
+            archive: pr-mortar-macos-arm64.zip
+            kind: macos
+          - os: macos-14
+            platform: macOS-x86_64
+            target: x86_64-apple-darwin
+            archive: pr-mortar-macos-x86_64.zip
+            kind: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux GUI dev libs
+        if: matrix.kind == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+      - name: Build stripped release binary
+        run: cargo build --release -p pr-app --target ${{ matrix.target }}
+      - name: Package Windows ZIP
+        if: matrix.kind == 'windows'
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force dist\pr-mortar | Out-Null
+          Copy-Item target\${{ matrix.target }}\release\pr-mortar.exe dist\pr-mortar\
+          @"
+          PR Mortar Calculator (Windows x86_64)
+          -------------------------------------
+          Extract pr-maps-pack.zip into a `packed_maps\` folder next to `pr-mortar.exe`
+          (or into `%APPDATA%\pr-mortar\packed_maps\`), then double-click `pr-mortar.exe`.
+          "@ | Set-Content -Encoding UTF8 dist\pr-mortar\README.txt
+          Compress-Archive -Path dist\pr-mortar\* -DestinationPath dist\${{ matrix.archive }} -CompressionLevel Optimal -Force
+      - name: Package Linux tar.gz
+        if: matrix.kind == 'linux'
+        run: |
+          mkdir -p dist/pr-mortar
+          cp target/${{ matrix.target }}/release/pr-mortar dist/pr-mortar/
+          cat <<'EOF' > dist/pr-mortar/README.txt
+          PR Mortar Calculator (Linux x86_64, glibc 2.35+)
+          ------------------------------------------------
+          Extract pr-maps-pack.zip into a `packed_maps/` folder next to `pr-mortar`
+          (or into `~/.local/share/pr-mortar/packed_maps/`), then run `./pr-mortar`.
+          EOF
+          tar -czf dist/${{ matrix.archive }} -C dist pr-mortar
+      - name: Package macOS .app bundle
+        if: matrix.kind == 'macos'
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+          fi
+          VERSION="${VERSION:-0.1.0}"
+          APP="dist/PR Mortar.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
+          chmod +x "$APP/Contents/MacOS/pr-mortar"
+          cat <<EOF > "$APP/Contents/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleExecutable</key><string>pr-mortar</string>
+            <key>CFBundleIdentifier</key><string>com.projectreality.pr-mortar</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>PR Mortar</string>
+            <key>CFBundleDisplayName</key><string>PR Mortar Calculator</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Mortar.app" "${{ matrix.archive }}")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-mortar-${{ matrix.platform }}
+          path: dist/${{ matrix.archive }}
+
+  build-maps:
+    name: Pack 84 PR Maps (.prmap)
+    needs: test
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and run pack-maps
+        run: cargo run --release -p pack-maps -- --maps processed_maps --out packed_maps
+      - name: Verify manifest.json and package maps archive
+        run: |
+          test -f packed_maps/manifest.json
+          mkdir -p dist
+          zip -0 -r dist/pr-maps-pack.zip packed_maps
+          ls -lh dist/pr-maps-pack.zip packed_maps/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-maps-pack
+          path: dist/pr-maps-pack.zip
+
+  build-wasm:
+    name: Build Offline WASM PWA (Local Web + iOS)
+    needs: [test, build-maps]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check wasm32 clippy
+        run: cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown -- -D warnings
+      - name: Install prebuilt Trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xz -C /usr/local/bin
+          trunk --version
+      - name: Build release WASM PWA
+        working-directory: web
+        run: |
+          trunk build --release
+          rm -f dist/.trunk-lock
+          WASM_FILE="dist/pr-mortar_bg.wasm"
+          RAW_BYTES=$(stat -c%s "$WASM_FILE")
+          GZ_BYTES=$(gzip -9 -c "$WASM_FILE" | wc -c)
+          echo "WASM raw: ${RAW_BYTES} bytes, gzip: ${GZ_BYTES} bytes"
+          test "$GZ_BYTES" -lt 2097152
+      - name: Package lightweight Web PWA shell ZIP
+        run: |
+          mkdir -p dist
+          (cd web/dist && zip -9 -r ../../dist/pr-mortar-web-pwa.zip .)
+          ls -lh dist/pr-mortar-web-pwa.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-mortar-web-pwa
+          path: dist/pr-mortar-web-pwa.zip
+      - name: Bundle packed_maps into GitHub Pages site
+        uses: actions/download-artifact@v4
+        with:
+          name: pr-maps-pack
+          path: /tmp/maps-pack
+      - name: Stage GitHub Pages artifact
+        run: |
+          unzip -q /tmp/maps-pack/pr-maps-pack.zip -d web/dist
+          test -f web/dist/packed_maps/manifest.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy-pages:
+    name: Deploy Offline PWA to GitHub Pages
+    needs: [build-wasm]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.deploy_pages)
+    runs-on: ubuntu-22.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-android:
+    name: Build Android arm64-v8a APKs (Lite & Full)
+    needs: [test, build-maps]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+      - name: Locate Android NDK and build-tools
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)}"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using NDK: $NDK_DIR"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" >/dev/null 2>&1 || true
+      - name: Check Android clippy
+        run: cargo ndk -t arm64-v8a -P 24 clippy -p pr-android -- -D warnings
+      - name: Build 16 KB aligned arm64-v8a libpr_mortar.so
+        env:
+          RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+        run: |
+          cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release -p pr-android
+          SO="android/app/src/main/jniLibs/arm64-v8a/libpr_mortar.so"
+          ls -lh "$SO"
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$READELF" -l "$SO" | grep LOAD | tee /tmp/load_segs.txt
+          grep -q "0x4000" /tmp/load_segs.txt
+      - name: Download packed_maps for Full APK
+        uses: actions/download-artifact@v4
+        with:
+          name: pr-maps-pack
+          path: /tmp/maps-pack
+      - name: Extract packed_maps
+        run: |
+          unzip -q /tmp/maps-pack/pr-maps-pack.zip -d .
+          test -f packed_maps/manifest.json
+      - name: Assemble Lite and Full release APKs
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+          fi
+          VERSION="${VERSION:-0.1.0}"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            export PR_KEYSTORE_PATH=/tmp/release.keystore
+          fi
+          chmod +x android/gradlew
+          (cd android && ./gradlew --no-daemon assembleLiteRelease assembleFullRelease -PversionName="$VERSION")
+          mkdir -p dist
+          LITE_APK=$(ls android/app/build/outputs/apk/lite/release/*.apk | head -n1)
+          FULL_APK=$(ls android/app/build/outputs/apk/full/release/*.apk | head -n1)
+          ZIPALIGN=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n1)
+          "$ZIPALIGN" -c -P 16 4 "$LITE_APK"
+          "$ZIPALIGN" -c -P 16 4 "$FULL_APK"
+          cp "$LITE_APK" dist/pr-mortar-android-arm64-lite.apk
+          cp "$FULL_APK" dist/pr-mortar-android-arm64-full.apk
+          ls -lh dist/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr-mortar-android
+          path: dist/*.apk
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-desktop, build-maps, build-wasm, build-android]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-artifacts
+          sha256sum *.zip *.tar.gz *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: PR Indirect Fire Calculator ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          body: |
+            ### Quick Start
+            1. Download your platform archive (`pr-mortar-*.zip` / `.tar.gz`) and `pr-maps-pack.zip`.
+            2. Extract `pr-maps-pack.zip` so `packed_maps/` sits next to the executable (or in your OS app-data folder: `%APPDATA%\pr-mortar\packed_maps`, `~/.local/share/pr-mortar/packed_maps`, or `~/Library/Application Support/pr-mortar/packed_maps`).
+            3. Launch `pr-mortar` (no `--maps` flag needed).
+
+            ### Android (`arm64-v8a`, 16 KB Page Aligned)
+            - **Full Offline APK** (`pr-mortar-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
+            - **Lite APK** (`pr-mortar-android-arm64-lite.apk`): tiny core app; copy desired `.prmap` files into `Android/data/com.projectreality.prmortar/files/packed_maps/` and tap **Reload maps**.
+
+            ### Local Web / iOS Offline PWA
+            - Open the hosted GitHub Pages URL in Safari on iOS → **Share → Add to Home Screen** (each map caches offline automatically on first open).
+            - Or unzip `pr-mortar-web-pwa.zip` + `pr-maps-pack.zip` together and serve with any static HTTP server (e.g. `python3 -m http.server`).
+
+            ### macOS First Launch (Unsigned Build)
+            Right-click **PR Mortar.app** → **Open**, or run:
+            ```sh
+            xattr -cr "PR Mortar.app"
+            ```
+          files: |
+            release-artifacts/*.zip
+            release-artifacts/*.tar.gz
+            release-artifacts/*.apk
+            release-artifacts/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,584 @@
+"""Generate data/weapons.toml and data/maps.toml from a local PR:BF2 install.
+
+Maintainer tool; end users never run it. Standard library only.
+
+    python extract.py --game "C:/.../Project Reality BF2"
+    python extract.py --game "..." --check-heightmaps
+
+Physics used by the app (verified against the game's own tables, see
+docs/GAME_DATA.md): gravity = 14.73 * gravityModifier, and linear drag
+dv/dt = -drag / (32 * mass) * v.
+"""
+
+from __future__ import annotations
+
+import argparse
+import array
+import collections
+import gzip
+import json
+import math
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parent))
+import bf2  # noqa: E402
+
+ENGINE_GRAVITY = 14.73
+REPO = Path(__file__).resolve().parents[2]
+
+GRENADE = re.compile(r"40mm_hegrenade|riflegrenade_he|usrgl_m7_projectile|gergl_mod30")
+VEHICLE_LAUNCHER = re.compile(r"40mm_mk19|30mm_ag30|technical_rocket_s5")
+
+VEHICLE_NAMES = {
+    "us_apc_aavp7a1": "AAVP-7A1 (Mk 19)",
+    "us_apc_stryker_mk19": "Stryker ICV (Mk 19)",
+    "gb_jep_landrover_gmg": "Land Rover GMG (L134A1)",
+    "ger_jep_fennek_agl": "Fennek (40 mm GMG)",
+    "boat_rib_agl_mk19": "RIB boat (Mk 19)",
+    "civ_atm_technical_rocket": "Rocket technical (UB-32 57 mm)",
+    "us_jep_hmmwv_mk19": "HMMWV (Mk 19)",
+    "us_jep_hmmwv_uparmored_mk19": "HMMWV up-armoured (Mk 19)",
+    "pl_jep_hmmwv_uparmored_mk19": "HMMWV up-armoured (Mk 19)",
+    "mec_ifv_bmp2m": "BMP-2M (AG-30)",
+    "ru_ifv_bmp2m": "BMP-2M (AG-30)",
+}
+
+# "us_ziptie_iron", "ger_para_sp", ... are the same army with other kit options.
+VARIANT_SUFFIX = re.compile(r"(_(sp|night|vehicles|ziptie|iron|para))+$")
+ERAS = [(r"^ww2", "WW2"), (r"^vn", "Vietnam"), (r"82$", "1982"), (r"90$", "1990s")]
+CONDITION = re.compile(r'(?i)(if|elseif)\s+(\w+)\s*(==|!=)\s*"?([\w.]+)"?')
+
+# Launcher families whose range-sight marks have no files of their own.
+SIGHT_DONORS = {
+    "insrgl_akmgl": "rurgl_ak47gl",
+    "insrgl_ak74gl": "rurgl_ak74mgl",
+    "idfrgl_menusarugl": "usrgl_m4ugl",
+    "idfrgl_m4marsugl": "usrgl_m4ugl",
+}
+
+# Weapons whose sight files are copies from another launcher and do not
+# describe their own projectile (checked: they disagree with the physics).
+NO_SIGHT = re.compile(r"famas|k98")
+
+MORTARS = {
+    "deployable_mortar_m252": ("mortar_m252", "M252 81 mm mortar"),
+    "deployable_mortar_pp87": ("mortar_pp87", "PP-87 82 mm mortar"),
+    "deployable_mortar_2b141_podnos": ("mortar_2b14", "2B14-1 Podnos 82 mm mortar"),
+    "deployable_mortar_m252_ins": ("mortar_insurgent", "Insurgent 81 mm mortar"),
+}
+
+
+class Game:
+    def __init__(self, root: Path):
+        self.mod = root / "mods" / "pr"
+        content = self.mod / "content"
+        if not content.is_dir():
+            raise SystemExit(f"not a PR install: {content} is missing")
+        self.fs = bf2.VirtualFs(content)
+        self.db = bf2.TemplateDb(self.fs)
+        self.db.load_all()
+        self.content = content
+        self.version = self._version()
+
+    def _version(self) -> str:
+        text = (self.mod / "mod.desc").read_text(encoding="latin-1")
+        match = re.search(r"<version>\s*([\d.]+)", text)
+        return match.group(1) if match else "unknown"
+
+    def python_config(self) -> str:
+        return (self.mod / "python" / "game" / "realityconfig_local.py").read_text(encoding="latin-1")
+
+
+def config_dict(source: str, key: str) -> str:
+    start = source.index(f"C['{key}'] = {{")
+    return source[start : source.index("\n}", start)]
+
+
+def faction_names(source: str) -> dict[str, str]:
+    block = config_dict(source, "TEAM_NAME")
+    names = {k: v.removeprefix("The ").strip() for k, v in re.findall(r'"(\w+)":\s*"([^"]+)"', block)}
+    shared = collections.Counter(names.values())
+    for code, name in names.items():
+        era = next((label for test, label in ERAS if re.search(test, code)), None)
+        if era and shared[name] > 1:
+            names[code] = f"{name} ({era})"
+    return names
+
+
+def mortar_factions(source: str) -> dict[str, set[str]]:
+    result = collections.defaultdict(set)
+    for faction, templates in re.findall(r"'(\w+)':\s*\[([^\]]*)\]", config_dict(source, "MORTAR_TEMPLATES")):
+        for template in re.findall(r"'(\w+)'", templates):
+            result[template].add(faction)
+    return result
+
+
+def projectile_of(game: Game, gun: bf2.Template) -> bf2.Template | None:
+    return game.db.get(gun.props.get("projectiletemplate", "") or "-")
+
+
+def ballistics(game: Game, gun: bf2.Template, projectile: bf2.Template) -> dict:
+    mass = projectile.number("mass", 1.0)
+    zoom = gun.number("deviation.devmodzoom", 1.0)
+    return {
+        "velocity": gun.number("velocity"),
+        "gravity_modifier": projectile.number("gravitymodifier", 1.0),
+        "drag": round(projectile.number("drag", 0.0) / (32.0 * mass), 6),
+        "ttl_s": projectile.number("timetolive", 60.0),
+        "splash_m": projectile.number("detonation.explosionradius", 0.0),
+        "dispersion_deg": round(gun.number("deviation.mindev", 0.0) * zoom, 4),
+    }
+
+
+def pitch_limits(gun: bf2.Template, ancestors: tuple) -> tuple[float, float]:
+    """Return (min, max) elevation in degrees from the mount hierarchy.
+
+    Refractor pitch is negative-up; instance rotations offset the joint limits.
+    """
+
+    def pitch(value: str | None) -> float:
+        parts = (value or "").split("/")
+        try:
+            return float(parts[1])
+        except (IndexError, ValueError):
+            return 0.0  # unresolved script variables such as v_fcsMin
+
+    offset = sum(pitch(instance.get("setrotation")) for _, instance in ancestors)
+    nodes = [template for template, _ in ancestors] + [gun]
+    low = sum(pitch(n.props.get("setminrotation")) for n in nodes)
+    high = sum(pitch(n.props.get("setmaxrotation")) for n in nodes)
+    return round(-(offset + high), 2), round(-(offset + low), 2)
+
+
+# ---------------------------------------------------------------- levels
+
+
+def base_faction(name: str) -> str:
+    return VARIANT_SUFFIX.sub("", name.lower())
+
+
+def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
+    """Evaluate a map's init.con for one layer: which faction each team plays."""
+    values = {"v_arg1": "host", "v_mode": mode, "v_layer": layer}
+    teams: dict[str, str] = {}
+
+    def run(script: str, depth: int) -> None:
+        open_blocks: list[list[bool]] = []  # [active, some branch already matched]
+        for line in (raw.strip() for raw in read(script).splitlines()):
+            condition = CONDITION.match(line)
+            if condition:
+                keyword, variable, operator, value = condition.groups()
+                truth = (values.get(variable.lower(), "").lower() == value.lower()) == (operator == "==")
+                if keyword.lower() == "if":
+                    open_blocks.append([truth, truth])
+                elif open_blocks:
+                    done = open_blocks[-1][1]
+                    open_blocks[-1] = [truth and not done, truth or done]
+            elif line.lower() == "else" and open_blocks:
+                open_blocks[-1] = [not open_blocks[-1][1], True]
+            elif line.lower() == "endif" and open_blocks:
+                open_blocks.pop()
+            elif all(active for active, _ in open_blocks):
+                faction = re.match(r'(?i)(?:run|include)\s+\S*faction_init\.con\s+(\d)\s+"?(\w+)', line)
+                if faction:
+                    teams[faction[1]] = base_faction(faction[2])
+                    continue
+                child = re.match(r"(?i)(?:run|include)\s+(init\w*\.con)", line)
+                if child and depth < 3 and child[1].lower() in names:
+                    run(child[1].lower(), depth + 1)
+
+    run("init.con", 0)
+    return teams
+
+
+def read_levels(game: Game) -> dict[str, dict]:
+    levels = {}
+    for folder in sorted((game.mod / "levels").iterdir()):
+        archive_path = folder / "server.zip"
+        # the_falklands is excluded on purpose (non-standard play area, see AGENTS.md).
+        if not archive_path.is_file() or folder.name.lower() == "the_falklands":
+            continue
+        with zipfile.ZipFile(archive_path) as archive:
+            names = {n.lower(): n for n in archive.namelist()}
+            text = lambda n: archive.read(names[n]).decode("latin-1")  # noqa: E731
+            factions: set[str] = set()
+            spawns: set[tuple[str, str]] = set()  # (faction, vehicle template)
+            for name in names:
+                layer = re.match(r"gamemodes/(\w+)/(\d+)/gameplayobjects\.con$", name)
+                if not layer or "gungame" in layer[1]:
+                    continue
+                teams = layer_factions(text, names, layer[1], layer[2])
+                factions |= set(teams.values())
+                for team, template in re.findall(
+                    r"(?im)^\s*ObjectTemplate\.setObjectTemplate\s+(\d)\s+(\S+)", text(name)
+                ):
+                    if team in teams:
+                        spawns.add((teams[team], template.lower()))
+            heightdata = text("heightdata.con")
+            scale_x, scale_y = map(
+                float, re.search(r"setScale\s+([\d.]+)/([\d.]+)/", heightdata).groups()
+            )
+            samples = array.array("H", archive.read(names["heightmapprimary.raw"]))
+            resolution = math.isqrt(len(samples))
+            water = None
+            if "water.con" in names or "terrain.con" in names:
+                for candidate in ("water.con", "terrain.con", "init.con", "heightdata.con"):
+                    if candidate not in names:
+                        continue
+                    found = re.search(r"(?i)waterlevel\s+(-?[\d.]+)", text(candidate))
+                    if found:
+                        water = float(found.group(1))
+                        break
+        levels[folder.name.lower()] = {
+            "size": int(round((resolution - 1) * scale_x)),
+            "height_scale": round(65535 * scale_y, 4),
+            "resolution": resolution,
+            "water_level": water,
+            "factions": factions,
+            "spawns": spawns,
+            "samples": samples,
+        }
+    return levels
+
+
+# ---------------------------------------------------------------- weapons
+
+
+def mortars(game: Game, source: str) -> list[dict]:
+    factions = mortar_factions(source)
+    result = []
+    for root, (ident, name) in MORTARS.items():
+        shells = [
+            (gun, projectile_of(game, gun), ancestors)
+            for gun, ancestors in game.db.walk(root)
+            if gun.kind.lower() == "genericfirearm"
+        ]
+        shells = [s for s in shells if s[1] and re.search(r"mortar_(he|frag)_shell$", s[1].name)]
+        for gun, projectile, ancestors in sorted(shells, key=lambda s: "frag" in s[1].name)[:1]:
+            low, high = pitch_limits(gun, ancestors)
+            # The barrel joint carries the limits; fall back to the known range.
+            result.append(
+                {
+                    "id": ident,
+                    "name": name,
+                    "category": "mortar",
+                    **ballistics(game, gun, projectile),
+                    "min_elev_deg": low,
+                    "max_elev_deg": high,
+                    "arcs": ["high"],
+                    "factions": sorted(factions.get(root, ())),
+                }
+            )
+    return result
+
+
+def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
+    cache: dict[str, list] = {}
+
+    def launchers(vehicle: str) -> list:
+        if vehicle not in cache:
+            cache[vehicle] = [
+                (gun, projectile_of(game, gun), pitch_limits(gun, ancestors))
+                for gun, ancestors in game.db.walk(vehicle)
+                if gun.kind.lower() == "genericfirearm"
+                and VEHICLE_LAUNCHER.search(gun.props.get("projectiletemplate", "").lower())
+            ]
+        return cache[vehicle]
+
+    groups: dict[tuple, dict] = {}
+    for map_name, level in levels.items():
+        for faction, vehicle in level["spawns"]:
+            for gun, projectile, (low, high) in launchers(vehicle):
+                name = VEHICLE_NAMES.get(vehicle.removesuffix("_bf2"), vehicle)
+                stats = ballistics(game, gun, projectile)
+                key = (name, stats["velocity"], stats["drag"], stats["splash_m"], low, high)
+                entry = groups.setdefault(
+                    key,
+                    {
+                        "name": name,
+                        "category": "rocket" if "rocket" in projectile.name else "vehicle",
+                        **stats,
+                        "min_elev_deg": low,
+                        "max_elev_deg": high,
+                        "arcs": ["low", "high"],
+                        "factions": set(),
+                        "assets": set(),
+                        "maps": set(),
+                    },
+                )
+                if not map_name.startswith("test_"):  # practice levels mix armies freely
+                    entry["factions"].add(faction)
+                entry["assets"].add(vehicle)
+                entry["maps"].add(map_name)
+    result = []
+    for (name, *_), entry in sorted(groups.items()):
+        ident = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+        if any(other["id"] == ident for other in result):
+            ident += "_" + sorted(entry["assets"])[0].split("_")[0]
+        result.append(
+            {
+                "id": ident,
+                **entry,
+                "factions": sorted(entry["factions"]),
+                "assets": sorted(entry["assets"]),
+            }
+        )
+    return result
+
+
+def faction_kits(game: Game) -> dict[str, set[str]]:
+    result = collections.defaultdict(set)
+    with zipfile.ZipFile(game.content / "factions_server.zip") as archive:
+        for name in archive.namelist():
+            match = re.match(r"(?i)spawnkits/([^/]+)/.*\.tweak$", name)
+            if not match:
+                continue
+            for line in archive.read(name).decode("latin-1").splitlines():
+                if '"initkit"' in line:
+                    for kit in re.findall(r'"([^"]+)"', line)[2:4]:
+                        result[base_faction(match.group(1))].add(kit.lower())
+    return result
+
+
+def sight_marks(game: Game) -> dict[str, list[int]]:
+    """Range-sight settings offered by each launcher, from the training scripts."""
+    marks = collections.defaultdict(set)
+    with zipfile.ZipFile(game.content / "common_server.zip") as archive:
+        for name in archive.namelist():
+            match = re.match(r"(?i)tr_scripts/([^/]+)/tr_am_\w+?zero_?(\d+)\.con$", name)
+            if match:
+                folder = match.group(1).lower()
+                folder = {"m79": "insrg_m79", "l85a2ag36ugl": "gbrgl_l85a2ag36"}.get(folder, folder)
+                marks[folder].add(int(match.group(2)))
+    return {weapon: sorted(values) for weapon, values in marks.items()}
+
+
+def flat_angle(velocity: float, gravity: float, drag: float, distance: float) -> float | None:
+    """Low-arc launch angle (radians) to hit level ground at ``distance``."""
+
+    def height(theta: float) -> float:
+        vx = velocity * math.cos(theta)
+        if drag == 0:
+            return distance * math.tan(theta) - gravity * distance**2 / (2 * vx**2)
+        remaining = 1 - drag * distance / vx
+        if remaining <= 0:
+            return -math.inf
+        return (
+            distance * math.tan(theta)
+            + gravity * distance / (drag * vx)
+            + gravity / drag**2 * math.log(remaining)
+        )
+
+    low, high = 0.0, math.radians(42)
+    if height(high) < 0:
+        return None
+    for _ in range(40):
+        middle = (low + high) / 2
+        low, high = (middle, high) if height(middle) < 0 else (low, middle)
+    return low
+
+
+def sight_errors(game: Game, weapon: str, velocity: float, gravity: float, drag: float) -> list[float]:
+    """Sight-animation pitch minus model angle (degrees), per range mark."""
+    errors = []
+    pattern = re.compile(rf"objects/weapons/handheld/{weapon}/.*zoom_fire\w*?zero_?(\d+)\.baf$")
+    for path in sorted(game.fs.files):
+        match = pattern.match(path)
+        if not match:
+            continue
+        pose = bf2.parse_baf(game.fs.read(path))[0][-1]
+        pitch = math.degrees(2 * math.atan2(-pose[0], pose[3]))
+        angle = flat_angle(velocity, gravity, drag, int(match.group(1)))
+        if angle is not None:
+            errors.append(pitch - math.degrees(angle))
+    return errors
+
+
+def sight_velocity(game: Game, weapon: str, params: dict) -> float | None:
+    """Velocity the range marks were calibrated for, if the files agree with one."""
+    gravity = ENGINE_GRAVITY * params["gravity_modifier"]
+    for velocity in (params["velocity"], 82.0):
+        errors = sight_errors(game, SIGHT_DONORS.get(weapon, weapon), velocity, gravity, params["drag"])
+        if len(errors) < 3:
+            continue
+        offset = sum(errors) / len(errors)  # constant tilt of the sight model
+        if math.sqrt(sum((e - offset) ** 2 for e in errors) / len(errors)) < 0.1:
+            return velocity
+    return None
+
+
+def family_name(hud_name: str) -> str:
+    base = re.sub(r"(?i)\b(iron|scope|aimpoint|eotech|eomgn|smoke|wrap|z-point)\b", "", hud_name)
+    base = re.sub(r"(?i)\bugl\b", "", base)
+    return " ".join(base.split())
+
+
+HUD_FALLBACK = {
+    "usrgl_m1garand": "M1 Garand M7",
+    "gergl_k98_ap": "Kar98k rifle grenade",
+    "plrgl_berylgbpo40eomgn": "Beryl GPBO-40",
+    "plrgl_berylgbpo40eotech": "Beryl GPBO-40",
+    "usrgl_m4eotechugl": "M4A1 M203",
+    "usrgl_m4ugl": "M4A1 M203",
+}
+
+
+def grenade_launchers(game: Game) -> list[dict]:
+    kit_factions = collections.defaultdict(set)
+    for faction, kits in faction_kits(game).items():
+        for kit in kits:
+            kit_factions[kit].add(faction)
+
+    users: dict[str, set[str]] = collections.defaultdict(set)
+    for kit in game.db.templates.values():
+        if kit.kind.lower() != "kit" or kit.name not in kit_factions:
+            continue
+        for gun, _ in game.db.walk(kit.name):
+            projectile = projectile_of(game, gun)
+            is_smoke = "smoke" in gun.name or (projectile and "smoke" in projectile.name)
+            if gun.kind.lower() == "genericfirearm" and projectile and GRENADE.search(projectile.name) and not is_smoke:
+                users[gun.name] |= kit_factions[kit.name]
+
+    marks = sight_marks(game)
+    groups: dict[tuple, dict] = {}
+    for weapon, factions in sorted(users.items()):
+        gun = game.db.get(weapon)
+        params = ballistics(game, gun, projectile_of(game, gun))
+        hud = HUD_FALLBACK.get(weapon) or family_name(gun.props.get("weaponhud.hudname", weapon))
+        key = (hud, params["velocity"], params["drag"], params["splash_m"])
+        entry = groups.setdefault(
+            key,
+            {"name": hud, "category": "grenadier", **params, "factions": set(), "assets": set(),
+             "sight_marks": set(), "sight_velocity": None},
+        )
+        entry["factions"] |= factions
+        entry["assets"].add(weapon)
+        if not NO_SIGHT.search(weapon):
+            entry["sight_marks"] |= set(marks.get(weapon) or marks.get(SIGHT_DONORS.get(weapon, ""), []))
+            entry["sight_velocity"] = entry["sight_velocity"] or sight_velocity(game, weapon, params)
+
+    result = []
+    for (hud, velocity, _, _), entry in sorted(groups.items()):
+        ident = "gl_" + re.sub(r"[^a-z0-9]+", "_", hud.lower()).strip("_")
+        if any(other["id"] == ident for other in result):
+            ident += f"_{int(velocity)}"
+        if entry["sight_velocity"] is None or not entry["sight_marks"]:
+            entry["sight_marks"], entry["sight_velocity"] = set(), None
+        result.append(
+            {
+                "id": ident,
+                **entry,
+                # Handheld: the soldier's view limit, not a value from a .tweak file.
+                "min_elev_deg": -60.0,
+                "max_elev_deg": 85.0,
+                "arcs": ["low", "high"],
+                "factions": sorted(entry["factions"]),
+                "assets": sorted(entry["assets"]),
+                "sight_marks": sorted(entry["sight_marks"]),
+            }
+        )
+    return result
+
+
+# ---------------------------------------------------------------- output
+
+
+def toml_value(value) -> str:
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, int):
+        return str(value)
+    return "[" + ", ".join(toml_value(v) for v in value) + "]"
+
+
+def write_weapons(game: Game, weapons: list[dict], factions: dict[str, str]) -> None:
+    lines = [
+        "# Generated by tools/extract-game-data/extract.py - do not edit by hand.",
+        f"# Source: Project Reality {game.version}. Physics: docs/GAME_DATA.md.",
+        "",
+        f"game_version = {toml_value(game.version)}",
+        f"gravity = {ENGINE_GRAVITY}",
+        "",
+        "[factions]",
+    ]
+    used = sorted({f for w in weapons for f in w["factions"]})
+    lines += [f"{f} = {toml_value(factions.get(f, f))}" for f in used]
+    for weapon in weapons:
+        lines += ["", "[[weapons]]"]
+        for key, value in weapon.items():
+            if key == "maps" or value is None or value == []:
+                continue
+            lines.append(f"{key} = {toml_value(value)}")
+    (REPO / "data" / "weapons.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_maps(game: Game, levels: dict, vehicle_entries: list[dict]) -> None:
+    lines = [
+        "# Generated by tools/extract-game-data/extract.py - do not edit by hand.",
+        f"# Source: Project Reality {game.version} levels/*/server.zip.",
+    ]
+    for name, level in sorted(levels.items()):
+        factions = sorted(level["factions"])
+        launchers = sorted(w["id"] for w in vehicle_entries if name in w["maps"])
+        lines += [
+            "",
+            f"[maps.{name}]",
+            f"size = {level['size']}",
+            f"height_scale = {level['height_scale']}",
+            f"resolution = {level['resolution']}",
+        ]
+        if level["water_level"] is not None:
+            lines.append(f"water_level = {level['water_level']}")
+        lines.append(f"factions = {toml_value(factions)}")
+        lines.append(f"vehicle_weapons = {toml_value(launchers)}")
+    (REPO / "data" / "maps.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def check_heightmaps(levels: dict) -> None:
+    stale, missing = [], []
+    for folder in sorted((REPO / "processed_maps").iterdir()):
+        packed = folder / "heightmap.json.gz"
+        if not packed.is_file():
+            continue
+        level = levels.get(folder.name.lower())
+        if level is None:
+            missing.append(folder.name)
+            continue
+        data = json.loads(gzip.decompress(packed.read_bytes()))["data"]
+        if data and isinstance(data[0], list):
+            data = [v for row in data for v in row]
+        if array.array("H", data) != level["samples"]:
+            stale.append(folder.name)
+    unprocessed = sorted(set(levels) - {p.name.lower() for p in (REPO / "processed_maps").iterdir()})
+    print(f"heightmaps: {len(stale)} differ from the game {stale}")
+    print(f"processed but not installed: {missing}")
+    print(f"installed but not processed: {unprocessed}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", type=Path, default=Path(r"C:\Program Files (x86)\Project Reality\Project Reality BF2"))
+    parser.add_argument("--check-heightmaps", action="store_true")
+    args = parser.parse_args()
+
+    game = Game(args.game)
+    source = game.python_config()
+    levels = read_levels(game)
+    vehicle_entries = vehicle_weapons(game, levels)
+    weapons = mortars(game, source) + vehicle_entries + grenade_launchers(game)
+    write_weapons(game, weapons, faction_names(source))
+    write_maps(game, levels, vehicle_entries)
+    print(f"PR {game.version}: {len(weapons)} weapons, {len(levels)} maps")
+    if args.check_heightmaps:
+        check_heightmaps(levels)
+
+
+if __name__ == "__main__":
+    main()

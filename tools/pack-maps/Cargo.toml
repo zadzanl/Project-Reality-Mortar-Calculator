@@ -1,0 +1,17 @@
+[package]
+name = "pack-maps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Maintainer tool: processed_maps/ to .prmap files"
+publish = false
+
+[dependencies]
+flate2 = "1"
+png = "0.17"
+pr-assets = { path = "../../crates/pr-assets" }
+pr-core = { path = "../../crates/pr-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+webp = { version = "0.3", default-features = false }
+zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -1,0 +1,25 @@
+{
+  "name": "PR Indirect Fire Calculator",
+  "short_name": "PR Mortar",
+  "description": "Offline ballistic calculator for Project Reality: BF2 mortars, grenadiers, vehicle AGLs, and rocket technicals.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080B0E",
+  "theme_color": "#080B0E",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

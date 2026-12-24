@@ -1,0 +1,166 @@
+//! Turning a weapon, a map and two points into something a player can dial in.
+
+use pr_core::{
+    calculate_azimuth, sight_setting, solve_with_terrain, ArcMode, FiringSolution, Heightmap,
+    SightSetting, SolutionError, SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile,
+    PROJECT_GRAVITY, PR_GAME_GRAVITY,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::mission::Target;
+
+/// Half the length over which a vehicle's tilt is read from the ground.
+const HALF_WHEELBASE_M: f64 = 2.5;
+
+/// Default height of the muzzle above the ground under the shooter (m).
+///
+/// Mortars keep ground-to-ground height to match PR's range table and the
+/// legacy calculator; low-angle infantry and vehicle weapons need real muzzle
+/// height so gentle terrain swells near the shooter do not falsely trip the
+/// terrain-obstruction check.
+pub fn muzzle_height_m(category: WeaponCategory) -> f64 {
+    match category {
+        WeaponCategory::Mortar => 0.0,
+        WeaponCategory::Grenadier => 1.5,
+        WeaponCategory::Vehicle => 2.2,
+        WeaponCategory::Rocket => 2.0,
+    }
+}
+
+/// Which gravity the mortar is solved with. Other weapons always use the game's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MortarGravity {
+    /// 14.86 m/s², as the original web calculator.
+    #[default]
+    Project,
+    /// 14.73 m/s², which reproduces the game's own mortar table.
+    Game,
+}
+
+pub struct Setup<'a> {
+    pub weapon: &'a WeaponProfile,
+    pub arc: ArcMode,
+    pub mortar_gravity: MortarGravity,
+    /// Added to the vehicle pitch read from the terrain (degrees).
+    pub pitch_offset_deg: f64,
+}
+
+pub struct Shot {
+    pub solution: Result<FiringSolution, SolutionError>,
+    pub sight: Option<SightSetting>,
+    /// Ground height at the target (m).
+    pub ground_m: f64,
+    /// Nose-up tilt of a vehicle mount (degrees); zero for hand-held and
+    /// deployed weapons.
+    pub tilt_deg: f64,
+}
+
+/// Why a vehicle mount cannot reach, when the ground under it is the cause.
+pub fn tilt_hint(shot: &Shot) -> Option<String> {
+    let at_a_limit = matches!(
+        shot.solution,
+        Err(SolutionError::AngleTooLow { .. } | SolutionError::AngleTooHigh { .. })
+    );
+    (at_a_limit && shot.tilt_deg.abs() >= 1.0).then(|| {
+        format!(
+            "The ground here tilts your vehicle {:+.0}° toward the target. \
+             Try flatter ground.",
+            shot.tilt_deg
+        )
+    })
+}
+
+/// The preferred arc if the weapon has it, else the weapon's usual one.
+pub fn arc_for(weapon: &WeaponProfile, preferred: Option<ArcMode>) -> ArcMode {
+    preferred
+        .filter(|arc| weapon.arcs.contains(arc))
+        .unwrap_or_else(|| weapon.default_arc())
+}
+
+impl Setup<'_> {
+    pub fn base_gravity(&self) -> f64 {
+        match (self.weapon.category, self.mortar_gravity) {
+            (WeaponCategory::Mortar, MortarGravity::Project) => PROJECT_GRAVITY,
+            _ => PR_GAME_GRAVITY,
+        }
+    }
+
+    pub fn solve(
+        &self,
+        ground: &Heightmap,
+        launcher: Vec2,
+        launcher_offset_m: f64,
+        target: &Target,
+    ) -> Shot {
+        let stands_at = ground.elevation_at(launcher.x, launcher.y)
+            + muzzle_height_m(self.weapon.category)
+            + launcher_offset_m;
+        let ground_m = ground.elevation_at(target.at.x, target.at.y);
+        let from = Vec3::new(launcher.x, launcher.y, stands_at);
+        let to = Vec3::new(target.at.x, target.at.y, ground_m);
+        let tilt_deg = self.pitch(ground, from, to);
+        let options = SolveOptions {
+            arc: self.arc,
+            base_gravity: self.base_gravity(),
+            target_height_offset_m: target.offset_m,
+            chassis_pitch_deg: tilt_deg,
+        };
+        let solution = solve_with_terrain(self.weapon, ground, from, to, options);
+        let sight = solution
+            .as_ref()
+            .ok()
+            .and_then(|s| sight_setting(self.weapon, self.base_gravity(), s));
+        Shot {
+            solution,
+            sight,
+            ground_m,
+            tilt_deg,
+        }
+    }
+
+    /// Nose-up tilt of a vehicle mount along the line of fire.
+    fn pitch(&self, ground: &Heightmap, from: Vec3, to: Vec3) -> f64 {
+        if !self.weapon.follows_chassis() {
+            return 0.0;
+        }
+        let azimuth = calculate_azimuth(from.x, from.y, to.x, to.y);
+        ground.slope_along_azimuth_deg(from.x, from.y, azimuth, HALF_WHEELBASE_M)
+            + self.pitch_offset_deg
+    }
+}
+
+/// Elevation the way the weapon's user reads it: mils for mortars, degrees
+/// otherwise. The second value is the same angle in the other unit.
+pub fn elevation_text(weapon: &WeaponProfile, solution: &FiringSolution) -> (String, String) {
+    let mils = format!("{:.0} mil", solution.elevation_mils);
+    let degrees = format!("{:.1}°", solution.elevation_degrees);
+    if weapon.category == WeaponCategory::Mortar {
+        (mils, degrees)
+    } else {
+        (degrees, mils)
+    }
+}
+
+/// One line to read out or paste into squad chat.
+pub fn radio_call(number: usize, grid: &str, weapon: &WeaponProfile, shot: &Shot) -> String {
+    let solution = match &shot.solution {
+        Ok(solution) => solution,
+        Err(error) => return format!("T{number} [{grid}] | NO SOLUTION: {error}"),
+    };
+    let (main, other) = elevation_text(weapon, solution);
+    let elevation = match weapon.category {
+        WeaponCategory::Mortar => format!("{main} ({other})"),
+        _ => main,
+    };
+    let mut call = format!(
+        "T{number} [{grid}] | AZ {:.1}° | EL {elevation} | D {:.0} m | TOF {:.1} s",
+        solution.azimuth_deg, solution.distance, solution.time_of_flight
+    );
+    if let Some(sight) = shot.sight {
+        call += &format!(" | SIGHT {:.0} m", sight.equivalent_range_m);
+    }
+    if let Some(hit) = solution.collision {
+        call += &format!(" | BLOCKED at {:.0} m", hit.distance_m);
+    }
+    call
+}

@@ -1,0 +1,65 @@
+//! Ballistics, coordinate grid, heightmap sampling and terrain checks for
+//! Project Reality: BF2 indirect-fire weapons.
+//!
+//! No UI or filesystem dependencies, so every front end can share it.
+
+pub mod ballistics;
+pub mod grid;
+pub mod heightmap;
+pub mod trajectory;
+pub mod weapons;
+
+pub use ballistics::{
+    calculate_azimuth, calculate_distance, check_terrain_clearance, compute_dispersion,
+    degrees_to_mils, mils_to_degrees, radians_to_degrees, radians_to_mils, range_envelope,
+    sight_setting,
+    solve_firing_solution, solve_with_terrain, ArcMode, DispersionEllipse, FiringSolution,
+    SightSetting, SolutionError, SolutionWarning, SolveOptions, TerrainCollision,
+    TrajectoryPoint,
+};
+pub use grid::{
+    grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, pr_keypad_scale, xy_to_grid,
+    GridRef, GRID_COLUMNS,
+};
+pub use heightmap::Heightmap;
+pub use trajectory::Trajectory;
+pub use weapons::{MapCatalog, MapInfo, WeaponCategory, WeaponProfile, WeaponsConfig};
+
+/// Gravity the game engine applies (m/s²), fitted to PR's own mortar table.
+pub const PR_GAME_GRAVITY: f64 = 14.73;
+
+/// Gravity the project's original web calculator uses (m/s²).
+pub const PROJECT_GRAVITY: f64 = 14.86;
+
+/// NATO mils per full circle.
+pub const MILS_PER_CIRCLE: f64 = 6400.0;
+
+/// Degrees per full circle.
+pub const DEGREES_PER_CIRCLE: f64 = 360.0;
+
+/// Horizontal map position in metres: origin top-left (north-west), +X east, +Y south.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vec2 {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Vec2 {
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+/// [`Vec2`] plus elevation (+Z up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+impl Vec3 {
+    pub const fn new(x: f64, y: f64, z: f64) -> Self {
+        Self { x, y, z }
+    }
+}

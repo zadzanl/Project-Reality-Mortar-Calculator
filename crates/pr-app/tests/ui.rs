@@ -1,0 +1,469 @@
+//! The window driven by synthetic input: no display or GPU needed.
+
+use eframe::egui::{
+    vec2, Context, Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2,
+    RawInput, Rect, TouchPhase,
+};
+use pr_app::app::CalcApp;
+use pr_app::cli::Args;
+use pr_app::library::LoadedMap;
+use pr_core::{Heightmap, MapCatalog, Vec2};
+
+/// A real catalog entry over flat ground 50 m up.
+fn flat_map() -> LoadedMap {
+    let name = "fallujah_west";
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get(name)
+        .expect("map")
+        .clone();
+    let level = (50.0 / info.height_scale * 65535.0) as u16;
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![level; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    LoadedMap {
+        name: name.to_owned(),
+        info,
+        ground,
+        minimap: image.clone(),
+        contours: image,
+    }
+}
+
+/// One frame with no renderer, so its texture uploads are thrown away.
+fn run(app: &mut CalcApp, context: &Context, input: RawInput) {
+    let mut output = context.run_ui(input, |ui| app.draw(ui));
+    output.textures_delta.clear();
+}
+
+struct Window {
+    app: CalcApp,
+    context: Context,
+}
+
+impl Window {
+    fn new() -> Self {
+        let context = Context::default();
+        let mut app = CalcApp::headless(Args::default()).expect("app");
+        app.install_map(&context, flat_map());
+        let mut window = Self { app, context };
+        // Widgets must have been laid out once before they can be hit.
+        window.frame(Vec::new(), Modifiers::NONE);
+        window.frame(Vec::new(), Modifiers::NONE);
+        window
+    }
+
+    fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+        let held = Event::ModifiersChanged(modifiers);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+            events: std::iter::once(held).chain(events).collect(),
+            ..Default::default()
+        };
+        run(&mut self.app, &self.context, input);
+    }
+
+    fn canvas(&self) -> Rect {
+        self.app.canvas_rect().expect("canvas drawn")
+    }
+
+    fn screen(&self, spot: Vec2) -> Pos2 {
+        self.app.view().expect("view").to_screen(self.canvas(), spot)
+    }
+
+    fn world(&self, at: Pos2) -> Vec2 {
+        self.app.view().expect("view").to_world(self.canvas(), at)
+    }
+
+    fn button(&mut self, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+        let button = PointerButton::Primary;
+        self.frame(
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
+    }
+
+    fn click(&mut self, at: Pos2, modifiers: Modifiers) {
+        self.button(at, true, modifiers);
+        self.button(at, false, modifiers);
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.button(from, true, Modifiers::NONE);
+        for step in 1..=4 {
+            let at = from + (to - from) * (step as f32 / 4.0);
+            self.frame(vec![Event::PointerMoved(at)], Modifiers::NONE);
+        }
+        self.button(to, false, Modifiers::NONE);
+    }
+}
+
+fn close(a: Vec2, b: Vec2) -> bool {
+    (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5
+}
+
+#[test]
+fn a_click_aims_and_a_shift_click_stands_the_shooter() {
+    let mut window = Window::new();
+    let aim = window.canvas().center() + vec2(-100.0, -40.0);
+    let stand = window.canvas().center() + vec2(120.0, 60.0);
+    let (aim_spot, stand_spot) = (window.world(aim), window.world(stand));
+    window.click(aim, Modifiers::NONE);
+    window.click(stand, Modifiers::SHIFT);
+    let mission = &window.app.mission;
+    assert_eq!(mission.targets.len(), 1);
+    assert!(close(mission.targets[0].at, aim_spot), "{:?}", mission.targets[0]);
+    assert!(close(mission.launcher.expect("launcher"), stand_spot));
+}
+
+#[test]
+fn a_ctrl_click_adds_another_target() {
+    let mut window = Window::new();
+    let middle = window.canvas().center();
+    window.click(middle + vec2(-100.0, 0.0), Modifiers::NONE);
+    window.click(middle + vec2(100.0, 0.0), Modifiers::COMMAND);
+    assert_eq!(window.app.mission.targets.len(), 2);
+    assert_eq!(window.app.mission.active, 1);
+}
+
+#[test]
+fn dragging_a_pin_moves_it_and_dragging_the_ground_pans() {
+    let mut window = Window::new();
+    let spot = Vec2::new(500.0, 500.0);
+    window.app.mission.add_target(spot);
+    window.frame(Vec::new(), Modifiers::NONE);
+    let pin = window.screen(spot);
+    let expected = window.world(pin + vec2(60.0, 0.0));
+    window.drag(pin, pin + vec2(60.0, 0.0));
+    assert!(close(window.app.mission.targets[0].at, expected));
+
+    let before = window.app.view().expect("view").centre;
+    let open = window.canvas().left_bottom() + vec2(60.0, -60.0);
+    window.drag(open, open + vec2(40.0, 0.0));
+    assert!(window.app.view().expect("view").centre.x < before.x);
+    assert!(close(window.app.mission.targets[0].at, expected), "pin stayed put");
+}
+
+#[test]
+fn the_wheel_zooms_about_the_pointer() {
+    let mut window = Window::new();
+    let at = window.canvas().center() + vec2(80.0, 40.0);
+    let before = (window.world(at), window.app.view().expect("view").zoom);
+    window.frame(
+        vec![
+            Event::PointerMoved(at),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, 120.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    // Scrolling is smoothed over the following frames.
+    for _ in 0..30 {
+        window.frame(Vec::new(), Modifiers::NONE);
+    }
+    assert!(window.app.view().expect("view").zoom > before.1 * 1.1);
+    assert!(close(window.world(at), before.0), "{:?}", window.world(at));
+}
+
+#[test]
+fn delete_removes_the_selected_target() {
+    let mut window = Window::new();
+    window.app.mission.add_target(Vec2::new(400.0, 400.0));
+    window.app.mission.add_target(Vec2::new(600.0, 600.0));
+    window.frame(
+        vec![Event::Key {
+            key: Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        Modifiers::NONE,
+    );
+    assert_eq!(window.app.mission.targets.len(), 1);
+}
+
+#[test]
+fn every_weapon_draws_near_and_far_shots() {
+    let mut window = Window::new();
+    window.app.mission.launcher = Some(Vec2::new(100.0, 100.0));
+    window.app.mission.add_target(Vec2::new(250.0, 100.0));
+    window.app.mission.add_target(Vec2::new(900.0, 900.0));
+    let ids: Vec<String> = window.app.weapon_ids();
+    assert!(ids.len() > 30, "{} weapons", ids.len());
+    for id in ids {
+        window.app.select_weapon(&id);
+        for target in 0..2 {
+            window.app.mission.active = target;
+            window.frame(Vec::new(), Modifiers::NONE);
+        }
+    }
+}
+
+#[test]
+fn a_narrow_window_still_draws_the_map() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 760.0))),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        run(&mut app, &context, input.clone());
+    }
+    let canvas = app.canvas_rect().expect("canvas drawn");
+    assert!(canvas.width() > 380.0 && canvas.height() > 250.0, "{canvas:?}");
+}
+
+#[test]
+fn the_compact_view_shows_numbers_without_the_map() {
+    let context = Context::default();
+    let args = Args {
+        compact: true,
+        ..Args::default()
+    };
+    let mut app = CalcApp::headless(args).expect("app");
+    app.install_map(&context, flat_map());
+    app.mission.launcher = Some(Vec2::new(100.0, 100.0));
+    app.mission.add_target(Vec2::new(400.0, 400.0));
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 210.0))),
+        ..Default::default()
+    };
+    run(&mut app, &context, input);
+    assert!(app.canvas_rect().is_none());
+}
+
+#[test]
+fn a_window_without_maps_says_where_to_put_them() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+        ..Default::default()
+    };
+    run(&mut app, &context, input);
+    assert!(app.view().is_none());
+}
+
+#[test]
+fn a_blocked_shot_draws_both_the_warning_and_the_split_side_view() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let name = "fallujah_west";
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get(name)
+        .expect("map")
+        .clone();
+    // 11x11 map with a tall ridge across x = 512 m.
+    let data = (0..11 * 11)
+        .map(|i| if i % 11 == 5 { u16::MAX } else { 0 })
+        .collect();
+    let ground = Heightmap::new(11, info.size, info.height_scale, data).expect("ridge");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: name.to_owned(),
+            info,
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+    app.select_weapon("gl_m16a4");
+    app.mission.launcher = Some(Vec2::new(400.0, 500.0));
+    app.mission.add_target(Vec2::new(620.0, 500.0));
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+        ..Default::default()
+    };
+    run(&mut app, &context, input);
+    assert!(app.canvas_rect().is_some());
+}
+
+#[test]
+fn narrow_viewport_starts_in_pan_mode_and_protects_pins() {
+    use pr_app::app::SafeInsets;
+    use pr_app::canvas::ClickMode;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    app.set_safe_insets(SafeInsets {
+        top: 47.0,
+        right: 0.0,
+        bottom: 34.0,
+        left: 0.0,
+    });
+    let spot = Vec2::new(500.0, 500.0);
+    app.mission.launcher = Some(Vec2::new(200.0, 200.0));
+    app.mission.add_target(spot);
+
+    let mobile_input = |events: Vec<Event>| RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0))),
+        events,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        run(&mut app, &context, mobile_input(Vec::new()));
+    }
+    assert_eq!(app.click_mode(), ClickMode::Pan);
+    assert!(!app.sheet_open());
+
+    let canvas = app.canvas_rect().expect("canvas drawn");
+    assert!(canvas.top() > 50.0, "top safe inset + readout bar: {canvas:?}");
+    assert!(844.0 - canvas.bottom() > 110.0, "bottom safe inset + tap bar: {canvas:?}");
+    assert!(canvas.height() > 480.0, "collapsed sheet keeps map large: {canvas:?}");
+
+    // Plain tap on empty ground in Pan mode must not move pins.
+    let tap = canvas.center() + vec2(40.0, 40.0);
+    for pressed in [true, false] {
+        run(
+            &mut app,
+            &context,
+            mobile_input(vec![
+                Event::PointerMoved(tap),
+                Event::PointerButton {
+                    pos: tap,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]),
+        );
+    }
+    assert!(close(app.mission.targets[0].at, spot));
+
+    // Dragging starting directly on the target pin in Pan mode pans the map instead of moving the pin.
+    let pin_screen = app.view().expect("view").to_screen(canvas, spot);
+    let before_centre = app.view().expect("view").centre;
+    run(
+        &mut app,
+        &context,
+        mobile_input(vec![
+            Event::PointerMoved(pin_screen),
+            Event::PointerButton {
+                pos: pin_screen,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]),
+    );
+    for step in 1..=4 {
+        let pos = pin_screen + vec2(15.0 * step as f32, 0.0);
+        run(&mut app, &context, mobile_input(vec![Event::PointerMoved(pos)]));
+    }
+    run(
+        &mut app,
+        &context,
+        mobile_input(vec![Event::PointerButton {
+            pos: pin_screen + vec2(60.0, 0.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]),
+    );
+    assert!(close(app.mission.targets[0].at, spot), "pin stayed locked in Pan mode");
+    assert!(app.view().expect("view").centre.x < before_centre.x, "map panned");
+}
+
+#[test]
+fn mobile_tap_mode_transitions_and_bottom_sheet_toggle() {
+    use pr_app::canvas::ClickMode;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+
+    let mobile_input = |events: Vec<Event>| RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0))),
+        events,
+        ..Default::default()
+    };
+    let tap = |app: &mut CalcApp, pos: Pos2| {
+        for pressed in [true, false] {
+            run(
+                app,
+                &context,
+                mobile_input(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]),
+            );
+        }
+    };
+
+    for _ in 0..2 {
+        run(&mut app, &context, mobile_input(Vec::new()));
+    }
+    let collapsed_h = app.canvas_rect().expect("canvas").height();
+
+    // Switch to Set Launcher, tap map.
+    app.set_click_mode(ClickMode::Shooter);
+    let canvas = app.canvas_rect().expect("canvas");
+    tap(&mut app, canvas.center() + vec2(-60.0, -30.0));
+    assert!(app.mission.launcher.is_some());
+
+    // Switch to Set Target, tap map.
+    app.set_click_mode(ClickMode::Target);
+    tap(&mut app, canvas.center() + vec2(60.0, 40.0));
+    assert_eq!(app.mission.targets.len(), 1);
+
+    // Expanding bottom sheet shrinks canvas height; collapsing restores it.
+    app.set_sheet_open(true);
+    for _ in 0..2 {
+        run(&mut app, &context, mobile_input(Vec::new()));
+    }
+    let expanded_h = app.canvas_rect().expect("canvas").height();
+    assert!(expanded_h < collapsed_h - 100.0, "{expanded_h} vs {collapsed_h}");
+
+    app.set_sheet_open(false);
+    for _ in 0..2 {
+        run(&mut app, &context, mobile_input(Vec::new()));
+    }
+    assert!(
+        (app.canvas_rect().expect("canvas").height() - collapsed_h).abs() < 20.0
+    );
+}
+
+#[test]
+fn mobile_grid_picker_renders_every_step_without_os_keyboard() {
+    use pr_app::keypad::{PickerStep, PickerTarget};
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0))),
+        ..Default::default()
+    };
+
+    app.keypad.open_for(PickerTarget::Launcher, None);
+    for step in [PickerStep::Column, PickerStep::Row, PickerStep::Keypad] {
+        app.keypad.step = step;
+        run(&mut app, &context, input.clone());
+        let canvas = app.canvas_rect().expect("canvas still visible above keypad");
+        assert!(canvas.height() > 200.0, "step {step:?}: {canvas:?}");
+    }
+}

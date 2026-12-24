@@ -1,0 +1,667 @@
+//! Application state and window layout (desktop wide + mobile `< 720 pt`).
+
+use std::error::Error;
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, vec2, Align, Context, Event, Frame, Key, Layout, Margin, RichText, Stroke,
+    TextureFilter, TextureHandle, TextureOptions, ThemePreference, Ui, Vec2, ViewportCommand,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use eframe::egui::WindowLevel;
+#[cfg(not(target_arch = "wasm32"))]
+use pr_assets::DirMapProvider;
+use pr_assets::{pretty_map_name, MapProvider};
+use pr_core::{
+    grid_to_xy, GridRef, Heightmap, MapCatalog, MapInfo, WeaponProfile, WeaponsConfig,
+};
+
+use crate::canvas::{CanvasState, ClickMode};
+use crate::cli::Args;
+use crate::fire::{arc_for, Setup, Shot};
+use crate::keypad::{GridPicker, PickerTarget};
+use crate::library::{available_maps, LoadedMap, Loader};
+use crate::mission::Mission;
+use crate::panel::Inputs;
+use crate::settings::{Settings, STORAGE_KEY};
+use crate::theme;
+use crate::view::MapView;
+
+pub type StartError = Box<dyn Error + Send + Sync>;
+
+/// Below this width (points) the app switches to the mobile bottom-sheet layout.
+pub const MOBILE_WIDTH: f32 = 720.0;
+const PROFILE_HEIGHT: f32 = 140.0;
+const FULL_SIZE: Vec2 = Vec2::new(1280.0, 820.0);
+const COMPACT_SIZE: Vec2 = Vec2::new(400.0, 210.0);
+
+/// Display safe-area insets (points) for notches, Dynamic Island, and home bars.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct SafeInsets {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+fn clamp_margin(value: f32) -> i8 {
+    value.round().clamp(0.0, 127.0) as i8
+}
+
+pub(crate) struct ActiveMap {
+    pub name: String,
+    pub info: MapInfo,
+    pub ground: Heightmap,
+    pub minimap: TextureHandle,
+    pub contours: TextureHandle,
+}
+
+pub struct CalcApp {
+    pub mission: Mission,
+    pub keypad: GridPicker,
+    pub(crate) weapons: WeaponsConfig,
+    pub(crate) catalog: MapCatalog,
+    pub(crate) settings: Settings,
+    pub(crate) provider: Option<Arc<dyn MapProvider>>,
+    pub(crate) maps: Vec<String>,
+    pub(crate) loader: Loader,
+    pub(crate) map: Option<ActiveMap>,
+    pub(crate) canvas: CanvasState,
+    pub(crate) inputs: Inputs,
+    pub(crate) message: Option<String>,
+    /// Command-line positions, waiting for their map's size.
+    scripted: Option<Args>,
+    /// Window size to go back to when leaving the compact view.
+    full_size: Vec2,
+    /// Display safe-area insets (notches / home indicator).
+    safe_insets: SafeInsets,
+    /// Whether the mobile (`< 720 pt`) bottom sheet is expanded.
+    sheet_open: bool,
+    /// Ensures mobile layout starts in safe `Pan` mode once without overriding user picks.
+    mobile_mode_initialized: bool,
+    /// Ensures bundled BF5 fonts & visuals are installed (including headless tests).
+    theme_installed: bool,
+    /// Last viewport size observed, to refresh web safe-area insets on rotation.
+    #[cfg(target_arch = "wasm32")]
+    last_viewport_size: Option<Vec2>,
+    #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
+    screenshot: Option<crate::screenshot::Screenshot>,
+}
+
+impl CalcApp {
+    /// Desktop start: remembered settings and auto-discovered `.prmap` folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Result<Self, StartError> {
+        let provider: Option<Arc<dyn MapProvider>> =
+            DirMapProvider::discover(args.maps_dir.as_deref())
+                .map(|dir| Arc::new(dir) as Arc<dyn MapProvider>);
+        Self::with_provider(cc, args, provider)
+    }
+
+    /// Platform-agnostic start accepting any [`MapProvider`] (Desktop, Android, WASM).
+    pub fn with_provider(
+        cc: &eframe::CreationContext<'_>,
+        args: Args,
+        provider: Option<Arc<dyn MapProvider>>,
+    ) -> Result<Self, StartError> {
+        let settings = cc
+            .storage
+            .and_then(|storage| eframe::get_value(storage, STORAGE_KEY))
+            .unwrap_or_default();
+        let start_small = args.compact;
+        let mut app = Self::with_settings(args, settings)?;
+        theme::install(&cc.egui_ctx);
+        app.theme_installed = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        if start_small || app.settings.compact {
+            // Avoid capturing the initial persisted tiny size as `full_size`.
+            app.settings.compact = false;
+            app.set_compact(&cc.egui_ctx, true);
+        } else {
+            app.send_window_level(&cc.egui_ctx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = start_small;
+            app.settings.compact = false;
+        }
+        app.open_library(&cc.egui_ctx, provider);
+        Ok(app)
+    }
+
+    /// Default settings and no map library, for tests.
+    pub fn headless(args: Args) -> Result<Self, StartError> {
+        Self::with_settings(args, Settings::default())
+    }
+
+    fn with_settings(args: Args, mut settings: Settings) -> Result<Self, StartError> {
+        let weapons = WeaponsConfig::load_default()?;
+        let catalog = MapCatalog::load_default()?;
+        if let Some(id) = &args.weapon {
+            weapons
+                .by_id(id)
+                .ok_or_else(|| format!("unknown weapon {id}"))?;
+            settings.weapon.clone_from(id);
+        }
+        if let Some(name) = &args.map {
+            catalog
+                .get(name)
+                .ok_or_else(|| format!("unknown map {name}"))?;
+            settings.map = Some(name.clone());
+        }
+        if weapons.by_id(&settings.weapon).is_none() {
+            settings.weapon = Settings::default().weapon;
+        }
+        settings.compact |= args.compact;
+        Ok(Self {
+            mission: Mission::default(),
+            keypad: GridPicker::default(),
+            weapons,
+            catalog,
+            settings,
+            provider: None,
+            maps: Vec::new(),
+            loader: Loader::default(),
+            map: None,
+            canvas: CanvasState::default(),
+            inputs: Inputs::default(),
+            message: None,
+            #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
+            screenshot: args.screenshot.clone().map(crate::screenshot::Screenshot::new),
+            scripted: Some(args),
+            full_size: FULL_SIZE,
+            safe_insets: SafeInsets::default(),
+            sheet_open: false,
+            mobile_mode_initialized: false,
+            theme_installed: false,
+            #[cfg(target_arch = "wasm32")]
+            last_viewport_size: None,
+        })
+    }
+
+    pub fn set_safe_insets(&mut self, insets: SafeInsets) {
+        self.safe_insets = insets;
+    }
+
+    pub fn safe_insets(&self) -> SafeInsets {
+        self.safe_insets
+    }
+
+    pub fn set_message(&mut self, message: String) {
+        self.message = Some(message);
+    }
+
+    pub fn click_mode(&self) -> ClickMode {
+        self.canvas.mode
+    }
+
+    pub fn set_click_mode(&mut self, mode: ClickMode) {
+        self.canvas.mode = mode;
+        self.mobile_mode_initialized = true;
+    }
+
+    pub fn sheet_open(&self) -> bool {
+        self.sheet_open
+    }
+
+    pub fn set_sheet_open(&mut self, open: bool) {
+        self.sheet_open = open;
+        if open {
+            self.keypad.close();
+        }
+    }
+
+    fn open_library(&mut self, context: &Context, provider: Option<Arc<dyn MapProvider>>) {
+        self.maps = provider
+            .as_deref()
+            .map(|source| available_maps(source, &self.catalog))
+            .unwrap_or_default();
+        self.provider = provider;
+        let wanted = self.settings.map.clone();
+        let first = wanted
+            .clone()
+            .filter(|name| self.maps.contains(name))
+            .or_else(|| self.maps.first().cloned());
+        if let (Some(wanted), Some(first)) = (&wanted, &first) {
+            if wanted != first {
+                self.message = Some(format!("No map pack for {wanted}; showing {first}."));
+            }
+        }
+        if let Some(name) = first {
+            self.pick_map(context, &name);
+        }
+    }
+
+    pub(crate) fn pick_map(&mut self, context: &Context, name: &str) {
+        let (Some(provider), Some(info)) = (&self.provider, self.catalog.get(name)) else {
+            return;
+        };
+        self.loader
+            .start(context, provider, name.to_owned(), info.clone());
+        self.settings.map = Some(name.to_owned());
+    }
+
+    /// Re-query the active [`MapProvider`] for available maps (e.g. after a
+    /// Lite Android user copies `.prmap` files into app storage).
+    pub fn refresh_maps(&mut self, context: &Context) {
+        let Some(provider) = self.provider.as_deref() else {
+            return;
+        };
+        self.maps = available_maps(provider, &self.catalog);
+        if self.map.is_none() && !self.loader.is_loading() {
+            let wanted = self.settings.map.clone();
+            let first = wanted
+                .filter(|name| self.maps.contains(name))
+                .or_else(|| self.maps.first().cloned());
+            if let Some(name) = first {
+                self.pick_map(context, &name);
+            }
+        }
+    }
+
+    /// Re-decode and re-upload textures for the current map without clearing
+    /// pins or pan/zoom state (guards against Android GL texture loss on resume).
+    pub fn reload_active_map(&mut self, context: &Context) {
+        if self.loader.is_loading() {
+            return;
+        }
+        if let Some(name) = self.map.as_ref().map(|m| m.name.clone()) {
+            self.pick_map(context, &name);
+        }
+    }
+
+    /// Make `loaded` the current map, dropping the previous one's images.
+    pub fn install_map(&mut self, context: &Context, loaded: LoadedMap) {
+        let options = TextureOptions {
+            mipmap_mode: Some(TextureFilter::Linear),
+            ..TextureOptions::LINEAR
+        };
+        let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
+        // Positions and vehicle tilt tweaks belong to the map they were placed on.
+        if self.map.as_ref().is_some_and(|m| m.name != loaded.name) {
+            self.mission = Mission::default();
+            self.inputs.pitch_offset_deg = 0.0;
+        }
+        if switching {
+            self.canvas.reset();
+        }
+        self.map = Some(ActiveMap {
+            minimap: context.load_texture("minimap", loaded.minimap, options),
+            contours: context.load_texture("contours", loaded.contours, options),
+            name: loaded.name,
+            info: loaded.info,
+            ground: loaded.ground,
+        });
+        self.place_scripted();
+    }
+
+    fn place_scripted(&mut self) {
+        let (Some(map), Some(args)) = (&self.map, self.scripted.take()) else {
+            return;
+        };
+        let size = map.info.size;
+        let place = |grid: GridRef| grid_to_xy(grid, size).ok();
+        if let Some(spot) = args.launcher.and_then(place) {
+            self.mission.launcher = Some(spot);
+        }
+        for spot in args.targets.into_iter().filter_map(place) {
+            self.mission.add_target(spot);
+        }
+        self.mission.active = 0;
+    }
+
+    pub fn canvas_rect(&self) -> Option<egui::Rect> {
+        self.canvas.rect
+    }
+
+    pub fn view(&self) -> Option<MapView> {
+        self.canvas.view
+    }
+
+    pub fn weapon_ids(&self) -> Vec<String> {
+        self.weapons.weapons.iter().map(|w| w.id.clone()).collect()
+    }
+
+    pub fn select_weapon(&mut self, id: &str) {
+        if self.weapons.by_id(id).is_some() {
+            id.clone_into(&mut self.settings.weapon);
+        }
+    }
+
+    pub(crate) fn weapon(&self) -> &WeaponProfile {
+        // The bundled data always has weapons, and the setting is checked.
+        self.weapons
+            .by_id(&self.settings.weapon)
+            .unwrap_or(&self.weapons.weapons[0])
+    }
+
+    pub(crate) fn setup(&self) -> Setup<'_> {
+        let weapon = self.weapon();
+        Setup {
+            weapon,
+            arc: arc_for(weapon, self.settings.arc),
+            mortar_gravity: self.settings.mortar_gravity,
+            pitch_offset_deg: self.inputs.pitch_offset_deg,
+        }
+    }
+
+    /// A solution for every target, in list order; none until both ends exist.
+    pub(crate) fn shots(&self) -> Vec<Shot> {
+        let (Some(map), Some(launcher)) = (&self.map, self.mission.launcher) else {
+            return Vec::new();
+        };
+        let setup = self.setup();
+        self.mission
+            .targets
+            .iter()
+            .map(|t| setup.solve(&map.ground, launcher, self.mission.launcher_offset_m, t))
+            .collect()
+    }
+
+    fn finish_loading(&mut self, context: &Context) {
+        match self.loader.poll() {
+            Some(Ok(loaded)) => self.install_map(context, loaded),
+            Some(Err(error)) => self.message = Some(error),
+            None => {}
+        }
+    }
+
+    fn keyboard(&mut self, ui: &Ui) {
+        // Leave keys alone while the user is typing.
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let events = ui.input(|input| input.events.clone());
+        for event in events {
+            match event {
+                Event::Copy => self.copy_call(ui.ctx()),
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.alt => self.key(key),
+                _ => {}
+            }
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        const DIGITS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        match key {
+            Key::Delete | Key::Backspace => self.mission.remove(self.mission.active),
+            Key::OpenBracket => self.mission.cycle(-1),
+            Key::CloseBracket => self.mission.cycle(1),
+            Key::F => self.canvas.view = None,
+            Key::G => self.settings.grid = !self.settings.grid,
+            Key::L => self.settings.grid_labels = !self.settings.grid_labels,
+            Key::C => self.settings.contours = !self.settings.contours,
+            _ => {
+                if let Some(index) = DIGITS.iter().position(|&digit| digit == key) {
+                    if index < self.mission.targets.len() {
+                        self.mission.active = index;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn send_window_level(&self, context: &Context) {
+        let level = if self.settings.always_on_top || self.settings.compact {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        };
+        context.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+    }
+
+    /// Shrink to a small always-on-top readout, or grow back.
+    pub(crate) fn set_compact(&mut self, context: &Context, compact: bool) {
+        if compact && !self.settings.compact {
+            let current = context
+                .input(|i| i.viewport().inner_rect.map(|r| r.size()))
+                .filter(|size| size.x >= 500.0 && size.y >= 300.0);
+            if let Some(size) = current {
+                self.full_size = size;
+            }
+        }
+        self.settings.compact = compact;
+        let size = if compact { COMPACT_SIZE } else { self.full_size };
+        context.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.send_window_level(context);
+    }
+
+    /// Draw one frame into the window's root `ui`.
+    pub fn draw(&mut self, ui: &mut Ui) {
+        let context = ui.ctx().clone();
+        if !self.theme_installed {
+            theme::install(&context);
+            self.theme_installed = true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let size = ui.available_size();
+            if self.last_viewport_size != Some(size) {
+                self.safe_insets = crate::web::read_safe_insets();
+                self.last_viewport_size = Some(size);
+            }
+        }
+        self.finish_loading(&context);
+        self.keyboard(ui);
+        context.set_theme(if self.settings.dark {
+            ThemePreference::Dark
+        } else {
+            ThemePreference::Light
+        });
+        let shots = self.shots();
+        if self.settings.compact {
+            let colours = theme::palette(self.settings.dark);
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::NONE
+                        .fill(colours.panel)
+                        .stroke(Stroke::new(1.0, colours.hairline))
+                        .inner_margin(Margin::same(10)),
+                )
+                .show(ui, |ui| self.compact_hud(ui, &shots));
+        } else {
+            self.full_layout(ui, &shots);
+        }
+    }
+
+    fn full_layout(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        if ui.available_width() >= MOBILE_WIDTH {
+            self.desktop_layout(ui, shots);
+        } else {
+            self.mobile_layout(ui, shots);
+        }
+    }
+
+    fn desktop_layout(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        let colours = theme::palette(self.settings.dark);
+        let right_frame = Frame::NONE
+            .fill(colours.panel)
+            .stroke(Stroke::new(1.0, colours.hairline))
+            .inner_margin(Margin::symmetric(12, 10));
+        egui::Panel::right("controls")
+            .frame(right_frame)
+            .default_size(336.0)
+            .size_range(300.0..=460.0)
+            .show(ui, |ui| self.side_panel(ui, shots));
+        if self.settings.profile {
+            let profile_frame = Frame::NONE
+                .fill(colours.panel)
+                .stroke(Stroke::new(1.0, colours.hairline))
+                .inner_margin(Margin::same(6));
+            egui::Panel::bottom("profile")
+                .frame(profile_frame)
+                .exact_size(PROFILE_HEIGHT)
+                .show(ui, |ui| self.side_view(ui, shots));
+        }
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(colours.background).inner_margin(Margin::same(6)))
+            .show(ui, |ui| {
+                self.toolbar(ui);
+                ui.add_space(4.0);
+                self.map_canvas(ui, shots, false);
+            });
+    }
+
+    fn mobile_layout(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        if !self.mobile_mode_initialized {
+            self.canvas.mode = ClickMode::Pan;
+            self.mobile_mode_initialized = true;
+        }
+        let viewport_h = ui.available_height();
+        let insets = self.safe_insets;
+        let colours = theme::palette(self.settings.dark);
+        let top_frame = Frame::NONE
+            .fill(colours.panel)
+            .stroke(Stroke::new(1.0, colours.hairline))
+            .inner_margin(Margin {
+                top: clamp_margin(insets.top + 6.0),
+                bottom: 6,
+                left: clamp_margin(insets.left + 8.0),
+                right: clamp_margin(insets.right + 8.0),
+            });
+        let bottom_frame = Frame::NONE
+            .fill(colours.panel)
+            .stroke(Stroke::new(1.0, colours.hairline))
+            .inner_margin(Margin {
+                top: 6,
+                bottom: clamp_margin(insets.bottom + 6.0),
+                left: clamp_margin(insets.left + 8.0),
+                right: clamp_margin(insets.right + 8.0),
+            });
+
+        // 1. Permanent top live firing-solution bar (clears notch / Dynamic Island).
+        egui::Panel::top("mobile-readout")
+            .frame(top_frame)
+            .show(ui, |ui| self.mobile_readout_bar(ui, shots));
+
+        // 2. Bottom one-thumb Tap Mode bar + collapsible controls / Keypad sheet.
+        egui::Panel::bottom("mobile-sheet")
+            .frame(bottom_frame)
+            .show(ui, |ui| {
+                self.mobile_tap_bar(ui);
+                ui.add_space(4.0);
+                self.mobile_sheet_handle(ui);
+                if self.keypad.open {
+                    ui.separator();
+                    self.grid_picker_ui(ui);
+                } else if self.sheet_open {
+                    ui.separator();
+                    let body_max_h = (viewport_h * 0.46).clamp(180.0, 420.0);
+                    self.mobile_sheet_body(ui, shots, body_max_h);
+                }
+            });
+
+        // 3. Map canvas occupies all remaining height between live readout and bottom sheet.
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(colours.background))
+            .show(ui, |ui| {
+                self.map_canvas(ui, shots, true);
+            });
+    }
+
+    fn mobile_sheet_handle(&mut self, ui: &mut Ui) {
+        const H: f32 = 40.0;
+        let colours = theme::palette(self.settings.dark);
+        let map_name = self
+            .settings
+            .map
+            .as_deref()
+            .map_or_else(|| "NO MAP".to_owned(), pretty_map_name);
+        let weapon_short = self.weapon().name.clone();
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), H),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                let sheet_label = if self.sheet_open { "HIDE" } else { "CONTROLS" };
+                if ui
+                    .add(theme::tile(self.sheet_open, sheet_label, colours, vec2(82.0, H)))
+                    .clicked()
+                {
+                    let next = !self.sheet_open;
+                    self.set_sheet_open(next);
+                }
+
+                if ui
+                    .add(theme::tile(self.keypad.open, "KEYPAD", colours, vec2(68.0, H)))
+                    .clicked()
+                {
+                    if self.keypad.open {
+                        self.keypad.close();
+                    } else {
+                        self.sheet_open = false;
+                        let target = if self.mission.launcher.is_none() {
+                            PickerTarget::Launcher
+                        } else {
+                            PickerTarget::Target
+                        };
+                        self.open_grid_picker(target);
+                    }
+                }
+
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let summary = format!("{map_name} · {weapon_short}");
+                    ui.add(
+                        egui::Label::new(RichText::new(summary).size(12.5).color(colours.muted))
+                            .truncate(),
+                    );
+                });
+            },
+        );
+    }
+
+    #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
+    fn tick_screenshot(&mut self, context: &Context) {
+        let ready = !self.loader.is_loading();
+        if let Some(screenshot) = &mut self.screenshot {
+            screenshot.tick(context, ready);
+        }
+    }
+
+    /// Screenshot runs must not overwrite the user's remembered settings.
+    fn remembers_settings(&self) -> bool {
+        #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
+        {
+            self.screenshot.is_none()
+        }
+        #[cfg(not(all(feature = "shots", not(target_arch = "wasm32"))))]
+        {
+            true
+        }
+    }
+}
+
+impl eframe::App for CalcApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+        #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
+        self.tick_screenshot(ui.ctx());
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.remembers_settings() {
+            eframe::set_value(storage, STORAGE_KEY, &self.settings);
+        }
+    }
+
+    /// Panel sizes from a screenshot run are not the user's either.
+    fn persist_egui_memory(&self) -> bool {
+        self.remembers_settings()
+    }
+}

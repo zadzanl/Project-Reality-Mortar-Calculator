@@ -1,0 +1,326 @@
+//! Physics, grid, data and terrain tests. Reference numbers come from the
+//! game's own files (see docs/GAME_DATA.md), not from this crate.
+
+use std::time::Instant;
+
+use pr_core::{
+    grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, range_envelope, sight_setting,
+    solve_firing_solution, solve_with_terrain, xy_to_grid, ArcMode, GridRef, Heightmap,
+    MapCatalog, SolutionError, SolveOptions, Trajectory, Vec3, WeaponProfile, WeaponsConfig,
+    GRID_COLUMNS, PR_GAME_GRAVITY,
+};
+
+const MILS_PER_RADIAN: f64 = 6400.0 / std::f64::consts::TAU;
+
+/// (range m, target height m, mils) from `common_server.zip tr_scripts/m252`.
+const M252_TABLE: [(f64, f64, f64); 40] = [
+    (80.0, -200.0, 1575.0), (80.0, 0.0, 1574.0), (80.0, 100.0, 1573.0), (200.0, -50.0, 1534.0),
+    (200.0, 0.0, 1533.0), (200.0, 100.0, 1530.0), (300.0, -200.0, 1505.0), (300.0, 0.0, 1498.0),
+    (300.0, 30.0, 1497.0), (450.0, -50.0, 1448.0), (450.0, 0.0, 1446.0), (450.0, 100.0, 1440.0),
+    (600.0, -200.0, 1405.0), (600.0, 0.0, 1391.0), (600.0, 30.0, 1389.0), (750.0, -50.0, 1339.0),
+    (750.0, 0.0, 1334.0), (750.0, 100.0, 1323.0), (900.0, -200.0, 1297.0), (900.0, 0.0, 1273.0),
+    (900.0, 30.0, 1269.0), (1000.0, -50.0, 1238.0), (1000.0, 0.0, 1229.0), (1000.0, 100.0, 1210.0),
+    (1100.0, -200.0, 1217.0), (1100.0, 0.0, 1182.0), (1100.0, 30.0, 1175.0), (1200.0, -50.0, 1142.0),
+    (1200.0, 0.0, 1129.0), (1200.0, 100.0, 1095.0), (1300.0, -200.0, 1125.0), (1300.0, 0.0, 1067.0),
+    (1300.0, 30.0, 1054.0), (1300.0, 100.0, 1016.0), (1400.0, -50.0, 1016.0), (1400.0, 0.0, 988.0),
+    (1400.0, 30.0, 966.0), (1490.0, -200.0, 1014.0), (1490.0, -50.0, 930.0), (1490.0, 0.0, 860.0),
+];
+
+/// (sight setting m, barrel pitch deg) from the game's M79 aiming animations.
+const M79_SIGHT: [(f64, f64); 13] = [
+    (50.0, 2.259), (100.0, 4.579), (125.0, 5.808), (150.0, 7.178), (175.0, 8.580),
+    (200.0, 10.120), (225.0, 11.740), (250.0, 13.538), (275.0, 15.487), (300.0, 17.717),
+    (325.0, 20.260), (350.0, 23.398), (375.0, 27.648),
+];
+
+fn armory() -> WeaponsConfig {
+    WeaponsConfig::load_default().expect("data/weapons.toml")
+}
+
+fn weapon(id: &str) -> WeaponProfile {
+    armory().by_id(id).unwrap_or_else(|| panic!("{id} missing")).clone()
+}
+
+fn options(arc: ArcMode) -> SolveOptions {
+    SolveOptions {
+        arc,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn bundled_data_is_consistent() {
+    let armory = armory();
+    let catalog = MapCatalog::load_default().expect("data/maps.toml");
+    assert_eq!(armory.gravity, PR_GAME_GRAVITY);
+    for id in ["mortar_m252", "rocket_technical_ub_32_57_mm", "bmp_2m_ag_30", "hmmwv_mk_19", "gl_m79"] {
+        assert!(armory.by_id(id).is_some(), "{id} missing");
+    }
+    for weapon in &armory.weapons {
+        assert!(!weapon.id.contains("smoke"), "{} fires no explosive", weapon.id);
+        assert!(!weapon.factions.is_empty(), "{} belongs to nobody", weapon.id);
+        for faction in &weapon.factions {
+            assert!(armory.factions.contains_key(faction), "{}: {faction}", weapon.id);
+        }
+    }
+    // Owners are paired per game-mode layer: technicals are not a US or IDF asset.
+    let technical = weapon("rocket_technical_ub_32_57_mm");
+    assert!(!technical.factions.iter().any(|f| f == "us" || f == "idf"));
+    for (name, map) in &catalog.maps {
+        assert!(map.size > 0.0 && map.resolution > 1, "{name}");
+        for id in &map.vehicle_weapons {
+            assert!(armory.by_id(id).is_some(), "{name} lists unknown weapon {id}");
+        }
+    }
+    assert_eq!(catalog.get("fallujah_west").unwrap().size, 1024.0);
+    assert_eq!(catalog.get("kashan_desert").unwrap().size, 4096.0);
+    assert_eq!(catalog.get("muttrah_city_2").unwrap().water_level, Some(26.8));
+}
+
+#[test]
+fn mortar_angles_match_the_games_own_firing_table() {
+    let trajectory = weapon("mortar_m252").trajectory(PR_GAME_GRAVITY);
+    for (range, height, table_mils) in M252_TABLE {
+        let angle = trajectory.angle_to(range, height, ArcMode::High).expect("in range");
+        // The game's table sits about 0.9 mil above the exact angle.
+        let difference = table_mils - angle * MILS_PER_RADIAN;
+        assert!((0.3..=1.5).contains(&difference), "{range} m / {height} m: {difference:.2} mil");
+    }
+}
+
+#[test]
+fn drag_matches_the_m79_range_sight() {
+    let trajectory = weapon("gl_m79").trajectory(PR_GAME_GRAVITY);
+    let mut squared = 0.0;
+    for (range, sight_deg) in M79_SIGHT {
+        let angle = trajectory.angle_to(range, 0.0, ArcMode::Low).unwrap().to_degrees();
+        // The art is loosest at 50 m (0.08 degrees); everything else is within 0.04.
+        assert!((angle - sight_deg).abs() < 0.09, "{range} m: {angle:.3} vs {sight_deg}");
+        squared += (angle - sight_deg).powi(2);
+    }
+    let rms = (squared / M79_SIGHT.len() as f64).sqrt();
+    assert!(rms < 0.03, "rms {rms:.4} degrees");
+}
+
+#[test]
+fn drag_law_also_matches_the_rpg7_sight() {
+    // A second projectile (different drag and mass), so the law is not fitted to one gun.
+    let pg7v = Trajectory {
+        velocity: 255.0,
+        gravity: PR_GAME_GRAVITY * 0.6667,
+        drag: 3.75 / 32.0,
+    };
+    for (range, sight_deg) in [(200.0, 0.89), (300.0, 1.4), (400.0, 1.96), (500.0, 2.58)] {
+        let angle = pg7v.angle_to(range, 0.0, ArcMode::Low).unwrap().to_degrees();
+        assert!((angle - sight_deg).abs() < 0.05, "{range} m: {angle:.3} vs {sight_deg}");
+    }
+}
+
+/// Midpoint integration of `dv/dt = -k v - g`, independent of the closed form.
+fn integrate_to(t: &Trajectory, angle: f64, distance: f64) -> (f64, f64) {
+    const DT: f64 = 1e-4;
+    let (mut x, mut y, mut time) = (0.0, 0.0, 0.0);
+    let (mut vx, mut vy) = (t.velocity * angle.cos(), t.velocity * angle.sin());
+    loop {
+        let mid_vx = vx - 0.5 * DT * t.drag * vx;
+        let mid_vy = vy - 0.5 * DT * (t.drag * vy + t.gravity);
+        let (next_x, next_y) = (x + DT * mid_vx, y + DT * mid_vy);
+        if next_x >= distance {
+            let part = (distance - x) / (next_x - x);
+            return (y + part * (next_y - y), time + part * DT);
+        }
+        vx -= DT * t.drag * mid_vx;
+        vy -= DT * (t.drag * mid_vy + t.gravity);
+        (x, y, time) = (next_x, next_y, time + DT);
+        assert!(time < 120.0, "shell never got there");
+    }
+}
+
+#[test]
+fn closed_form_drag_agrees_with_numerical_integration() {
+    let trajectory = weapon("bmp_2m_ag_30").trajectory(PR_GAME_GRAVITY);
+    for (distance, height, arc) in [
+        (300.0, 0.0, ArcMode::Low),
+        (600.0, 25.0, ArcMode::Low),
+        (500.0, -40.0, ArcMode::High),
+    ] {
+        let angle = trajectory.angle_to(distance, height, arc).unwrap();
+        let (reached, seconds) = integrate_to(&trajectory, angle, distance);
+        assert!((reached - height).abs() < 0.05, "{distance} m: arrived at {reached:.3}");
+        assert!((seconds - trajectory.time_to(angle, distance)).abs() < 0.01);
+    }
+}
+
+#[test]
+fn grid_origin_is_one_keypad_in_from_the_top_left() {
+    // Measured on the game's 1, 2 and 4 km minimaps: first grid line at 50 px of 2048.
+    assert_eq!(pr_grid_offset(2048.0), 50.0);
+    assert_eq!(pr_grid_scale(2048.0), 150.0);
+    let first = grid_to_xy(parse_grid_ref("A1-7").unwrap(), 2048.0).unwrap();
+    assert!((first.x - 75.0).abs() < 1e-9 && (first.y - 75.0).abs() < 1e-9);
+    assert_eq!(xy_to_grid(50.0, 50.0, 2048.0).unwrap().to_string(), "A1-7");
+    for (x, y) in [(25.0, 500.0), (500.0, 25.0), (2010.0, 500.0), (500.0, 2010.0)] {
+        assert!(
+            matches!(xy_to_grid(x, y, 2048.0), Err(SolutionError::InvalidCoordinate(_))),
+            "({x}, {y}) is in the unlabelled margin"
+        );
+    }
+    for column in GRID_COLUMNS {
+        for row in 1..=13 {
+            for keypad in 1..=9 {
+                let reference = GridRef::new(column, row, keypad).unwrap();
+                let at = grid_to_xy(reference, 2048.0).unwrap();
+                assert_eq!(xy_to_grid(at.x, at.y, 2048.0).unwrap(), reference);
+            }
+        }
+    }
+}
+
+#[test]
+fn sub_keypads_narrow_a_reference() {
+    let coarse = grid_to_xy(parse_grid_ref("D6-7").unwrap(), 4096.0).unwrap();
+    let fine = grid_to_xy(parse_grid_ref("D6-7-3").unwrap(), 4096.0).unwrap();
+    // On a 4 km map a keypad is 100 m; its sub-keypad 3 is a third south-east of centre.
+    assert!((fine.x - coarse.x - 100.0 / 3.0).abs() < 1e-9);
+    assert!((fine.y - coarse.y - 100.0 / 3.0).abs() < 1e-9);
+    assert_eq!(parse_grid_ref("Delta 6-7-3").unwrap().to_string(), "D6-7-3");
+    assert_eq!(parse_grid_ref("d6 kp7 3").unwrap().to_string(), "D6-7-3");
+    for bad in ["D6-7-0", "D6-7-33", "D6-73"] {
+        assert!(parse_grid_ref(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn water_surface_is_the_ground_where_terrain_is_below_it() {
+    let flat = Heightmap::new(2, 100.0, 100.0, vec![0; 4]).unwrap();
+    assert_eq!(flat.elevation_at(50.0, 50.0), 0.0);
+    assert_eq!(flat.with_water_level(Some(26.8)).elevation_at(50.0, 50.0), 26.8);
+}
+
+#[test]
+fn vehicle_slope_changes_what_the_mount_can_reach() {
+    let technical = weapon("rocket_technical_ub_32_57_mm");
+    let launcher = Vec3::new(100.0, 100.0, 20.0);
+    let target = Vec3::new(1050.0, 100.0, 20.0);
+    let at_pitch = |pitch| {
+        solve_firing_solution(
+            &technical,
+            launcher,
+            target,
+            SolveOptions {
+                chassis_pitch_deg: pitch,
+                ..options(ArcMode::Low)
+            },
+        )
+    };
+    // 950 m needs about 34 degrees; the pod stops at 30.
+    assert!(matches!(at_pitch(0.0), Err(SolutionError::AngleTooHigh { .. })));
+    let sloped = at_pitch(12.0).expect("nose up by 12 degrees");
+    assert!(sloped.elevation_degrees > 30.0 && sloped.sight_elevation_degrees <= 30.0);
+    assert!((sloped.elevation_degrees - sloped.sight_elevation_degrees - 12.0).abs() < 1e-9);
+    assert!(sloped.dispersion.semi_major_m > 20.0);
+
+    // The pod cannot depress below 3 degrees.
+    let downhill = solve_firing_solution(
+        &technical,
+        Vec3::new(100.0, 100.0, 80.0),
+        Vec3::new(220.0, 100.0, 20.0),
+        options(ArcMode::Low),
+    );
+    assert!(matches!(downhill, Err(SolutionError::AngleTooLow { .. })), "{downhill:?}");
+}
+
+#[test]
+fn a_ridge_blocks_the_low_arc_and_the_high_arc_clears_it() {
+    // 400 m square, 10 m plain, 70 m wall from x = 190 to 210.
+    let (side, size, scale) = (101usize, 400.0, 200.0);
+    let data = (0..side * side)
+        .map(|i| {
+            let x = (i % side) as f64 / (side - 1) as f64 * size;
+            let metres: f64 = if (x - 200.0).abs() <= 10.0 { 70.0 } else { 10.0 };
+            (metres / scale * 65535.0).round() as u16
+        })
+        .collect();
+    let terrain = Heightmap::new(side, size, scale, data).unwrap();
+    let m79 = weapon("gl_m79");
+    let at = |x: f64| Vec3::new(x, 200.0, terrain.elevation_at(x, 200.0));
+    let (launcher, target) = (at(50.0), at(350.0));
+
+    let low = solve_with_terrain(&m79, &terrain, launcher, target, options(ArcMode::Low)).unwrap();
+    let hit = low.collision.expect("low arc hits the wall");
+    assert!((hit.distance_m - 140.0).abs() < 10.0, "hit at {:.0} m", hit.distance_m);
+
+    let high = solve_with_terrain(&m79, &terrain, launcher, target, options(ArcMode::High)).unwrap();
+    assert!(high.collision.is_none());
+    assert!(high.apex_height_m > 100.0 && high.time_of_flight <= m79.ttl_s);
+    assert!(!high.profile.is_empty());
+}
+
+#[test]
+fn a_grenade_that_outlives_its_fuse_is_out_of_range() {
+    let m79 = weapon("gl_m79");
+    // Lobbing 150 m downhill keeps the grenade airborne past its 15 s lifetime.
+    let shot = solve_firing_solution(
+        &m79,
+        Vec3::new(0.0, 0.0, 160.0),
+        Vec3::new(120.0, 0.0, 10.0),
+        options(ArcMode::High),
+    );
+    assert!(matches!(shot, Err(SolutionError::OutOfRangeMax { .. })), "{shot:?}");
+}
+
+#[test]
+fn sight_setting_says_which_mark_to_use() {
+    let m79 = weapon("gl_m79");
+    let solve = |weapon: &WeaponProfile, distance: f64, height: f64, arc| {
+        let target = Vec3::new(distance, 0.0, height);
+        solve_firing_solution(weapon, Vec3::new(0.0, 0.0, 0.0), target, options(arc)).unwrap()
+    };
+    let flat = sight_setting(&m79, PR_GAME_GRAVITY, &solve(&m79, 200.0, 0.0, ArcMode::Low)).unwrap();
+    assert!((flat.equivalent_range_m - 200.0).abs() < 0.5);
+    assert_eq!((flat.lower, flat.upper), (Some(200), Some(200)));
+
+    // Uphill: the barrel must end up at the solved angle once the sight is aimed at the target.
+    let shot = solve(&m79, 200.0, 30.0, ArcMode::Low);
+    let uphill = sight_setting(&m79, PR_GAME_GRAVITY, &shot).unwrap();
+    let holdover = m79
+        .trajectory(PR_GAME_GRAVITY)
+        .angle_to(uphill.equivalent_range_m, 0.0, ArcMode::Low)
+        .unwrap();
+    assert!((30.0f64.atan2(200.0) + holdover - shot.elevation_radians).abs() < 1e-6);
+    assert!(uphill.lower < uphill.upper);
+
+    // No sight picture for a mortar-style lob.
+    assert!(sight_setting(&m79, PR_GAME_GRAVITY, &solve(&m79, 200.0, 0.0, ArcMode::High)).is_none());
+
+    // The Dutch AG36 fires slower than its borrowed sight assumes, so it must be set long.
+    let dutch = weapon("gl_c7nld_ag36");
+    let shot = solve(&dutch, 200.0, 0.0, ArcMode::Low);
+    assert!(sight_setting(&dutch, PR_GAME_GRAVITY, &shot).unwrap().equivalent_range_m > 210.0);
+}
+
+#[test]
+fn range_envelope_gives_the_rings_drawn_on_the_map() {
+    // Mortar: 1500 m at 45 degrees; the 88.4 degree stop sets the dead zone.
+    let (near, far) = range_envelope(&weapon("mortar_m252"), PR_GAME_GRAVITY).unwrap();
+    assert!((far - 1500.0).abs() < 1.0, "far {far}");
+    assert!((near - 83.8).abs() < 1.0, "near {near}");
+    // Technical: the pod only spans 3 to 30 degrees.
+    let technical = weapon("rocket_technical_ub_32_57_mm");
+    let (near, far) = range_envelope(&technical, PR_GAME_GRAVITY).unwrap();
+    assert!((near - 107.5).abs() < 1.0 && (far - 890.8).abs() < 1.0, "{near} {far}");
+}
+
+#[test]
+fn solving_is_fast_enough_to_redraw_while_dragging() {
+    // The numerical integrator this replaced needed 8 ms for one dragged shot.
+    let bmp = weapon("bmp_2m_ag_30");
+    let start = Instant::now();
+    for step in 0..200 {
+        let target = Vec3::new(200.0 + f64::from(step) * 4.0, 0.0, 0.0);
+        solve_firing_solution(&bmp, Vec3::new(0.0, 0.0, 0.0), target, options(ArcMode::Low)).unwrap();
+    }
+    let budget = if cfg!(debug_assertions) { 1.0 } else { 0.1 };
+    let seconds = start.elapsed().as_secs_f64();
+    assert!(seconds < budget, "200 solves took {seconds:.3} s");
+}

@@ -1,0 +1,268 @@
+//! Battlefield V (BF5) Deploy-Map design system:
+//! cold smoked glass, strictly 0px corners, 1px crisp hairlines, geometric
+//! Jost + Barlow Semi Condensed typography, monochrome white-on-black active
+//! inversion, and strict semantic accents (Friendly Blue / Enemy Crimson).
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    vec2, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
+    RichText, Shadow, Stroke, TextStyle, Theme, Ui, Vec2, Visuals,
+};
+
+const JOST_REGULAR: &[u8] = include_bytes!("../assets/fonts/Jost-Regular.ttf");
+const JOST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Jost-SemiBold.ttf");
+const BARLOW_NUM: &[u8] = include_bytes!("../assets/fonts/BarlowSemiCondensed-SemiBold.ttf");
+
+/// Custom font family for uppercase BF5 headers, tabs, and inverted tiles.
+pub fn semibold_family() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    /// Deep canvas backdrop.
+    pub background: Color32,
+    /// Smoked-glass panel fill.
+    pub panel: Color32,
+    /// Recessed profile / well fill.
+    pub inset: Color32,
+    /// Idle control tile fill.
+    pub idle_fill: Color32,
+    /// Crisp 1px panel/section hairline.
+    pub hairline: Color32,
+    /// Idle control border stroke.
+    pub border: Color32,
+    /// Stark inverted active/hover tile fill.
+    pub inverted_bg: Color32,
+    /// Stark inverted active/hover text color.
+    pub inverted_fg: Color32,
+    /// Primary text and stark hero firing numbers.
+    pub text: Color32,
+    /// Uppercase cool-grey secondary labels.
+    pub muted: Color32,
+    /// Shooter / friendly telemetry ONLY (`#4DB8FF`).
+    pub friendly: Color32,
+    /// Target / danger / dispersion / `BLOCKED` ONLY (`#E84545`).
+    pub danger: Color32,
+    /// Trajectory vector and crisp map reticles.
+    pub vector: Color32,
+}
+
+/// Primary BF5 Deploy-Map dark smoked-glass palette.
+pub const DARK: Palette = Palette {
+    background: Color32::from_rgb(0x08, 0x0B, 0x0E),
+    panel: Color32::from_rgba_premultiplied(10, 14, 18, 232),
+    inset: Color32::from_rgba_premultiplied(6, 8, 12, 240),
+    idle_fill: Color32::from_rgba_premultiplied(13, 13, 13, 13),
+    hairline: Color32::from_rgba_premultiplied(36, 36, 36, 36),
+    border: Color32::from_rgba_premultiplied(42, 42, 42, 42),
+    inverted_bg: Color32::from_rgb(0xF5, 0xF7, 0xFA),
+    inverted_fg: Color32::from_rgb(0x0A, 0x0D, 0x11),
+    text: Color32::from_rgb(0xF5, 0xF7, 0xFA),
+    muted: Color32::from_rgb(0x8A, 0x96, 0xA3),
+    friendly: Color32::from_rgb(0x4D, 0xB8, 0xFF),
+    danger: Color32::from_rgb(0xE8, 0x45, 0x45),
+    vector: Color32::from_rgba_premultiplied(208, 210, 213, 217),
+};
+
+/// Crisp Swiss-blueprint light counterpart (monochrome black-on-white inversion).
+pub const LIGHT: Palette = Palette {
+    background: Color32::from_rgb(0xEA, 0xEE, 0xF2),
+    panel: Color32::from_rgb(0xF7, 0xF9, 0xFB),
+    inset: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    idle_fill: Color32::from_black_alpha(13),
+    hairline: Color32::from_black_alpha(38),
+    border: Color32::from_black_alpha(52),
+    inverted_bg: Color32::from_rgb(0x0A, 0x0D, 0x11),
+    inverted_fg: Color32::from_rgb(0xF5, 0xF7, 0xFA),
+    text: Color32::from_rgb(0x0A, 0x0D, 0x11),
+    muted: Color32::from_rgb(0x52, 0x5E, 0x6B),
+    friendly: Color32::from_rgb(0x00, 0x72, 0xC6),
+    danger: Color32::from_rgb(0xC9, 0x2A, 0x2A),
+    vector: Color32::from_rgba_premultiplied(9, 11, 15, 217),
+};
+
+pub fn palette(dark: bool) -> &'static Palette {
+    if dark {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+fn install_fonts(context: &Context) {
+    let mut fonts = FontDefinitions::empty();
+    fonts
+        .font_data
+        .insert("jost_regular".to_owned(), Arc::new(FontData::from_static(JOST_REGULAR)));
+    fonts
+        .font_data
+        .insert("jost_semibold".to_owned(), Arc::new(FontData::from_static(JOST_SEMIBOLD)));
+    fonts
+        .font_data
+        .insert("barlow_num".to_owned(), Arc::new(FontData::from_static(BARLOW_NUM)));
+
+    fonts.families.insert(
+        FontFamily::Proportional,
+        vec!["jost_regular".to_owned(), "jost_semibold".to_owned()],
+    );
+    fonts.families.insert(
+        FontFamily::Monospace,
+        vec!["barlow_num".to_owned(), "jost_semibold".to_owned()],
+    );
+    fonts.families.insert(
+        semibold_family(),
+        vec!["jost_semibold".to_owned(), "barlow_num".to_owned()],
+    );
+    context.set_fonts(fonts);
+}
+
+fn visuals(colours: &Palette, mut base: Visuals) -> Visuals {
+    base.panel_fill = colours.panel;
+    base.window_fill = colours.panel;
+    base.extreme_bg_color = colours.inset;
+    base.faint_bg_color = colours.idle_fill;
+    // Leave `override_text_color` unset so active/hovered tiles invert text cleanly to near-black.
+    base.override_text_color = None;
+
+    // Strictly 0px Swiss-military corners and flat hairline borders everywhere.
+    base.window_corner_radius = CornerRadius::ZERO;
+    base.menu_corner_radius = CornerRadius::ZERO;
+    base.window_stroke = Stroke::new(1.0, colours.hairline);
+    base.window_shadow = Shadow::NONE;
+    base.popup_shadow = Shadow::NONE;
+
+    // Signature BF5 stark white fill + near-black text for active/selected states.
+    base.selection.bg_fill = colours.inverted_bg;
+    base.selection.stroke = Stroke::new(1.5, colours.inverted_fg);
+
+    let w = &mut base.widgets;
+    w.noninteractive.corner_radius = CornerRadius::ZERO;
+    w.noninteractive.bg_fill = colours.panel;
+    w.noninteractive.weak_bg_fill = colours.panel;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, colours.hairline);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, colours.text);
+
+    w.inactive.corner_radius = CornerRadius::ZERO;
+    w.inactive.bg_fill = colours.idle_fill;
+    w.inactive.weak_bg_fill = colours.idle_fill;
+    w.inactive.bg_stroke = Stroke::new(1.0, colours.border);
+    w.inactive.fg_stroke = Stroke::new(1.0, colours.text);
+
+    w.hovered.corner_radius = CornerRadius::ZERO;
+    w.hovered.bg_fill = colours.inverted_bg;
+    w.hovered.weak_bg_fill = colours.inverted_bg;
+    w.hovered.bg_stroke = Stroke::new(1.0, colours.inverted_bg);
+    w.hovered.fg_stroke = Stroke::new(1.5, colours.inverted_fg);
+    w.hovered.expansion = 0.0;
+
+    w.active.corner_radius = CornerRadius::ZERO;
+    w.active.bg_fill = colours.inverted_bg;
+    w.active.weak_bg_fill = colours.inverted_bg;
+    w.active.bg_stroke = Stroke::new(1.0, colours.inverted_bg);
+    w.active.fg_stroke = Stroke::new(1.5, colours.inverted_fg);
+    w.active.expansion = 0.0;
+
+    w.open.corner_radius = CornerRadius::ZERO;
+    w.open.bg_fill = colours.inverted_bg;
+    w.open.weak_bg_fill = colours.inverted_bg;
+    w.open.bg_stroke = Stroke::new(1.0, colours.inverted_bg);
+    w.open.fg_stroke = Stroke::new(1.5, colours.inverted_fg);
+
+    base
+}
+
+/// Install custom SIL-OFL BF5 fonts and both themes once.
+pub fn install(context: &Context) {
+    install_fonts(context);
+    context.set_visuals_of(Theme::Dark, visuals(&DARK, Visuals::dark()));
+    context.set_visuals_of(Theme::Light, visuals(&LIGHT, Visuals::light()));
+    context.all_styles_mut(|style| {
+        style.spacing.item_spacing = vec2(6.0, 5.0);
+        style.spacing.button_padding = vec2(8.0, 4.0);
+        style.spacing.combo_height = 360.0;
+        style
+            .text_styles
+            .insert(TextStyle::Small, FontId::proportional(11.5));
+        style
+            .text_styles
+            .insert(TextStyle::Body, FontId::proportional(13.5));
+        style
+            .text_styles
+            .insert(TextStyle::Button, FontId::new(12.5, semibold_family()));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(14.0));
+        style
+            .text_styles
+            .insert(TextStyle::Heading, FontId::new(14.0, semibold_family()));
+    });
+}
+
+/// Sharp 0px BF5 selectable tile: smoked glass + 1px hairline when idle,
+/// stark white fill + near-black uppercase semibold text when active/hovered.
+pub fn tile(selected: bool, label: &str, colours: &Palette, min_size: Vec2) -> Button<'static> {
+    if selected {
+        let text = RichText::new(label.to_owned())
+            .family(semibold_family())
+            .size(12.0)
+            .color(colours.inverted_fg);
+        Button::new(text)
+            .fill(colours.inverted_bg)
+            .stroke(Stroke::new(1.0, colours.inverted_bg))
+            .min_size(min_size)
+    } else {
+        let text = RichText::new(label.to_owned())
+            .family(semibold_family())
+            .size(12.0);
+        Button::new(text)
+            .fill(colours.idle_fill)
+            .stroke(Stroke::new(1.0, colours.border))
+            .min_size(min_size)
+    }
+}
+
+/// Sharp 0px BF5 monospace selectable cell (target list rows & keypad grid).
+pub fn mono_tile(
+    selected: bool,
+    label: String,
+    size: f32,
+    colours: &Palette,
+    min_size: Vec2,
+) -> Button<'static> {
+    if selected {
+        let text = RichText::new(label)
+            .monospace()
+            .size(size)
+            .color(colours.inverted_fg);
+        Button::new(text)
+            .fill(colours.inverted_bg)
+            .stroke(Stroke::new(1.0, colours.inverted_bg))
+            .min_size(min_size)
+    } else {
+        let text = RichText::new(label).monospace().size(size);
+        Button::new(text)
+            .fill(colours.idle_fill)
+            .stroke(Stroke::new(1.0, colours.border))
+            .min_size(min_size)
+    }
+}
+
+/// Sharp 0px BF5 action button (uppercase semibold, white-invert on hover).
+pub fn action(label: &str, min_size: Vec2) -> Button<'static> {
+    let text = RichText::new(label.to_owned())
+        .family(semibold_family())
+        .size(12.0);
+    Button::new(text).min_size(min_size)
+}
+
+/// Tracked uppercase section label + crisp 1px horizontal hairline.
+pub fn section_header(ui: &mut Ui, title: &str, colours: &Palette) {
+    ui.label(
+        RichText::new(title)
+            .family(semibold_family())
+            .size(11.0)
+            .color(colours.muted),
+    );
+}

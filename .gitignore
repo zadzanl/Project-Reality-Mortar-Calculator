@@ -1,12 +1,12 @@
 # Node modules
 node_modules/
 
-# Android build outputs
+# Android build outputs and compiled native .so libs
 android/app/build/
+android/app/src/main/jniLibs/
 android/.gradle/
 android/build/
 android/local.properties
-android/capacitor-cordova-android-plugins/build/
 
 # www directory (generated from calculator files)
 www/
@@ -20,3 +20,8 @@ raw_map_data/*
 *.iml
 .DS_Store
 __pycache__
+
+# Rust build outputs, web dist, and generated map packs
+target/
+packed_maps/
+web/dist/
