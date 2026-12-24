@@ -95,7 +95,7 @@ fn blocked_banner(ui: &mut Ui, text: &str, colours: &Palette) {
         });
 }
 
-fn details(ui: &mut Ui, solution: &FiringSolution, colours: &Palette) {
+fn details(ui: &mut Ui, shot: &Shot, solution: &FiringSolution, colours: &Palette) {
     let row = |ui: &mut Ui, name: &str, value: String| {
         ui.label(
             RichText::new(name)
@@ -128,6 +128,26 @@ fn details(ui: &mut Ui, solution: &FiringSolution, colours: &Palette) {
                 spread.semi_major_m, spread.semi_minor_m
             );
             row(ui, "DISPERSION", area);
+            let (los_text, los_colour) = if shot.los.exposed {
+                ("EXPOSED LOS", colours.danger)
+            } else if solution.collision.is_none() {
+                ("DEFILADE (HIDDEN)", colours.friendly)
+            } else {
+                ("SHIELDED", colours.muted)
+            };
+            ui.label(
+                RichText::new("SIGHTLINE")
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.muted),
+            );
+            ui.label(
+                RichText::new(los_text)
+                    .family(semibold_family())
+                    .size(12.5)
+                    .color(los_colour),
+            );
+            ui.end_row();
         });
     for warning in &solution.warnings {
         let SolutionWarning::ExtremeElevation { height_delta_m } = warning;
@@ -269,7 +289,7 @@ impl CalcApp {
         }
         if full {
             ui.add_space(4.0);
-            details(ui, solution, colours);
+            details(ui, shot, solution, colours);
         }
     }
 

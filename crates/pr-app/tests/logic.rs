@@ -582,3 +582,18 @@ fn every_layer_offered_weapon_is_available_and_solves_cleanly() {
     }
     assert!(pairs_checked > 1000, "checked {pairs_checked} layer/category defaults");
 }
+
+#[test]
+fn shot_computes_defilade_and_exposed_direct_los() {
+    let mortar = weapon("mortar_m252");
+    let open = setup(&mortar).solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(700.0, 500.0));
+    assert!(open.los.exposed, "flat ground has direct LOS");
+
+    // 300 m ridge down the middle shields direct LOS while 81 mm mortar sails over it.
+    let shielded = setup(&mortar).solve(&wall(), Vec2::new(100.0, 500.0), 0.0, &target(900.0, 500.0));
+    assert!(!shielded.los.exposed, "ridge must shield launcher in defilade");
+    assert!(
+        shielded.solution.as_ref().is_ok_and(|s| s.collision.is_none()),
+        "high-arc mortar should clear 300 m wall at 800 m"
+    );
+}

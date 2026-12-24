@@ -410,3 +410,107 @@ fn concave_polygon_containment_and_ear_clipping_match_exact_area() {
     assert!((expected - 6400.0).abs() < 1e-6);
     assert!((tri_area - expected).abs() < 1e-6, "{tri_area} vs {expected}");
 }
+
+#[test]
+fn terrain_range_envelope_extends_downhill_shrinks_uphill_and_respects_ttl() {
+    use pr_core::terrain_range_envelope;
+
+    // 4096 m ramp rising linearly East (+X): 0 m at west edge -> 400 m at east edge.
+    let res = 65;
+    let ramp_data: Vec<u16> = (0..res * res)
+        .map(|i| {
+            let x = i % res;
+            ((x as f64 / (res - 1) as f64) * 65535.0).round() as u16
+        })
+        .collect();
+    let ramp = Heightmap::new(res, 4096.0, 400.0, ramp_data).unwrap();
+    let centre = Vec2::new(2048.0, 2048.0); // sitting at z = 200 m
+
+    let mortar = weapon("mortar_m252");
+    let (_, flat_far) = range_envelope(&mortar, PR_GAME_GRAVITY).unwrap();
+    let ring = terrain_range_envelope(&mortar, &ramp, centre, 0.0, PR_GAME_GRAVITY, 0.0, 72)
+        .expect("mortar envelope");
+    assert_eq!(ring.len(), 72);
+
+    // Ray 0 = North (0° flat along ridge), Ray 18 = East (90° uphill), Ray 54 = West (270° downhill).
+    let dist = |idx: usize| (ring[idx].x - centre.x).hypot(ring[idx].y - centre.y);
+    let flat_ray = dist(0);
+    let uphill_ray = dist(18);
+    let downhill_ray = dist(54);
+
+    assert!(
+        (flat_ray - flat_far).abs() < 2.0,
+        "contour-parallel ray {flat_ray:.1} m should match flat {flat_far:.1} m"
+    );
+    assert!(
+        downhill_ray > flat_ray + 120.0,
+        "downhill reach {downhill_ray:.1} m should gain > 120 m over flat {flat_ray:.1} m"
+    );
+    assert!(
+        uphill_ray < flat_ray - 120.0,
+        "uphill reach {uphill_ray:.1} m should lose > 120 m vs flat {flat_ray:.1} m"
+    );
+
+    // Rocket technical with a tight TTL must truncate at the TTL distance even downhill.
+    let mut short_ttl_rocket = weapon("rocket_technical_ub_32_57_mm");
+    short_ttl_rocket.ttl_s = 5.0; // max possible horizontal travel = 100 m/s * 5 s = 500 m
+    let ttl_ring = terrain_range_envelope(
+        &short_ttl_rocket,
+        &ramp,
+        centre,
+        2.0,
+        PR_GAME_GRAVITY,
+        0.0,
+        36,
+    )
+    .expect("ttl rocket envelope");
+    for p in &ttl_ring {
+        let d = (p.x - centre.x).hypot(p.y - centre.y);
+        assert!(d <= 500.5, "rocket ray {d:.1} m exceeded 5 s TTL ceiling");
+    }
+}
+
+#[test]
+fn direct_los_detects_reverse_slope_defilade_while_high_arc_mortar_clears() {
+    use pr_core::check_direct_los;
+
+    // 2048 m map: flat at 0 m with a 40 m ridge running North-South at x = 600 m.
+    let res = 129;
+    let ridge_u16 = ((40.0_f64 / 200.0) * 65535.0).round() as u16;
+    let data: Vec<u16> = (0..res * res)
+        .map(|i| {
+            let x_m = (i % res) as f64 / (res - 1) as f64 * 2048.0;
+            if (x_m - 600.0).abs() <= 40.0 {
+                ridge_u16
+            } else {
+                0
+            }
+        })
+        .collect();
+    let terrain = Heightmap::new(res, 2048.0, 200.0, data).unwrap();
+
+    // Shooter tucked behind the reverse slope at x = 400 m; enemy target beyond the ridge at x = 1200 m.
+    let launcher = Vec2::new(400.0, 1024.0);
+    let target = Vec2::new(1200.0, 1024.0);
+    let los = check_direct_los(&terrain, launcher, 1.8, target, 2.0);
+    assert!(!los.exposed, "40 m ridge must shield shooter from direct enemy LOS");
+    assert!(los.crest_distance_m.is_some_and(|d| (150.0..=250.0).contains(&d)));
+
+    // Meanwhile an 81 mm mortar high-arc shot sails cleanly over the 40 m ridge.
+    let mortar = weapon("mortar_m252");
+    let shot = solve_with_terrain(
+        &mortar,
+        &terrain,
+        Vec3::new(launcher.x, launcher.y, terrain.elevation_at(launcher.x, launcher.y)),
+        Vec3::new(target.x, target.y, terrain.elevation_at(target.x, target.y)),
+        options(ArcMode::High),
+    )
+    .expect("mortar solves");
+    assert!(shot.collision.is_none(), "high-arc mortar should clear 40 m ridge");
+
+    // Firing North-South parallel to the ridge (no terrain between) is exposed direct LOS.
+    let open_target = Vec2::new(400.0, 1600.0);
+    let exposed_los = check_direct_los(&terrain, launcher, 1.8, open_target, 2.0);
+    assert!(exposed_los.exposed, "open valley must report EXPOSED LOS");
+    assert!(exposed_los.crest_distance_m.is_none());
+}

@@ -4,7 +4,7 @@ use eframe::egui::{
     pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use pr_core::{FiringSolution, ObstacleCheck, TrajectoryPoint};
+use pr_core::{DirectLosCheck, FiringSolution, ObstacleCheck, TrajectoryPoint};
 
 use crate::app::CalcApp;
 use crate::fire::Shot;
@@ -19,8 +19,11 @@ struct Scale {
 }
 
 impl Scale {
-    fn around(rect: Rect, profile: &[TrajectoryPoint]) -> Self {
-        let heights = profile.iter().flat_map(|p| [p.ground_z, p.arc_z]);
+    fn around(rect: Rect, profile: &[TrajectoryPoint], los: Option<DirectLosCheck>) -> Self {
+        let heights = profile
+            .iter()
+            .flat_map(|p| [p.ground_z, p.arc_z])
+            .chain(los.into_iter().flat_map(|l| [l.launcher_eye_z, l.target_eye_z]));
         let (low, high) = heights.fold((f64::MAX, f64::MIN), |(low, high), z| {
             (low.min(z), high.max(z))
         });
@@ -71,15 +74,32 @@ fn label(painter: &Painter, at: Pos2, anchor: Align2, text: String, colour: Colo
     painter.text(at, anchor, text, FontId::monospace(11.5), colour);
 }
 
+fn dashed_line(painter: &Painter, from: Pos2, to: Pos2, dash: f32, gap: f32, stroke: Stroke) {
+    let delta = to - from;
+    let total = delta.length();
+    if total < 1.0 {
+        return;
+    }
+    let dir = delta / total;
+    let step = dash + gap;
+    let mut dist = 0.0;
+    while dist < total {
+        let end = (dist + dash).min(total);
+        painter.line_segment([from + dir * dist, from + dir * end], stroke);
+        dist += step;
+    }
+}
+
 fn draw(
     painter: &Painter,
     rect: Rect,
     solution: &FiringSolution,
     obstacle: Option<ObstacleCheck>,
+    los: Option<DirectLosCheck>,
     colours: &Palette,
 ) {
     let profile = &solution.profile;
-    let scale = Scale::around(rect, profile);
+    let scale = Scale::around(rect, profile, los);
 
     // Subtle horizontal altitude gridlines.
     let grid_stroke = Stroke::new(1.0, colours.hairline.gamma_multiply(0.55));
@@ -101,25 +121,26 @@ fn draw(
     let arc = line(|p| p.arc_z);
     painter.add(Shape::line(ground.clone(), Stroke::new(1.0, colours.muted)));
 
-    // Crisp monochrome white trajectory arc; crimson past impact if blocked.
-    if let Some(obs) = obstacle {
-        let base_z = profile.first().map_or(0.0, |p| p.ground_z);
-        let wall_base = scale.at(obs.distance_m, base_z);
-        let wall_top = scale.at(obs.distance_m, base_z + obs.obstacle_height_m);
-        let colour = if obs.clears {
-            colours.text
+    // Subtle straight dashed direct-LOS sightline (reverse-slope defilade check).
+    if let Some(los) = los {
+        let from_eye = scale.at(0.0, los.launcher_eye_z);
+        let to_eye = scale.at(solution.distance, los.target_eye_z);
+        let los_colour = if los.exposed {
+            colours.danger.gamma_multiply(0.6)
         } else {
-            colours.danger
+            colours.friendly.gamma_multiply(0.55)
         };
-        painter.line_segment([wall_base, wall_top], Stroke::new(2.5, colour));
-        label(
+        dashed_line(
             painter,
-            wall_top + Vec2::new(4.0, -2.0),
-            Align2::LEFT_BOTTOM,
-            format!("OBS {:.0}M", obs.obstacle_height_m),
-            colour,
+            from_eye,
+            to_eye,
+            6.0,
+            5.0,
+            Stroke::new(1.0, los_colour),
         );
     }
+
+    // Crisp monochrome white trajectory arc; crimson past impact if blocked.
     if let Some(hit) = solution.collision {
         let split = profile
             .partition_point(|p| p.distance_m <= hit.distance_m)
@@ -189,6 +210,25 @@ fn draw(
         format!("PEAK +{:.0} M", peak - shooter_z),
         colours.muted,
     );
+    if let Some(los) = los {
+        if los.exposed {
+            label(
+                painter,
+                rect.center_top(),
+                Align2::CENTER_TOP,
+                "EXPOSED LOS".to_owned(),
+                colours.danger,
+            );
+        } else if solution.collision.is_none() {
+            label(
+                painter,
+                rect.center_top(),
+                Align2::CENTER_TOP,
+                "DEFILADE".to_owned(),
+                colours.friendly,
+            );
+        }
+    }
     label(
         painter,
         rect.right_top(),
@@ -222,6 +262,7 @@ impl CalcApp {
                     rect.shrink(8.0),
                     solution,
                     active_shot.and_then(|s| s.obstacle),
+                    active_shot.map(|s| s.los),
                     colours,
                 );
             }

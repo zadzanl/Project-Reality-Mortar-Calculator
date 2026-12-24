@@ -8,11 +8,11 @@ use eframe::egui::{
     Vec2 as Offset,
 };
 use pr_core::{
-    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, range_envelope,
-    triangulate_polygon, xy_to_grid, DodLayer, DodTeam, FiringSolution, Vec2, GRID_COLUMNS,
+    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, triangulate_polygon,
+    xy_to_grid, DodLayer, DodTeam, FiringSolution, Vec2, GRID_COLUMNS,
 };
 
-use crate::app::{ActiveMap, CalcApp};
+use crate::app::{ActiveMap, CachedEnvelope, CalcApp};
 use crate::fire::Shot;
 use crate::theme::{semibold_family, DARK};
 use crate::view::MapView;
@@ -224,16 +224,29 @@ impl Sheet<'_> {
         }
     }
 
-    /// Outer reach (crisp monochrome white) and inner dead zone (subtle crimson).
-    fn rings(&self, shooter: Vec2, near: f64, far: f64) {
+    /// Live terrain-adjusted outer reach contour (crisp monochrome white),
+    /// faint flat-ground reference when terrain relief shifts reach, and
+    /// inner dead zone (subtle crimson).
+    fn rings(&self, shooter: Vec2, env: &CachedEnvelope) {
         let centre = self.at(shooter);
-        let reach = Stroke::new(1.0, Color32::from_white_alpha(120));
-        self.painter
-            .circle_stroke(centre, self.view.length(far), reach);
-        if near > 5.0 {
+        if env.terrain_ring.len() >= 3 {
+            if env.terrain_varies {
+                let flat_ref = Stroke::new(1.0, Color32::from_white_alpha(44));
+                self.painter
+                    .circle_stroke(centre, self.view.length(env.far_flat), flat_ref);
+            }
+            let screen_ring: Vec<Pos2> = env.terrain_ring.iter().map(|&p| self.at(p)).collect();
+            let reach = Stroke::new(1.25, Color32::from_white_alpha(155));
+            self.painter.add(Shape::closed_line(screen_ring, reach));
+        } else {
+            let reach = Stroke::new(1.0, Color32::from_white_alpha(120));
+            self.painter
+                .circle_stroke(centre, self.view.length(env.far_flat), reach);
+        }
+        if env.near_flat > 5.0 {
             let dead = Stroke::new(1.0, faded(DARK.danger, 150));
             self.painter
-                .circle_stroke(centre, self.view.length(near), dead);
+                .circle_stroke(centre, self.view.length(env.near_flat), dead);
         }
     }
 
@@ -468,11 +481,10 @@ impl CalcApp {
 
     fn paint_fire(&self, sheet: &Sheet<'_>, shots: &[Shot]) {
         let mission = &self.mission;
-        if let (true, Some(shooter)) = (self.settings.rings, mission.launcher) {
-            let setup = self.setup();
-            if let Some((near, far)) = range_envelope(setup.weapon, setup.base_gravity()) {
-                sheet.rings(shooter, near, far);
-            }
+        if let (true, Some(shooter), Some(env)) =
+            (self.settings.rings, mission.launcher, &self.envelope_cache)
+        {
+            sheet.rings(shooter, env);
         }
         if let Some(shooter) = mission.launcher {
             for (index, target) in mission.targets.iter().enumerate() {

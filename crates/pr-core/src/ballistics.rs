@@ -1,13 +1,13 @@
 //! Firing solutions: angle, azimuth, arc limits, terrain clearance, dispersion
 //! and the range-sight setting. Flight maths lives in [`crate::trajectory`].
 
-use std::f64::consts::{FRAC_PI_4, PI};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Heightmap, Trajectory, Vec3, WeaponProfile, DEGREES_PER_CIRCLE, MILS_PER_CIRCLE,
+    Heightmap, Trajectory, Vec2, Vec3, WeaponProfile, DEGREES_PER_CIRCLE, MILS_PER_CIRCLE,
     PR_GAME_GRAVITY,
 };
 
@@ -337,6 +337,263 @@ pub fn range_envelope(weapon: &WeaponProfile, base_gravity: f64) -> Option<(f64,
             let (near, far) = envelope.unwrap_or((range, range));
             Some((near.min(range), far.max(range)))
         })
+}
+
+/// Result of a straight line-of-sight raycast between launcher and target
+/// (reverse-slope defilade vs. direct enemy exposure).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DirectLosCheck {
+    /// True when no terrain rises above the straight sightline between launcher and target.
+    pub exposed: bool,
+    /// Horizontal distance from launcher to the first terrain crest blocking LOS (m).
+    pub crest_distance_m: Option<f64>,
+    /// Terrain elevation at that blocking crest (m ASL).
+    pub crest_z: Option<f64>,
+    /// Launcher sightline elevation (m ASL).
+    pub launcher_eye_z: f64,
+    /// Target sightline elevation (m ASL).
+    pub target_eye_z: f64,
+}
+
+/// Raycast a straight sightline across `heightmap` from `launcher_xy`
+/// (`+launcher_eye_above_ground_m`) to `target_xy` (`+target_eye_above_ground_m`).
+pub fn check_direct_los(
+    heightmap: &Heightmap,
+    launcher_xy: Vec2,
+    launcher_eye_above_ground_m: f64,
+    target_xy: Vec2,
+    target_eye_above_ground_m: f64,
+) -> DirectLosCheck {
+    let launcher_eye_z =
+        heightmap.elevation_at(launcher_xy.x, launcher_xy.y) + launcher_eye_above_ground_m;
+    let target_eye_z =
+        heightmap.elevation_at(target_xy.x, target_xy.y) + target_eye_above_ground_m;
+    let distance = calculate_distance(launcher_xy.x, launcher_xy.y, target_xy.x, target_xy.y);
+    if distance < 1.0 {
+        return DirectLosCheck {
+            exposed: true,
+            crest_distance_m: None,
+            crest_z: None,
+            launcher_eye_z,
+            target_eye_z,
+        };
+    }
+    let cell = heightmap.map_size / (heightmap.resolution - 1) as f64;
+    let steps = ((distance / cell).ceil() as usize).clamp(32, 1024);
+    let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
+    let mut crest_distance_m = None;
+    let mut crest_z = None;
+
+    for step in 1..steps {
+        let fraction = step as f64 / steps as f64;
+        let along = fraction * distance;
+        if along <= margin || along >= distance - margin {
+            continue;
+        }
+        let x = launcher_xy.x + (target_xy.x - launcher_xy.x) * fraction;
+        let y = launcher_xy.y + (target_xy.y - launcher_xy.y) * fraction;
+        let ground_z = heightmap.elevation_at(x, y);
+        let los_z = launcher_eye_z + (target_eye_z - launcher_eye_z) * fraction;
+        if ground_z > los_z {
+            crest_distance_m = Some(along);
+            crest_z = Some(ground_z);
+            break;
+        }
+    }
+
+    DirectLosCheck {
+        exposed: crest_distance_m.is_none(),
+        crest_distance_m,
+        crest_z,
+        launcher_eye_z,
+        target_eye_z,
+    }
+}
+
+/// Closed-form O(1) reachability test for `(distance, height_delta)` respecting
+/// allowed arcs, elevation mount limits, chassis pitch, linear drag, and TTL.
+fn can_reach_offset(
+    weapon: &WeaponProfile,
+    trajectory: &Trajectory,
+    distance: f64,
+    height_delta: f64,
+    chassis_pitch_deg: f64,
+) -> bool {
+    if distance < 1.0 {
+        return false;
+    }
+    let (v, g, k) = (trajectory.velocity, trajectory.gravity, trajectory.drag);
+    let max_ttl_rad = if weapon.ttl_s > 0.0 {
+        let max_horiz = if k <= 0.0 {
+            v * weapon.ttl_s
+        } else {
+            v * (-(-k * weapon.ttl_s).exp_m1()) / k
+        };
+        let ratio = distance / max_horiz;
+        if ratio >= 1.0 {
+            return false;
+        }
+        ratio.acos()
+    } else if k > 0.0 {
+        let used = k * distance / v;
+        if used >= 1.0 {
+            return false;
+        }
+        (used * (1.0 + 1e-9)).min(1.0).acos()
+    } else {
+        FRAC_PI_2 - 1e-6
+    };
+
+    let peak_rad = if k <= 0.0 {
+        (v * v / (g * distance)).atan()
+    } else {
+        let used = k * distance / v;
+        if used >= 1.0 {
+            return false;
+        }
+        let reach = g * distance / (v * v);
+        (used / reach.hypot(1.0)).acos() - reach.atan()
+    };
+
+    let min_rad = (weapon.min_elev_deg + chassis_pitch_deg)
+        .clamp(-89.5, 89.5)
+        .to_radians();
+    let max_rad = (weapon.max_elev_deg + chassis_pitch_deg)
+        .clamp(-89.5, 89.5)
+        .to_radians();
+    let lo_limit = min_rad.max(-max_ttl_rad);
+    let hi_limit = max_rad.min(max_ttl_rad);
+    if lo_limit > hi_limit {
+        return false;
+    }
+
+    if weapon.arcs.contains(&ArcMode::Low) {
+        let a = lo_limit;
+        let b = hi_limit.min(peak_rad);
+        if a <= b {
+            let h_lo = trajectory.height_at(a, distance);
+            let h_hi = trajectory.height_at(b, distance);
+            if height_delta >= h_lo && height_delta <= h_hi {
+                return true;
+            }
+        }
+    }
+    if weapon.arcs.contains(&ArcMode::High) {
+        let a = lo_limit.max(peak_rad);
+        let b = hi_limit;
+        if a <= b {
+            let h_hi = trajectory.height_at(a, distance);
+            let h_lo = trajectory.height_at(b, distance);
+            if height_delta >= h_lo && height_delta <= h_hi {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Compute a terrain-adjusted outer maximum-range polygon around `launcher_xy`
+/// by casting `rays` radial bearings across `heightmap` (e.g. `144` = 2.5° steps).
+///
+/// Accounts for launcher-to-terrain `ΔZ` (high-ground range extension / uphill
+/// shrinkage), projectile `TTL` cutoffs, and vehicle chassis slope along each bearing.
+pub fn terrain_range_envelope(
+    weapon: &WeaponProfile,
+    heightmap: &Heightmap,
+    launcher_xy: Vec2,
+    muzzle_above_ground_m: f64,
+    base_gravity: f64,
+    pitch_offset_deg: f64,
+    rays: usize,
+) -> Option<Vec<Vec2>> {
+    const COARSE_STEPS: usize = 48;
+    const REFINE_BISECTIONS: usize = 8;
+    const HALF_WHEELBASE_M: f64 = 2.5;
+
+    let rays = rays.max(12);
+    let (_, flat_far) = range_envelope(weapon, base_gravity)?;
+    let trajectory = weapon.trajectory(base_gravity);
+    let launcher_z =
+        heightmap.elevation_at(launcher_xy.x, launcher_xy.y) + muzzle_above_ground_m;
+
+    // Upper bound on horizontal range if ground dropped all the way to z = 0.
+    let drop_floor = -launcher_z.max(0.0);
+    let slope_margin = if weapon.follows_chassis() { 20.0 } else { 0.0 };
+    let scan_lo = (weapon.min_elev_deg - slope_margin).clamp(0.5, 88.0);
+    let scan_hi = (weapon.max_elev_deg + slope_margin).clamp(scan_lo, 89.0);
+    let mut r_cap = flat_far * 1.15;
+    for step in 0..=24 {
+        let angle = (scan_lo + (scan_hi - scan_lo) * f64::from(step) / 24.0).to_radians();
+        if let Some(range) = trajectory.range_to_height(angle, drop_floor) {
+            let alive =
+                weapon.ttl_s <= 0.0 || trajectory.time_to(angle, range) <= weapon.ttl_s;
+            if alive {
+                r_cap = r_cap.max(range * 1.03);
+            }
+        }
+    }
+    if weapon.ttl_s > 0.0 {
+        let max_horiz = if trajectory.drag <= 0.0 {
+            trajectory.velocity * weapon.ttl_s
+        } else {
+            trajectory.velocity * (-(-trajectory.drag * weapon.ttl_s).exp_m1()) / trajectory.drag
+        };
+        r_cap = r_cap.min(max_horiz);
+    }
+    r_cap = r_cap.max(10.0);
+    let step_len = r_cap / COARSE_STEPS as f64;
+
+    let mut points = Vec::with_capacity(rays);
+    for i in 0..rays {
+        let az_rad = TAU * (i as f64) / (rays as f64);
+        let (dx, dy) = (az_rad.sin(), -az_rad.cos());
+        let pitch_deg = if weapon.follows_chassis() {
+            heightmap.slope_along_azimuth_deg(
+                launcher_xy.x,
+                launcher_xy.y,
+                az_rad.to_degrees(),
+                HALF_WHEELBASE_M,
+            ) + pitch_offset_deg
+        } else {
+            0.0
+        };
+        let reachable = |r: f64| {
+            let gx = launcher_xy.x + dx * r;
+            let gy = launcher_xy.y + dy * r;
+            let dz = heightmap.elevation_at(gx, gy) - launcher_z;
+            can_reach_offset(weapon, &trajectory, r, dz, pitch_deg)
+        };
+
+        let mut last_ok = 0.0;
+        for step in 1..=COARSE_STEPS {
+            let r = step_len * step as f64;
+            if reachable(r) {
+                last_ok = r;
+            }
+        }
+        let max_r = if last_ok <= 0.0 {
+            0.0
+        } else if last_ok >= r_cap {
+            r_cap
+        } else {
+            let mut lo = last_ok;
+            let mut hi = (last_ok + step_len).min(r_cap);
+            for _ in 0..REFINE_BISECTIONS {
+                let mid = 0.5 * (lo + hi);
+                if reachable(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        };
+        points.push(Vec2::new(
+            launcher_xy.x + dx * max_r,
+            launcher_xy.y + dy * max_r,
+        ));
+    }
+    Some(points)
 }
 
 /// Impact spread from the weapon's deviation cone.

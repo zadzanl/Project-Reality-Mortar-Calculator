@@ -1,9 +1,10 @@
 //! Turning a weapon, a map and two points into something a player can dial in.
 
 use pr_core::{
-    calculate_azimuth, check_near_obstacle, sight_setting, solve_with_terrain, ArcMode,
-    FiringSolution, Heightmap, NearObstacle, ObstacleCheck, SightSetting, SolutionError,
-    SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile, PROJECT_GRAVITY, PR_GAME_GRAVITY,
+    calculate_azimuth, check_direct_los, check_near_obstacle, sight_setting, solve_with_terrain,
+    ArcMode, DirectLosCheck, FiringSolution, Heightmap, NearObstacle, ObstacleCheck, SightSetting,
+    SolutionError, SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile, PROJECT_GRAVITY,
+    PR_GAME_GRAVITY,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,11 +48,18 @@ pub struct Setup<'a> {
     pub near_obstacle: Option<NearObstacle>,
 }
 
+/// Minimum shooter eye/mount height for direct enemy line-of-sight checks (m).
+const LAUNCHER_LOS_MIN_M: f64 = 1.8;
+/// Target eye/turret height for direct enemy line-of-sight checks (m).
+const TARGET_LOS_HEIGHT_M: f64 = 2.0;
+
 pub struct Shot {
     pub solution: Result<FiringSolution, SolutionError>,
     pub sight: Option<SightSetting>,
     /// Clearance against the optional manual near-field obstacle.
     pub obstacle: Option<ObstacleCheck>,
+    /// Direct sightline check between shooter and target (reverse-slope defilade).
+    pub los: DirectLosCheck,
     /// Ground height at the target (m).
     pub ground_m: f64,
     /// Nose-up tilt of a vehicle mount (degrees); zero for hand-held and
@@ -118,10 +126,15 @@ impl Setup<'_> {
             .ok()
             .zip(self.near_obstacle)
             .and_then(|(sol, obs)| check_near_obstacle(sol, muzzle_above_ground, obs));
+        let launcher_eye =
+            muzzle_height_m(self.weapon.category).max(LAUNCHER_LOS_MIN_M) + launcher_offset_m;
+        let target_eye = TARGET_LOS_HEIGHT_M + target.offset_m;
+        let los = check_direct_los(ground, launcher, launcher_eye, target.at, target_eye);
         Shot {
             solution,
             sight,
             obstacle,
+            los,
             ground_m,
             tilt_deg,
         }

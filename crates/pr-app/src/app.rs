@@ -14,15 +14,15 @@ use eframe::egui::WindowLevel;
 use pr_assets::DirMapProvider;
 use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
 use pr_core::{
-    grid_to_xy, DodCatalog, DodLayer, DodTeam, GridRef, Heightmap, MapCatalog, MapInfo,
-    NearObstacle, WeaponAvailability, WeaponProfile, WeaponsConfig,
+    grid_to_xy, range_envelope, terrain_range_envelope, DodCatalog, DodLayer, DodTeam, GridRef,
+    Heightmap, MapCatalog, MapInfo, NearObstacle, WeaponAvailability, WeaponProfile, WeaponsConfig,
 };
 
 use crate::arsenal::{offered_for_layer, on_map};
 
 use crate::canvas::{CanvasState, ClickMode};
 use crate::cli::Args;
-use crate::fire::{arc_for, Setup, Shot};
+use crate::fire::{arc_for, muzzle_height_m, Setup, Shot};
 use crate::keypad::{GridPicker, PickerTarget};
 use crate::library::{available_maps, LoadedMap, Loader};
 use crate::mission::{Mission, SalvoTracker};
@@ -52,6 +52,27 @@ fn clamp_margin(value: f32) -> i8 {
     value.round().clamp(0.0, 127.0) as i8
 }
 
+const ENVELOPE_RAYS: usize = 144;
+
+#[derive(Clone, PartialEq, Eq)]
+struct EnvelopeKey {
+    map_name: String,
+    weapon_id: String,
+    launcher_bits: (u64, u64),
+    launcher_offset_bits: u64,
+    gravity_bits: u64,
+    pitch_offset_bits: u64,
+}
+
+pub(crate) struct CachedEnvelope {
+    key: EnvelopeKey,
+    pub near_flat: f64,
+    pub far_flat: f64,
+    pub terrain_ring: Vec<pr_core::Vec2>,
+    /// True when hills/valleys shift reach noticeably vs. the flat circle (> 25 m spread).
+    pub terrain_varies: bool,
+}
+
 pub(crate) struct ActiveMap {
     pub name: String,
     pub info: MapInfo,
@@ -72,6 +93,7 @@ pub struct CalcApp {
     pub(crate) maps: Vec<String>,
     pub(crate) loader: Loader,
     pub(crate) map: Option<ActiveMap>,
+    pub(crate) envelope_cache: Option<CachedEnvelope>,
     pub(crate) canvas: CanvasState,
     pub(crate) inputs: Inputs,
     pub(crate) message: Option<String>,
@@ -175,6 +197,7 @@ impl CalcApp {
             maps: Vec::new(),
             loader: Loader::default(),
             map: None,
+            envelope_cache: None,
             canvas: CanvasState::default(),
             inputs: Inputs::default(),
             message: None,
@@ -515,6 +538,64 @@ impl CalcApp {
         }
     }
 
+    /// Refresh the cached terrain-adjusted max-range contour only when the
+    /// shooter, map, weapon, gravity, or offsets actually changed.
+    fn refresh_envelope_cache(&mut self) {
+        if !self.settings.rings {
+            return;
+        }
+        let (Some(map), Some(launcher)) = (&self.map, self.mission.launcher) else {
+            self.envelope_cache = None;
+            return;
+        };
+        let setup = self.setup();
+        let base_gravity = setup.base_gravity();
+        let key = EnvelopeKey {
+            map_name: map.name.clone(),
+            weapon_id: setup.weapon.id.clone(),
+            launcher_bits: (launcher.x.to_bits(), launcher.y.to_bits()),
+            launcher_offset_bits: self.mission.launcher_offset_m.to_bits(),
+            gravity_bits: base_gravity.to_bits(),
+            pitch_offset_bits: if setup.weapon.follows_chassis() {
+                setup.pitch_offset_deg.to_bits()
+            } else {
+                0
+            },
+        };
+        if self.envelope_cache.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let Some((near_flat, far_flat)) = range_envelope(setup.weapon, base_gravity) else {
+            self.envelope_cache = None;
+            return;
+        };
+        let muzzle_above_ground =
+            muzzle_height_m(setup.weapon.category) + self.mission.launcher_offset_m;
+        let terrain_ring = terrain_range_envelope(
+            setup.weapon,
+            &map.ground,
+            launcher,
+            muzzle_above_ground,
+            base_gravity,
+            setup.pitch_offset_deg,
+            ENVELOPE_RAYS,
+        )
+        .unwrap_or_default();
+        let (min_r, max_r) = terrain_ring.iter().fold((f64::MAX, 0.0_f64), |(lo, hi), p| {
+            let d = (p.x - launcher.x).hypot(p.y - launcher.y);
+            (lo.min(d), hi.max(d))
+        });
+        let terrain_varies = !terrain_ring.is_empty()
+            && ((max_r - min_r) > 25.0 || (max_r - far_flat).abs() > 25.0);
+        self.envelope_cache = Some(CachedEnvelope {
+            key,
+            near_flat,
+            far_flat,
+            terrain_ring,
+            terrain_varies,
+        });
+    }
+
     /// A solution for every target, in list order; none until both ends exist.
     pub(crate) fn shots(&self) -> Vec<Shot> {
         let (Some(map), Some(launcher)) = (&self.map, self.mission.launcher) else {
@@ -631,6 +712,7 @@ impl CalcApp {
             }
         }
         self.finish_loading(&context);
+        self.refresh_envelope_cache();
         let now_s = ui.input(|i| i.time);
         self.salvos.prune(now_s);
         if !self.salvos.active().is_empty() {
