@@ -14,9 +14,10 @@ pub use ballistics::{
     calculate_azimuth, calculate_distance, check_direct_los, check_near_obstacle,
     check_terrain_clearance, compute_dispersion, degrees_to_mils, mils_to_degrees,
     radians_to_degrees, radians_to_mils, range_envelope, sight_setting, solve_firing_solution,
-    solve_with_terrain, terrain_range_envelope, ArcMode, DirectLosCheck, DispersionEllipse,
-    FiringSolution, NearObstacle, ObstacleCheck, SightSetting, SolutionError, SolutionWarning,
-    SolveOptions, TerrainCollision, TrajectoryPoint,
+    solve_pod_timed, solve_with_terrain, solve_zero_aim, terrain_range_envelope, ArcMode,
+    DirectLosCheck, DispersionEllipse, FiringSolution, NearObstacle, ObstacleCheck, PodTimedCue,
+    SightSetting, SolutionError, SolutionWarning, SolveOptions, TerrainCollision, TrajectoryPoint,
+    ZeroAimSolution,
 };
 pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
@@ -28,7 +29,9 @@ pub use grid::{
 };
 pub use heightmap::Heightmap;
 pub use trajectory::Trajectory;
-pub use weapons::{MapCatalog, MapInfo, WeaponCategory, WeaponProfile, WeaponsConfig};
+pub use weapons::{
+    MapCatalog, MapInfo, SightMode, WeaponCategory, WeaponProfile, WeaponsConfig,
+};
 
 /// Gravity the game engine applies (m/s²), fitted to PR's own mortar table.
 pub const PR_GAME_GRAVITY: f64 = 14.73;

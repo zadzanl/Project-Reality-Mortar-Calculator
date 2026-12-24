@@ -8,6 +8,7 @@ pub mod arsenal;
 pub mod canvas;
 pub mod cli;
 pub mod contours;
+pub mod dial;
 pub mod fire;
 pub mod keypad;
 pub mod library;

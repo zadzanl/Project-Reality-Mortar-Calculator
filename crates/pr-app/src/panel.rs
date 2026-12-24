@@ -27,6 +27,8 @@ pub(crate) struct Inputs {
     pub target_grid: String,
     pub line_rounds: usize,
     pub pitch_offset_deg: f64,
+    /// Optional manual discrete zeroing override (m) for the Sight Preview.
+    pub manual_zero_m: Option<u32>,
     /// Optional manual building/wall/treeline in front of the shooter.
     pub obstacle_enabled: bool,
     pub obstacle_height_m: f64,
@@ -41,6 +43,7 @@ impl Default for Inputs {
             target_grid: String::new(),
             line_rounds: 5,
             pitch_offset_deg: 0.0,
+            manual_zero_m: None,
             obstacle_enabled: false,
             obstacle_height_m: 12.0,
             obstacle_distance_m: 20.0,
@@ -606,10 +609,11 @@ impl CalcApp {
             for (value, label) in CATEGORIES {
                 let upper = label.to_ascii_uppercase();
                 let width = match value {
-                    WeaponCategory::Grenadier => 70.0,
-                    WeaponCategory::Vehicle => 56.0,
-                    WeaponCategory::Mortar | WeaponCategory::Rocket => 54.0,
-                    WeaponCategory::Atgm => 46.0,
+                    WeaponCategory::Grenadier => 66.0,
+                    WeaponCategory::Vehicle => 52.0,
+                    WeaponCategory::Mortar => 50.0,
+                    WeaponCategory::Rocket => 48.0,
+                    WeaponCategory::Atgm => 42.0,
                 };
                 if ui
                     .add(theme::tile(category == value, &upper, colours, vec2(width, 26.0)))
@@ -1020,6 +1024,7 @@ impl CalcApp {
             ui.checkbox(&mut self.settings.rings, "Range rings");
             ui.checkbox(&mut self.settings.dispersion, "Dispersion ellipse");
             ui.checkbox(&mut self.settings.profile, "Elevation profile (wide)");
+            ui.checkbox(&mut self.settings.sight_preview, "Sight preview");
             ui.checkbox(&mut self.settings.dark, "Dark smoked-glass theme");
             ui.add(
                 Slider::new(&mut self.settings.contour_opacity, 0.2..=1.0)

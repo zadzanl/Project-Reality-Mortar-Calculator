@@ -757,6 +757,183 @@ pub fn solve_with_terrain(
     Ok(solution)
 }
 
+/// Sight-picture geometry combining a weapon's discrete range zero with the
+/// solved barrel elevation and target/ridge line-of-sight angles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZeroAimSolution {
+    /// Active discrete zeroing setting (m), or `None` for fixed-zero optics.
+    pub zero_m: Option<u32>,
+    /// Whether `zero_m` was auto-selected (`true`) or manually overridden (`false`).
+    pub is_auto: bool,
+    /// Step clicks relative to the weapon's default zero (e.g. `+4` for 300 -> 700 m).
+    pub clicks_from_default: Option<i32>,
+    /// Flat-ground barrel angle baked into `zero_m` (deg); `0.0` for fixed sights.
+    pub zero_angle_deg: f64,
+    /// Where to hold the sight center relative to the level `0°` horizon (deg, positive up).
+    pub aim_above_horizon_deg: f64,
+    /// Where to hold the sight center relative to the target's LOS angle (deg, positive up).
+    pub aim_above_target_deg: f64,
+    /// Target's true straight-line elevation angle `atan2(ΔZ, d)` (deg).
+    pub target_los_deg: f64,
+    /// Elevation angle of the blocking terrain crest if direct LOS is obstructed (deg).
+    pub crest_angle_deg: Option<f64>,
+}
+
+/// Timed-elevation and vehicle-attitude cue for the UB-32 Rocket Technical.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PodTimedCue {
+    /// Required elevation relative to the truck chassis (deg).
+    pub mount_elev_deg: f64,
+    /// Seconds to hold `W` (depress) after running `S` to the upper stop (`max_elev_deg`).
+    pub hold_down_from_top_s: f64,
+    /// Seconds to hold `S` (elevate) after running `W` to the lower stop (`min_elev_deg`).
+    pub hold_up_from_bottom_s: f64,
+    /// Truck nose-up pitch along firing azimuth (deg).
+    pub pitch_deg: f64,
+    /// Sideways terrain roll perpendicular to firing azimuth (deg, right-down positive).
+    pub roll_deg: f64,
+    /// True when `|roll_deg| >= 3.0°` (lateral pod lean skews salvo off azimuth).
+    pub roll_warning: bool,
+    /// Fraction of the rocket's `ttl_s` consumed (`time_of_flight / ttl_s`).
+    pub ttl_fraction: f64,
+}
+
+/// Compute discrete zeroing recommendation (or honor `manual_zero_m`) and exact
+/// angular hold-off relative to both the level `0°` horizon and target LOS.
+pub fn solve_zero_aim(
+    weapon: &WeaponProfile,
+    base_gravity: f64,
+    solution: &FiringSolution,
+    los: DirectLosCheck,
+    manual_zero_m: Option<u32>,
+) -> ZeroAimSolution {
+    let target_los_deg = solution.height_delta.atan2(solution.distance).to_degrees();
+    let crest_angle_deg = if los.exposed {
+        None
+    } else {
+        los.crest_distance_m
+            .zip(los.crest_z)
+            .filter(|&(d, _)| d > 0.5)
+            .map(|(d, z)| (z - los.launcher_eye_z).atan2(d).to_degrees())
+    };
+
+    if weapon.is_guided() {
+        return ZeroAimSolution {
+            zero_m: None,
+            is_auto: true,
+            clicks_from_default: None,
+            zero_angle_deg: 0.0,
+            aim_above_horizon_deg: solution.elevation_degrees,
+            aim_above_target_deg: 0.0,
+            target_los_deg,
+            crest_angle_deg,
+        };
+    }
+
+    let steps = weapon.zero_steps();
+    let sight_traj = Trajectory {
+        velocity: weapon.sight_velocity.unwrap_or(weapon.velocity),
+        ..weapon.trajectory(base_gravity)
+    };
+    let zero_angle_for = |range_m: u32| -> Option<f64> {
+        sight_traj
+            .angle_to(f64::from(range_m), 0.0, ArcMode::Low)
+            .map(radians_to_degrees)
+    };
+
+    let (zero_m, is_auto, zero_angle_deg) = if steps.is_empty() {
+        (None, true, 0.0)
+    } else if let Some(forced) = manual_zero_m {
+        let clamped = steps
+            .iter()
+            .copied()
+            .min_by_key(|&z| z.abs_diff(forced))
+            .unwrap_or(forced);
+        (Some(clamped), false, zero_angle_for(clamped).unwrap_or(0.0))
+    } else {
+        // When LOS is clear, align zeroing so the gunner aims right on the target
+        // (minimizing |aim_above_target| = |theta_req - theta_zero - theta_los|).
+        // When LOS is blocked (indirect over hill/fog), align zeroing to the horizon
+        // (minimizing |theta_req - theta_zero|).
+        let desired_zero_angle = if los.exposed {
+            solution.elevation_degrees - target_los_deg
+        } else {
+            solution.elevation_degrees
+        };
+        let best = steps
+            .iter()
+            .copied()
+            .filter_map(|z| zero_angle_for(z).map(|ang| (z, ang)))
+            .min_by(|a, b| {
+                (a.1 - desired_zero_angle)
+                    .abs()
+                    .total_cmp(&(b.1 - desired_zero_angle).abs())
+            });
+        match best {
+            Some((z, ang)) => (Some(z), true, ang),
+            None => (None, true, 0.0),
+        }
+    };
+
+    let clicks_from_default = match (zero_m, weapon.zero_default_m, weapon.zero_step_m) {
+        (Some(z), Some(def), Some(step)) if step > 0 => {
+            Some((z as i32 - def as i32) / step as i32)
+        }
+        _ => None,
+    };
+
+    let aim_above_horizon_deg = solution.elevation_degrees - zero_angle_deg;
+    let aim_above_target_deg = aim_above_horizon_deg - target_los_deg;
+
+    ZeroAimSolution {
+        zero_m,
+        is_auto,
+        clicks_from_default,
+        zero_angle_deg,
+        aim_above_horizon_deg,
+        aim_above_target_deg,
+        target_los_deg,
+        crest_angle_deg,
+    }
+}
+
+/// Compute timed pod elevation (`Hold S -> Hold W X.XXs`), sideways roll warning,
+/// and TTL airburst fraction for the UB-32 Rocket Technical.
+pub fn solve_pod_timed(
+    weapon: &WeaponProfile,
+    heightmap: &Heightmap,
+    launcher_xy: Vec2,
+    solution: &FiringSolution,
+) -> PodTimedCue {
+    const HALF_TRACK_M: f64 = 2.0;
+    let speed = weapon.pitch_deg_per_sec.unwrap_or(5.0).max(0.1);
+    let mount_elev_deg = solution.sight_elevation_degrees;
+    let hold_down_from_top_s = (weapon.max_elev_deg - mount_elev_deg).max(0.0) / speed;
+    let hold_up_from_bottom_s = (mount_elev_deg - weapon.min_elev_deg).max(0.0) / speed;
+    // Terrain slope perpendicular to firing azimuth (+90° right): positive means right wheels uphill.
+    let right_az = (solution.azimuth_deg + 90.0) % 360.0;
+    let roll_deg = -heightmap.slope_along_azimuth_deg(
+        launcher_xy.x,
+        launcher_xy.y,
+        right_az,
+        HALF_TRACK_M,
+    );
+    let ttl_fraction = if weapon.ttl_s > 0.0 {
+        solution.time_of_flight / weapon.ttl_s
+    } else {
+        0.0
+    };
+    PodTimedCue {
+        mount_elev_deg,
+        hold_down_from_top_s,
+        hold_up_from_bottom_s,
+        pitch_deg: solution.chassis_pitch_deg,
+        roll_deg,
+        roll_warning: roll_deg.abs() >= 3.0,
+        ttl_fraction,
+    }
+}
+
 /// Which range-sight mark produces `solution`, for weapons that have marks.
 ///
 /// Aiming the sight picture at the target already covers the slope of the line

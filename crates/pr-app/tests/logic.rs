@@ -610,3 +610,29 @@ fn atgm_radio_call_reports_signed_pitch_and_los_clearance() {
     let blocked_call = radio_call(1, "H8-2", &tow, &blocked);
     assert!(blocked_call.contains("| LOS BLOCKED at "), "{blocked_call}");
 }
+
+#[test]
+fn mortar_drum_and_horizon_dial_projection_match_in_game_scales() {
+    use pr_app::dial::{deg_to_y, mil_to_y, pitch_to_y};
+
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 132.0));
+    let center_mil = 1_333.333_333_3;
+
+    // Center mil sits dead-center; 75° aligns identically with 1333.333 mils on 6400-mil tubes.
+    assert!((mil_to_y(rect, center_mil, center_mil) - rect.center().y).abs() < 1e-4);
+    assert!((deg_to_y(rect, center_mil, 75.0) - rect.center().y).abs() < 1e-3);
+    // Ticks increase downward: 1200 above 1300 above 1400.
+    let y1200 = mil_to_y(rect, center_mil, 1200.0);
+    let y1300 = mil_to_y(rect, center_mil, 1300.0);
+    let y1400 = mil_to_y(rect, center_mil, 1400.0);
+    assert!(y1200 < y1300 && y1300 < y1400, "{y1200} {y1300} {y1400}");
+    // 70° == 1244.44 mil and 80° == 1422.22 mil align identically across scales.
+    assert!((deg_to_y(rect, center_mil, 70.0) - mil_to_y(rect, center_mil, 6400.0 * 70.0 / 360.0)).abs() < 1e-3);
+    assert!((deg_to_y(rect, center_mil, 80.0) - mil_to_y(rect, center_mil, 6400.0 * 80.0 / 360.0)).abs() < 1e-3);
+
+    // Horizon viewport maps positive pitch above horizon (smaller screen y).
+    let y_horiz = pitch_to_y(rect, 0.0, 19.0, 0.0);
+    let y_up = pitch_to_y(rect, 0.0, 19.0, 5.0);
+    let y_down = pitch_to_y(rect, 0.0, 19.0, -5.0);
+    assert!(y_up < y_horiz && y_horiz < y_down);
+}

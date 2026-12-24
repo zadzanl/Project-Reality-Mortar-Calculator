@@ -352,6 +352,7 @@ impl CalcApp {
             return;
         };
         self.solution_card(ui, shot, true);
+        self.sight_preview(ui, shot);
         if shot.solution.is_ok() {
             ui.add_space(4.0);
             let now_s = ui.input(|i| i.time);

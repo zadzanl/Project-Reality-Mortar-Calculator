@@ -513,6 +513,9 @@ impl CalcApp {
 
     pub fn select_weapon(&mut self, id: &str) {
         if self.weapons.by_id(id).is_some() {
+            if self.settings.weapon != id {
+                self.inputs.manual_zero_m = None;
+            }
             id.clone_into(&mut self.settings.weapon);
         }
     }

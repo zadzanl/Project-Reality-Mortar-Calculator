@@ -569,3 +569,60 @@ fn guided_atgm_direct_los_solver_matches_tweak_range_pitch_and_ridge_blocking() 
     let hit = blocked.collision.expect("30 m ridge must block straight TOW sightline");
     assert!((550.0..=650.0).contains(&hit.distance_m), "hit={hit:?}");
 }
+
+#[test]
+fn zero_aim_and_ub32_pod_timed_math_match_in_game_sights() {
+    use pr_core::{check_direct_los, solve_pod_timed, solve_zero_aim, SightMode};
+
+    // 1. RHIB Mk 19 flat water shot at exact 700 m zero step -> aim_above_horizon ~ 0 deg, +4 clicks from 300 m.
+    let rhib = weapon("rib_boat_mk_19");
+    assert_eq!(rhib.sight_mode, SightMode::LadderZero);
+    assert_eq!(rhib.zero_default_m, Some(300));
+    let flat = Heightmap::new(3, 4096.0, 200.0, vec![0; 9]).unwrap();
+    let sol_700 = solve_with_terrain(
+        &rhib,
+        &flat,
+        Vec3::new(500.0, 500.0, 2.2),
+        Vec3::new(1200.0, 500.0, 0.0),
+        options(ArcMode::Low),
+    )
+    .expect("700 m RHIB shot");
+    let los_clear = check_direct_los(&flat, Vec2::new(500.0, 500.0), 2.2, Vec2::new(1200.0, 500.0), 2.0);
+    let auto_700 = solve_zero_aim(&rhib, PR_GAME_GRAVITY, &sol_700, los_clear, None);
+    assert_eq!(auto_700.zero_m, Some(700));
+    assert_eq!(auto_700.clicks_from_default, Some(4));
+    assert!(auto_700.aim_above_target_deg.abs() < 0.05, "{auto_700:?}");
+    assert!(auto_700.aim_above_horizon_deg.abs() < 0.25, "{auto_700:?}");
+
+    // Locking manual RANGE: 0300 on the 700 m shot must yield positive hold-over (~2.45° horizon / ~2.63° target).
+    let manual_300 = solve_zero_aim(&rhib, PR_GAME_GRAVITY, &sol_700, los_clear, Some(300));
+    assert_eq!(manual_300.zero_m, Some(300));
+    assert!(!manual_300.is_auto);
+    assert!(manual_300.aim_above_horizon_deg > 2.0, "{manual_300:?}");
+    assert!(manual_300.aim_above_target_deg > 2.5, "{manual_300:?}");
+
+    // 2. UB-32 Rocket Technical: 5.0 deg/s across 3..30 deg = 5.40 s total travel; sideways slope trips roll_warning.
+    let techie = weapon("rocket_technical_ub_32_57_mm");
+    assert_eq!(techie.sight_mode, SightMode::PodTimed);
+    assert_eq!(techie.pitch_deg_per_sec, Some(5.0));
+    // Ramp rising North->South (+Y) by 10% grade (~5.71 deg): firing East (+X) puts truck on ~5.71 deg sideways roll!
+    let res = 33;
+    let side_slope: Vec<u16> = (0..res * res)
+        .map(|i| {
+            let y = i / res;
+            ((y as f64 / (res - 1) as f64) * 65535.0).round() as u16
+        })
+        .collect();
+    let roll_map = Heightmap::new(res, 1000.0, 100.0, side_slope).unwrap();
+    let sol_pod = solve_with_terrain(
+        &techie,
+        &roll_map,
+        Vec3::new(200.0, 500.0, 52.0),
+        Vec3::new(800.0, 500.0, 50.0),
+        options(ArcMode::Low),
+    )
+    .expect("600 m rocket shot");
+    let cue = solve_pod_timed(&techie, &roll_map, Vec2::new(200.0, 500.0), &sol_pod);
+    assert!(((cue.hold_down_from_top_s + cue.hold_up_from_bottom_s) - 5.4).abs() < 0.02, "{cue:?}");
+    assert!(cue.roll_warning && cue.roll_deg.abs() > 5.0, "{cue:?}");
+}

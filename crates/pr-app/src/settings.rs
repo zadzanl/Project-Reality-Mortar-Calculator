@@ -31,6 +31,7 @@ pub struct Settings {
     pub rings: bool,
     pub dispersion: bool,
     pub profile: bool,
+    pub sight_preview: bool,
     pub always_on_top: bool,
     /// Only the readout, in a small window over the game.
     pub compact: bool,
@@ -54,6 +55,7 @@ impl Default for Settings {
             rings: true,
             dispersion: true,
             profile: true,
+            sight_preview: true,
             always_on_top: false,
             compact: false,
         }

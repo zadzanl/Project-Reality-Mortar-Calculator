@@ -10,6 +10,16 @@ use crate::{ArcMode, Trajectory};
 const DEFAULT_WEAPONS_TOML: &str = include_str!("../../../data/weapons.toml");
 const DEFAULT_MAPS_TOML: &str = include_str!("../../../data/maps.toml");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SightMode {
+    #[default]
+    MortarDrum,
+    LadderZero,
+    OpticReticle,
+    PodTimed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeaponCategory {
@@ -47,6 +57,24 @@ pub struct WeaponProfile {
     pub min_elev_deg: f64,
     pub max_elev_deg: f64,
     pub arcs: Vec<ArcMode>,
+    /// Procedural sight preview mode matching PR:BF2's in-game HUD/optic.
+    #[serde(default)]
+    pub sight_mode: SightMode,
+    /// Gunner ADS vertical FOV (degrees) used for sight-vs-horizon scaling.
+    #[serde(default = "default_ads_fov_deg")]
+    pub ads_fov_deg: f64,
+    /// Discrete zeroing range parameters (m) for iron-FCS / auto-FCS mounts.
+    #[serde(default)]
+    pub zero_min_m: Option<u32>,
+    #[serde(default)]
+    pub zero_max_m: Option<u32>,
+    #[serde(default)]
+    pub zero_step_m: Option<u32>,
+    #[serde(default)]
+    pub zero_default_m: Option<u32>,
+    /// Pitch travel speed (deg/s) for timed elevation mounts (UB-32 Rocket Technical).
+    #[serde(default)]
+    pub pitch_deg_per_sec: Option<f64>,
     /// Faction codes that field this weapon.
     #[serde(default)]
     pub factions: Vec<String>,
@@ -59,6 +87,10 @@ pub struct WeaponProfile {
     /// Velocity those marks were drawn for.
     #[serde(default)]
     pub sight_velocity: Option<f64>,
+}
+
+fn default_ads_fov_deg() -> f64 {
+    38.0
 }
 
 impl WeaponProfile {
@@ -83,6 +115,18 @@ impl WeaponProfile {
     /// Straight-line SACLOS guided missile (zero ballistic drop; tracks crosshair LOS).
     pub fn is_guided(&self) -> bool {
         self.category == WeaponCategory::Atgm
+    }
+
+    /// Supported discrete zeroing ranges (m), empty for fixed-zero weapons.
+    pub fn zero_steps(&self) -> Vec<u32> {
+        if let (Some(min), Some(max), Some(step)) =
+            (self.zero_min_m, self.zero_max_m, self.zero_step_m)
+        {
+            if step > 0 && max >= min {
+                return (min..=max).step_by(step as usize).collect();
+            }
+        }
+        self.sight_marks.clone()
     }
 
     /// Exact maximum slant distance covered before `ttl_s` expires (boost + cruise).

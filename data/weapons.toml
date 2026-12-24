@@ -48,6 +48,8 @@ dispersion_deg = 0.5
 min_elev_deg = 44.99
 max_elev_deg = 88.4
 arcs = ["high"]
+sight_mode = "mortar_drum"
+ads_fov_deg = 38.0
 factions = ["arg82", "cf", "fr", "gb", "gb82", "ger", "idf", "mec", "nl", "pl", "us", "usa", "vnnva", "vnusa", "vnusmc"]
 
 [[weapons]]
@@ -63,6 +65,8 @@ dispersion_deg = 0.5
 min_elev_deg = 44.99
 max_elev_deg = 88.4
 arcs = ["high"]
+sight_mode = "mortar_drum"
+ads_fov_deg = 38.0
 factions = ["ch"]
 
 [[weapons]]
@@ -78,6 +82,8 @@ dispersion_deg = 0.5
 min_elev_deg = 44.99
 max_elev_deg = 88.4
 arcs = ["high"]
+sight_mode = "mortar_drum"
+ads_fov_deg = 38.0
 factions = ["chechen90", "chinsurgent", "chinsurgent90", "ru", "ru90", "saf"]
 
 [[weapons]]
@@ -93,6 +99,8 @@ dispersion_deg = 0.85
 min_elev_deg = 44.99
 max_elev_deg = 88.4
 arcs = ["high"]
+sight_mode = "mortar_drum"
+ads_fov_deg = 38.0
 factions = ["fsa", "hamas", "meinsurgent", "taliban"]
 
 [[weapons]]
@@ -108,6 +116,8 @@ dispersion_deg = 0.15
 min_elev_deg = -10.0
 max_elev_deg = 41.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 10.1
 factions = ["us"]
 assets = ["us_apc_aavp7a1", "us_apc_aavp7a1_bf2"]
 
@@ -124,6 +134,12 @@ dispersion_deg = 0.15
 min_elev_deg = -4.0
 max_elev_deg = 30.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 16.0
+zero_min_m = 100
+zero_max_m = 1300
+zero_step_m = 50
+zero_default_m = 300
 factions = ["mec", "ru"]
 assets = ["mec_ifv_bmp2m", "mec_ifv_bmp2m_bf2", "ru_ifv_bmp2m", "ru_ifv_bmp2m_bf2"]
 
@@ -140,6 +156,8 @@ dispersion_deg = 0.15
 min_elev_deg = -5.6
 max_elev_deg = 19.4
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 13.2
 factions = ["ger"]
 assets = ["ger_jep_fennek_agl"]
 
@@ -156,6 +174,12 @@ dispersion_deg = 0.15
 min_elev_deg = -15.0
 max_elev_deg = 30.0
 arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
 factions = ["us", "usa"]
 assets = ["us_jep_hmmwv_mk19"]
 
@@ -172,6 +196,12 @@ dispersion_deg = 0.15
 min_elev_deg = -15.0
 max_elev_deg = 45.0
 arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
 factions = ["pl", "us", "usa"]
 assets = ["pl_jep_hmmwv_uparmored_mk19", "us_jep_hmmwv_uparmored_mk19"]
 
@@ -188,6 +218,12 @@ dispersion_deg = 0.15
 min_elev_deg = -15.0
 max_elev_deg = 40.0
 arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
 factions = ["gb"]
 assets = ["gb_jep_landrover_gmg"]
 
@@ -204,6 +240,12 @@ dispersion_deg = 0.15
 min_elev_deg = -21.0
 max_elev_deg = 29.0
 arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
 factions = ["ch", "gb", "pl", "us", "usa"]
 assets = ["boat_rib_agl_mk19"]
 
@@ -220,6 +262,9 @@ dispersion_deg = 2.0
 min_elev_deg = 3.0
 max_elev_deg = 30.0
 arcs = ["low"]
+sight_mode = "pod_timed"
+ads_fov_deg = 38.0
+pitch_deg_per_sec = 5.0
 factions = ["arf", "fsa", "hamas", "meinsurgent", "taliban"]
 assets = ["civ_atm_technical_rocket"]
 
@@ -236,6 +281,12 @@ dispersion_deg = 0.15
 min_elev_deg = -20.0
 max_elev_deg = 60.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 16.0
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 50
+zero_default_m = 300
 factions = ["usa"]
 assets = ["us_apc_stryker_mk19"]
 
@@ -256,6 +307,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_ak_74"
@@ -274,6 +327,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_ak_74m"
@@ -292,6 +347,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_akm"
@@ -310,6 +367,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_beryl_gpbo_40"
@@ -326,6 +385,8 @@ assets = ["plrgl_berylgbpo40eomgn", "plrgl_berylgbpo40eotech"]
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_c7"
@@ -344,6 +405,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_c7nld_ag36"
@@ -362,6 +425,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_c8a3"
@@ -380,6 +445,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_famas_ap"
@@ -396,6 +463,8 @@ assets = ["frrgl_famas_ap", "frrgl_famas_ap_q4"]
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_g3"
@@ -414,6 +483,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_g36"
@@ -432,6 +503,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_kar98k_rifle_grenade"
@@ -448,6 +521,8 @@ assets = ["gergl_k98_ap"]
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_l85a2_ag36"
@@ -466,6 +541,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_m1_garand_m7"
@@ -484,6 +561,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_m16a1"
@@ -500,6 +579,8 @@ assets = ["usrgl_m16a1ironugl"]
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_m16a4"
@@ -518,6 +599,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_m4a1_m203"
@@ -536,6 +619,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_m4a1_mars"
@@ -554,6 +639,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_m79"
@@ -572,6 +659,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_menusar"
@@ -590,6 +679,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "gl_qbz_95"
@@ -608,6 +699,8 @@ sight_velocity = 82.0
 min_elev_deg = -60.0
 max_elev_deg = 85.0
 arcs = ["low", "high"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
 
 [[weapons]]
 id = "atgm_tow"
@@ -624,6 +717,8 @@ dispersion_deg = 0.0
 min_elev_deg = -20.0
 max_elev_deg = 30.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["cf", "fsa", "gb", "idf", "saf", "us", "usa"]
 assets = ["ats_tow", "ats_tow_ndl", "deployable_tow", "us_atm_hmmwv", "us_atm_hmmwv_uparmored", "us_ifv_m2a2", "us_ifv_m2a2_bf2"]
 
@@ -642,6 +737,8 @@ dispersion_deg = 0.0
 min_elev_deg = -12.5
 max_elev_deg = 20.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["fsa", "mec", "ru", "saf"]
 assets = ["deployable_kornet", "mec_ifv_bmp2m", "mec_ifv_bmp2m_bf2", "ru_ifv_bmp2m", "ru_ifv_bmp2m_bf2"]
 
@@ -660,6 +757,8 @@ dispersion_deg = 0.0
 min_elev_deg = -23.0
 max_elev_deg = 23.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["arf", "chinsurgent", "fr", "fsa", "gb82", "ger", "mec", "ru", "saf", "taliban"]
 assets = ["deployable_milan", "deployable_milan_mira", "mec_ats_milan", "mec_ats_milan_ndl"]
 
@@ -678,6 +777,8 @@ dispersion_deg = 0.0
 min_elev_deg = -12.5
 max_elev_deg = 13.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["ch", "chinsurgent", "fsa", "ru"]
 assets = ["ats_hj8", "ats_hj8_ndl", "ch_atm_wz550", "deployable_hj8"]
 
@@ -696,6 +797,8 @@ dispersion_deg = 0.0
 min_elev_deg = -5.0
 max_elev_deg = 15.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["chechen90", "chinsurgent", "mec", "meinsurgent", "pl", "ru", "ru90", "saf"]
 assets = ["mec_atm_spandrel", "mec_atm_spandrel_bf2", "pl_atm_spandrel", "ru_atm_spandrel", "ru_atm_spandrel_bf2", "ru_ifv_bmp2", "ru_ifv_bmp2_bf2", "saf_ifv_bmp2"]
 
@@ -714,6 +817,8 @@ dispersion_deg = 0.0
 min_elev_deg = -5.0
 max_elev_deg = 15.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["mec", "ru"]
 assets = ["mec_atm_shturm", "ru_atm_shturm"]
 
@@ -732,6 +837,8 @@ dispersion_deg = 0.0
 min_elev_deg = -1.2
 max_elev_deg = 35.8
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["chechen90", "chinsurgent", "chinsurgent90", "fsa", "mec", "pl", "ru", "ru90", "saf"]
 assets = ["fsa_ifv_bmp1", "fsa_ifv_bmp1_bf2", "mil_ifv_bmp1", "mil_ifv_bmp1_bf2", "pl_ifv_bwp1", "pl_ifv_bwp1_bf2", "ru_ifv_bmp1", "saf_ifv_bmp1", "saf_ifv_bmp1_bf2"]
 
@@ -750,5 +857,7 @@ dispersion_deg = 0.0
 min_elev_deg = -10.0
 max_elev_deg = 20.0
 arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
 factions = ["ch"]
 assets = ["ch_ifv_type86", "ch_ifv_type86_bf2", "ch_ifv_wz551b", "ch_ifv_zbl08"]

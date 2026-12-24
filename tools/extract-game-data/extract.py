@@ -268,6 +268,68 @@ def read_levels(game: Game) -> dict[str, dict]:
 # ---------------------------------------------------------------- weapons
 
 
+def pitch_speed(gun: bf2.Template, ancestors: tuple) -> float | None:
+    """Return pitch maxSpeed (deg/s) from the gun's pitch RotationalBundle."""
+    for template, _ in reversed(ancestors):
+        val = template.props.get("setmaxspeed")
+        if not val:
+            continue
+        parts = val.split("/")
+        try:
+            spd = abs(float(parts[1]))
+        except (IndexError, ValueError):
+            continue
+        if spd > 1.0:
+            return round(spd, 2)
+    return None
+
+
+def vehicle_sight_meta(game: Game, gun: bf2.Template, projectile: bf2.Template, ancestors: tuple) -> dict:
+    """Derive sight_mode, ADS vertical FOV, discrete zeroing, and pitch speed from .tweak data."""
+    if "rocket" in projectile.name:
+        return {
+            "sight_mode": "pod_timed",
+            "ads_fov_deg": 38.0,
+            "pitch_deg_per_sec": pitch_speed(gun, ancestors) or 5.0,
+        }
+    if gun.props.get("hasironfcs") == "1":
+        return {
+            "sight_mode": "ladder_zero",
+            "ads_fov_deg": 38.0,
+            "zero_min_m": 100,
+            "zero_max_m": 1500,
+            "zero_step_m": 100,
+            "zero_default_m": 300,
+        }
+    # 2D vehicle optic HUD (Stryker, BMP-2M, Fennek, AAVP-7A1).
+    has_fcs_bundle = any("_fcs" in tpl.name.lower() for tpl, _ in ancestors)
+    has_rf = gun.props.get("weaponhud.hasrangefinder") == "1"
+    # Vertical FOV on 16:9 from gunner camera worldFOV (fallback 16 deg for zoomed vehicle optics).
+    root_name = ancestors[0][0].name.lower() if ancestors else ""
+    if "fennek" in root_name:
+        ads_fov = 13.2  # worldFOV 0.403 rad -> 23.1 deg hFOV -> 13.2 deg vFOV (16:9)
+    elif "aavp7a1" in root_name:
+        ads_fov = 10.1  # zoomed gunner camera worldFOV 0.176 rad
+    else:
+        ads_fov = 16.0  # Stryker CROWS / BMP-2M gunner optic
+    meta: dict = {
+        "sight_mode": "optic_reticle",
+        "ads_fov_deg": ads_fov,
+    }
+    if has_fcs_bundle and has_rf:
+        # ManualRangefinderType 0 (+/-10, +/-50, +/-250 m) with +/-15 deg fcs_bundle
+        max_zero = 1300 if "30mm_ag30" in projectile.name else 1500
+        meta.update(
+            {
+                "zero_min_m": 100,
+                "zero_max_m": max_zero,
+                "zero_step_m": 50,
+                "zero_default_m": 300,
+            }
+        )
+    return meta
+
+
 def mortars(game: Game, source: str) -> list[dict]:
     factions = mortar_factions(source)
     result = []
@@ -290,6 +352,8 @@ def mortars(game: Game, source: str) -> list[dict]:
                     "min_elev_deg": low,
                     "max_elev_deg": high,
                     "arcs": usable_arcs(stats, low, high),
+                    "sight_mode": "mortar_drum",
+                    "ads_fov_deg": 38.0,
                     "factions": sorted(factions.get(root, ())),
                 }
             )
@@ -339,7 +403,7 @@ def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
     def launchers(vehicle: str) -> list:
         if vehicle not in cache:
             cache[vehicle] = [
-                (gun, projectile_of(game, gun), pitch_limits(gun, ancestors))
+                (gun, projectile_of(game, gun), pitch_limits(gun, ancestors), ancestors)
                 for gun, ancestors in game.db.walk(vehicle)
                 if gun.kind.lower() == "genericfirearm"
                 and VEHICLE_LAUNCHER.search(gun.props.get("projectiletemplate", "").lower())
@@ -349,11 +413,12 @@ def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
     groups: dict[tuple, dict] = {}
     for map_name, level in levels.items():
         for faction, vehicle in level["spawns"]:
-            for gun, projectile, (low, high) in launchers(vehicle):
+            for gun, projectile, (low, high), ancestors in launchers(vehicle):
                 name = VEHICLE_NAMES.get(vehicle.removesuffix("_bf2"), vehicle)
                 stats = ballistics(game, gun, projectile)
                 key = (name, stats["velocity"], stats["drag"], stats["splash_m"], low, high)
                 arcs = usable_arcs(stats, low, high)
+                sight = vehicle_sight_meta(game, gun, projectile, ancestors)
                 entry = groups.setdefault(
                     key,
                     {
@@ -363,6 +428,7 @@ def vehicle_weapons(game: Game, levels: dict) -> list[dict]:
                         "min_elev_deg": low,
                         "max_elev_deg": high,
                         "arcs": arcs,
+                        **sight,
                         "factions": set(),
                         "assets": set(),
                         "maps": set(),
@@ -534,6 +600,8 @@ def grenade_launchers(game: Game) -> list[dict]:
                 "min_elev_deg": -60.0,
                 "max_elev_deg": 85.0,
                 "arcs": usable_arcs(entry, -60.0, 85.0),
+                "sight_mode": "ladder_zero",
+                "ads_fov_deg": 38.0,
                 "factions": sorted(entry["factions"]),
                 "assets": sorted(entry["assets"]),
                 "sight_marks": sorted(entry["sight_marks"]),
@@ -700,6 +768,8 @@ def atgms(game: Game, source: str, levels: dict) -> list[dict]:
                 "min_elev_deg": lo,
                 "max_elev_deg": hi,
                 "arcs": ["low"],
+                "sight_mode": "optic_reticle",
+                "ads_fov_deg": 14.0,
                 "factions": sorted(factions),
                 "assets": sorted(assets),
             }

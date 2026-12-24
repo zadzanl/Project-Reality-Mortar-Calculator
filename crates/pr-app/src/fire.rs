@@ -1,10 +1,10 @@
 //! Turning a weapon, a map and two points into something a player can dial in.
 
 use pr_core::{
-    calculate_azimuth, check_direct_los, check_near_obstacle, sight_setting, solve_with_terrain,
-    ArcMode, DirectLosCheck, FiringSolution, Heightmap, NearObstacle, ObstacleCheck, SightSetting,
-    SolutionError, SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile, PROJECT_GRAVITY,
-    PR_GAME_GRAVITY,
+    calculate_azimuth, check_direct_los, check_near_obstacle, sight_setting, solve_pod_timed,
+    solve_with_terrain, ArcMode, DirectLosCheck, FiringSolution, Heightmap, NearObstacle,
+    ObstacleCheck, PodTimedCue, SightMode, SightSetting, SolutionError, SolveOptions, Vec2, Vec3,
+    WeaponCategory, WeaponProfile, PROJECT_GRAVITY, PR_GAME_GRAVITY,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,8 @@ pub struct Shot {
     pub obstacle: Option<ObstacleCheck>,
     /// Direct sightline check between shooter and target (reverse-slope defilade).
     pub los: DirectLosCheck,
+    /// Timed-aim and roll cue for UB-32 Rocket Technical (`SightMode::PodTimed`).
+    pub pod: Option<PodTimedCue>,
     /// Ground height at the target (m).
     pub ground_m: f64,
     /// Nose-up tilt of a vehicle mount (degrees); zero for hand-held and
@@ -137,11 +139,20 @@ impl Setup<'_> {
             muzzle_height_m(self.weapon.category).max(LAUNCHER_LOS_MIN_M) + launcher_offset_m;
         let target_eye = TARGET_LOS_HEIGHT_M + target.offset_m;
         let los = check_direct_los(ground, launcher, launcher_eye, target.at, target_eye);
+        let pod = (self.weapon.sight_mode == SightMode::PodTimed)
+            .then(|| {
+                solution
+                    .as_ref()
+                    .ok()
+                    .map(|sol| solve_pod_timed(self.weapon, ground, launcher, sol))
+            })
+            .flatten();
         Shot {
             solution,
             sight,
             obstacle,
             los,
+            pod,
             ground_m,
             tilt_deg,
         }
