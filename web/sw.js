@@ -4,7 +4,7 @@
 // - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
 //   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
 
-const SHELL_CACHE = "pr-fire-support-shell-v1";
+const SHELL_CACHE = "pr-fire-support-shell-v2";
 const MAPS_CACHE = "pr-fire-support-maps-v1";
 
 const SHELL_ASSETS = [
@@ -13,6 +13,7 @@ const SHELL_ASSETS = [
   "./pr-fire-support.js",
   "./pr-fire-support_bg.wasm",
   "./manifest.webmanifest",
+  "./favicon.ico",
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
