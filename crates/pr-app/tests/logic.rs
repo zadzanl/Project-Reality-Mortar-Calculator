@@ -512,6 +512,7 @@ fn target_tags_and_splash_spaced_auto_sheaf() {
 fn salvo_tracker_handles_multiple_salvos_and_prunes_after_splash() {
     let mut tracker = SalvoTracker::default();
     tracker.fire(10.0, 18.5, "T1 FOB".to_owned());
+    assert_eq!(tracker.active()[0].tof_s, 18.5);
     tracker.fire(12.0, 22.0, "T2".to_owned());
     assert_eq!(tracker.active().len(), 2);
     assert!(close(tracker.active()[0].remaining_s(20.0), 8.5));

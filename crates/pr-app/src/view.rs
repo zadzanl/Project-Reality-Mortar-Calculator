@@ -79,4 +79,19 @@ impl MapView {
         );
         Self { centre, ..self }
     }
+
+    /// Interpolate between two views with linear centre and log-space zoom.
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let centre = Vec2::new(
+            self.centre.x + (other.centre.x - self.centre.x) * t,
+            self.centre.y + (other.centre.y - self.centre.y) * t,
+        );
+        let zoom = if self.zoom > 0.0 && other.zoom > 0.0 {
+            (self.zoom.ln() + (other.zoom.ln() - self.zoom.ln()) * t).exp()
+        } else {
+            other.zoom
+        };
+        Self { centre, zoom }
+    }
 }

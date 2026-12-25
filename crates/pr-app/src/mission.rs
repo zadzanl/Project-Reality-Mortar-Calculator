@@ -65,6 +65,7 @@ impl Target {
 pub struct Salvo {
     pub label: String,
     pub impact_time_s: f64,
+    pub tof_s: f64,
 }
 
 impl Salvo {
@@ -91,6 +92,7 @@ impl SalvoTracker {
         self.salvos.push(Salvo {
             label,
             impact_time_s: now_s + tof_s,
+            tof_s,
         });
     }
 

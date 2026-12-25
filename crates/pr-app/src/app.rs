@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, vec2, Align, Context, Event, Frame, Key, Layout, Margin, RichText, Stroke,
+    self, vec2, Context, Event, Frame, Key, Margin, Stroke,
     TextureFilter, TextureHandle, TextureOptions, ThemePreference, Ui, Vec2, ViewportCommand,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use eframe::egui::WindowLevel;
 #[cfg(not(target_arch = "wasm32"))]
 use pr_assets::DirMapProvider;
-use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
+use pr_assets::{load_default_dod_catalog, MapProvider};
 use pr_core::{
     calculate_azimuth, check_traverse, compute_fire_from_ring, default_locked_elev_deg,
     grid_to_xy, parking_delta_for_shooter, range_envelope, terrain_range_envelope,
@@ -119,8 +119,18 @@ pub(crate) struct ActiveMap {
     pub name: String,
     pub info: MapInfo,
     pub ground: Heightmap,
+    pub elev_bounds: (f64, f64),
     pub minimap: TextureHandle,
     pub contours: TextureHandle,
+}
+
+/// Active tab of the mobile (`< 720 pt`) bottom sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MobileTab {
+    Controls,
+    Keypad,
+    Offset,
+    Display,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +163,7 @@ pub struct CalcApp {
     had_cli_map: bool,
     had_cli_weapon: bool,
     pub(crate) canvas: CanvasState,
+    pub(crate) dial_anim: crate::dial::DialAnim,
     pub(crate) inputs: Inputs,
     pub(crate) message: Option<String>,
     /// Command-line positions, waiting for their map's size.
@@ -161,8 +172,8 @@ pub struct CalcApp {
     full_size: Vec2,
     /// Display safe-area insets (notches / home indicator).
     safe_insets: SafeInsets,
-    /// Whether the mobile (`< 720 pt`) bottom sheet is expanded.
-    sheet_open: bool,
+    /// Active tab of the mobile (`< 720 pt`) bottom sheet (`None` when collapsed).
+    pub(crate) mobile_tab: Option<MobileTab>,
     /// Ensures mobile layout starts in safe `Pan` mode once without overriding user picks.
     mobile_mode_initialized: bool,
     /// Ensures bundled BF5 fonts & visuals are installed (including headless tests).
@@ -252,7 +263,7 @@ impl CalcApp {
         if !settings.contour_opacity.is_finite() {
             settings.contour_opacity = Settings::default().contour_opacity;
         } else {
-            settings.contour_opacity = settings.contour_opacity.clamp(0.2, 1.0);
+            settings.contour_opacity = settings.contour_opacity.clamp(0.15, 1.0);
         }
         settings.compact |= args.compact;
         settings.park_ring |= args.park_ring;
@@ -279,6 +290,7 @@ impl CalcApp {
             had_cli_map,
             had_cli_weapon,
             canvas: CanvasState::default(),
+            dial_anim: crate::dial::DialAnim::default(),
             inputs: Inputs::default(),
             message: None,
             #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
@@ -286,7 +298,7 @@ impl CalcApp {
             scripted: Some(args),
             full_size: FULL_SIZE,
             safe_insets: SafeInsets::default(),
-            sheet_open: false,
+            mobile_tab: None,
             mobile_mode_initialized: false,
             theme_installed: false,
             popup_was_open: false,
@@ -328,15 +340,55 @@ impl CalcApp {
         self.mobile_mode_initialized = true;
     }
 
+    /// Active mobile bottom-sheet tab, honoring direct `self.keypad.open_for(...)` calls.
+    pub(crate) fn active_mobile_tab(&self) -> Option<MobileTab> {
+        if self.keypad.open {
+            Some(MobileTab::Keypad)
+        } else {
+            self.mobile_tab
+        }
+    }
+
+    /// Single state transition contract for mobile bottom-sheet tabs and keypad.
+    pub(crate) fn set_mobile_tab(&mut self, tab: Option<MobileTab>) {
+        if tab == Some(MobileTab::Keypad) {
+            if !self.keypad.open {
+                let target = if self.mission.launcher.is_none() {
+                    PickerTarget::Launcher
+                } else {
+                    PickerTarget::Target
+                };
+                self.open_grid_picker(target);
+            } else {
+                self.mobile_tab = Some(MobileTab::Keypad);
+            }
+        } else {
+            self.keypad.close();
+            self.mobile_tab = tab;
+        }
+    }
+
+    /// Close the grid picker without collapsing unrelated tabs (e.g. `CONTROLS` on map switch).
+    pub(crate) fn close_grid_picker(&mut self) {
+        self.keypad.close();
+        if self.mobile_tab == Some(MobileTab::Keypad) {
+            self.mobile_tab = None;
+        }
+    }
+
     pub fn sheet_open(&self) -> bool {
-        self.sheet_open
+        matches!(
+            self.mobile_tab,
+            Some(MobileTab::Controls | MobileTab::Offset | MobileTab::Display)
+        )
     }
 
     pub fn set_sheet_open(&mut self, open: bool) {
-        self.sheet_open = open;
-        if open {
-            self.keypad.close();
-        }
+        self.set_mobile_tab(if open {
+            Some(MobileTab::Controls)
+        } else {
+            None
+        });
     }
 
     pub fn crosshair(&self) -> bool {
@@ -910,7 +962,7 @@ impl CalcApp {
             self.mission = Mission::default();
             self.snapped = None;
             self.salvos.clear();
-            self.keypad.close();
+            self.close_grid_picker();
             self.inputs.pitch_offset_deg = 0.0;
             self.settings.layer = pending
                 .as_deref()
@@ -929,12 +981,14 @@ impl CalcApp {
             self.canvas.reset();
             self.dod_cache = None;
         }
+        let elev_bounds = crate::contours::elevation_bounds(&loaded.ground);
         self.map = Some(ActiveMap {
             minimap: context.load_texture("minimap", loaded.minimap, options),
             contours: context.load_texture("contours", loaded.contours, contour_options),
             name: loaded.name,
             info: loaded.info,
             ground: loaded.ground,
+            elev_bounds,
         });
         let had_snap = self
             .scripted
@@ -1182,7 +1236,10 @@ impl CalcApp {
             Key::Delete | Key::Backspace => self.mission.remove(self.mission.active),
             Key::OpenBracket => self.mission.cycle(-1),
             Key::CloseBracket => self.mission.cycle(1),
-            Key::F => self.canvas.view = None,
+            Key::F => {
+                self.canvas.view = None;
+                self.canvas.fit_anim = None;
+            }
             Key::G => self.settings.grid = !self.settings.grid,
             Key::L => self.settings.grid_labels = !self.settings.grid_labels,
             Key::D => self.settings.dod = !self.settings.dod,
@@ -1341,30 +1398,53 @@ impl CalcApp {
                 right: clamp_margin(insets.right + 8.0),
             });
 
-        // 1. Permanent top live firing-solution bar (clears notch / Dynamic Island).
+        // 1. Permanent top Map Legend dropdown bar + live firing-solution bar (clears notch / Dynamic Island).
         egui::Panel::top("mobile-readout")
             .frame(top_frame)
-            .show(ui, |ui| self.mobile_readout_bar(ui, shots));
+            .show(ui, |ui| {
+                self.mobile_legend_bar(ui);
+                ui.add_space(4.0);
+                self.mobile_readout_bar(ui, shots);
+            });
 
-        // 2. Bottom one-thumb Tap Mode bar + collapsible controls / Keypad sheet.
+        // 2. Bottom one-thumb Tap Mode bar + 4-tab collapsible sheet.
         egui::Panel::bottom("mobile-sheet")
             .frame(bottom_frame)
             .show(ui, |ui| {
                 self.mobile_tap_bar(ui);
                 ui.add_space(4.0);
                 self.mobile_sheet_handle(ui);
-                if self.keypad.open {
-                    ui.separator();
-                    let safe_cap = (viewport_h - insets.top - insets.bottom - 180.0).max(160.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("mobile-grid-picker-scroll")
-                        .max_height(safe_cap)
-                        .show(ui, |ui| self.grid_picker_ui(ui));
-                } else if self.sheet_open {
-                    ui.separator();
-                    let safe_cap = (viewport_h - insets.top - insets.bottom - 240.0).max(140.0);
-                    let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
-                    self.mobile_sheet_body(ui, shots, body_max_h);
+                match self.active_mobile_tab() {
+                    Some(MobileTab::Keypad) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 236.0).max(90.0);
+                        let keypad_h = self.keypad.preferred_height().min(safe_cap);
+                        egui::ScrollArea::vertical()
+                            .id_salt("mobile-grid-picker-scroll")
+                            .auto_shrink([false, false])
+                            .min_scrolled_height(keypad_h)
+                            .max_height(safe_cap)
+                            .show(ui, |ui| self.grid_picker_ui(ui));
+                    }
+                    Some(MobileTab::Controls) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 276.0).max(120.0);
+                        let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
+                        self.mobile_sheet_body(ui, shots, body_max_h);
+                    }
+                    Some(MobileTab::Offset) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 276.0).max(120.0);
+                        let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
+                        self.mobile_offset_tab(ui, body_max_h);
+                    }
+                    Some(MobileTab::Display) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 276.0).max(120.0);
+                        let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
+                        self.mobile_display_tab(ui, body_max_h);
+                    }
+                    None => {}
                 }
             });
 
@@ -1377,53 +1457,29 @@ impl CalcApp {
     }
 
     fn mobile_sheet_handle(&mut self, ui: &mut Ui) {
-        const H: f32 = 40.0;
+        const H: f32 = 44.0;
         let colours = theme::palette(self.settings.dark);
-        let map_name = self
-            .settings
-            .map
-            .as_deref()
-            .map_or_else(|| "NO MAP".to_owned(), pretty_map_name);
-        let weapon_short = self.weapon().name.clone();
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), H),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                let sheet_label = if self.sheet_open { "HIDE" } else { "CONTROLS" };
+        let active = self.active_mobile_tab();
+        let spacing = ui.spacing().item_spacing.x;
+        let tab_w = ((ui.available_width() - spacing * 3.0) / 4.0).max(52.0);
+        const TABS: [(MobileTab, &str); 4] = [
+            (MobileTab::Controls, "CONTROLS"),
+            (MobileTab::Keypad, "KEYPAD"),
+            (MobileTab::Offset, "OFFSET"),
+            (MobileTab::Display, "DISPLAY"),
+        ];
+        ui.horizontal(|ui| {
+            for (tab, label) in TABS {
+                let selected = active == Some(tab);
                 if ui
-                    .add(theme::tile(self.sheet_open, sheet_label, colours, vec2(82.0, H)))
+                    .add(theme::tile(selected, label, colours, vec2(tab_w, H)))
                     .clicked()
                 {
-                    let next = !self.sheet_open;
-                    self.set_sheet_open(next);
+                    let next = if selected { None } else { Some(tab) };
+                    self.set_mobile_tab(next);
                 }
-
-                if ui
-                    .add(theme::tile(self.keypad.open, "KEYPAD", colours, vec2(68.0, H)))
-                    .clicked()
-                {
-                    if self.keypad.open {
-                        self.keypad.close();
-                    } else {
-                        self.sheet_open = false;
-                        let target = if self.mission.launcher.is_none() {
-                            PickerTarget::Launcher
-                        } else {
-                            PickerTarget::Target
-                        };
-                        self.open_grid_picker(target);
-                    }
-                }
-
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let summary = format!("{map_name} · {weapon_short}");
-                    ui.add(
-                        egui::Label::new(RichText::new(summary).size(12.5).color(colours.muted))
-                            .truncate(),
-                    );
-                });
-            },
-        );
+            }
+        });
     }
 
     #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
@@ -1463,5 +1519,56 @@ impl eframe::App for CalcApp {
     /// Panel sizes from a screenshot run are not the user's either.
     fn persist_egui_memory(&self) -> bool {
         self.remembers_settings()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_tab_and_keypad_stay_synchronized() {
+        let mut app = CalcApp::headless(Args::default()).expect("app");
+        assert_eq!(app.active_mobile_tab(), None);
+        assert!(!app.sheet_open());
+
+        // set_sheet_open(true/false) maps cleanly to Controls / None.
+        app.set_sheet_open(true);
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Controls));
+        assert!(app.sheet_open());
+        assert!(!app.keypad.open);
+
+        app.set_sheet_open(false);
+        assert_eq!(app.active_mobile_tab(), None);
+        assert!(!app.sheet_open());
+
+        // open_grid_picker switches to Keypad and sets sheet_open() false.
+        app.set_mobile_tab(Some(MobileTab::Controls));
+        app.open_grid_picker(PickerTarget::Target);
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Keypad));
+        assert!(app.keypad.open);
+        assert!(!app.sheet_open());
+
+        // close_grid_picker (DONE) clears Keypad -> None.
+        app.close_grid_picker();
+        assert_eq!(app.active_mobile_tab(), None);
+        assert!(!app.keypad.open);
+
+        // Switching from Keypad -> Offset closes Keypad.
+        app.open_grid_picker(PickerTarget::Launcher);
+        app.set_mobile_tab(Some(MobileTab::Offset));
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Offset));
+        assert!(!app.keypad.open);
+        assert!(app.sheet_open());
+
+        // close_grid_picker must NOT close Controls (e.g. map switch inside Controls).
+        app.set_mobile_tab(Some(MobileTab::Controls));
+        app.close_grid_picker();
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Controls));
+
+        // Direct keypad.open_for calls are honored by active_mobile_tab().
+        app.set_mobile_tab(None);
+        app.keypad.open_for(PickerTarget::Target, None);
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Keypad));
     }
 }

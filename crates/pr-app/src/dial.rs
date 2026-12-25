@@ -165,11 +165,87 @@ fn draw_compass_tape(
     );
 }
 
+/// Mechanical tick damping state for the mortar drum and deflection tape.
+/// Hero 32pt numerals and numeric labels always read exact 0ms un-damped values.
+#[derive(Default)]
+pub(crate) struct DialAnim {
+    weapon_id: String,
+    display_mil: Option<f64>,
+    display_az_deg: Option<f64>,
+    last_time_s: f64,
+}
+
+impl DialAnim {
+    /// Update and return `(tick_center_mil, tick_azimuth_deg)` for painting ticks only.
+    fn step(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        weapon_id: &str,
+        target_mil: f64,
+        target_az_deg: f64,
+        invalid: bool,
+        anim_time_s: f32,
+    ) -> (f64, f64) {
+        let now_s = ctx.input(|i| i.time);
+        if invalid || anim_time_s <= 0.0 || !target_mil.is_finite() || !target_az_deg.is_finite() {
+            self.weapon_id.clear();
+            self.display_mil = None;
+            self.display_az_deg = None;
+            self.last_time_s = now_s;
+            return (target_mil, target_az_deg);
+        }
+        let dt = now_s - self.last_time_s;
+        let same_weapon = self.weapon_id == weapon_id;
+        let (Some(cur_mil), Some(cur_az)) = (self.display_mil, self.display_az_deg) else {
+            weapon_id.clone_into(&mut self.weapon_id);
+            self.display_mil = Some(target_mil);
+            self.display_az_deg = Some(target_az_deg);
+            self.last_time_s = now_s;
+            return (target_mil, target_az_deg);
+        };
+        let d_mil = target_mil - cur_mil;
+        let d_az = (target_az_deg - cur_az + 540.0).rem_euclid(360.0) - 180.0;
+        if !same_weapon || d_mil.abs() > 400.0 {
+            weapon_id.clone_into(&mut self.weapon_id);
+            self.display_mil = Some(target_mil);
+            self.display_az_deg = Some(target_az_deg);
+            self.last_time_s = now_s;
+            return (target_mil, target_az_deg);
+        }
+        if d_mil.abs() < 0.15 && d_az.abs() < 0.05 {
+            self.display_mil = Some(target_mil);
+            self.display_az_deg = Some(target_az_deg);
+            self.last_time_s = now_s;
+            return (target_mil, target_az_deg);
+        }
+        // Clamp dt so a single spotter nudge after idle still glides smoothly over ~140ms
+        // instead of snapping instantaneously when dt > 250ms.
+        let step_dt = dt.clamp(1.0 / 120.0, 1.0 / 30.0);
+        let alpha = 1.0 - (-step_dt / 0.045).exp();
+        let next_mil = cur_mil + d_mil * alpha;
+        let next_az = (cur_az + d_az * alpha).rem_euclid(360.0);
+        self.last_time_s = now_s;
+        if (target_mil - next_mil).abs() < 0.15
+            && ((target_az_deg - next_az + 540.0).rem_euclid(360.0) - 180.0).abs() < 0.05
+        {
+            self.display_mil = Some(target_mil);
+            self.display_az_deg = Some(target_az_deg);
+            (target_mil, target_az_deg)
+        } else {
+            self.display_mil = Some(next_mil);
+            self.display_az_deg = Some(next_az);
+            ctx.request_repaint();
+            (next_mil, next_az)
+        }
+    }
+}
+
 /// PR:BF2 `BARREL ELEVATION` vertical 6400-mil / degree drum + top `DEFLECTION` strip.
 fn draw_mortar_drum(
     ui: &mut Ui,
     weapon: &WeaponProfile,
     shot: &Shot,
+    dial_anim: &mut DialAnim,
     colours: &Palette,
 ) {
     let (center_mil, azimuth_deg, invalid, blocked) = match &shot.solution {
@@ -186,6 +262,15 @@ fn draw_mortar_drum(
             true,
         ),
     };
+    let anim_time_s = ui.style().animation_time;
+    let (tick_mil, tick_az) = dial_anim.step(
+        ui.ctx(),
+        &weapon.id,
+        center_mil,
+        azimuth_deg,
+        invalid,
+        anim_time_s,
+    );
 
     let width = ui.available_width().max(180.0);
 
@@ -205,11 +290,11 @@ fn draw_mortar_drum(
                     .color(colours.text),
             );
         });
-        let (tape_rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+        let (tape_rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
         draw_compass_tape(
             ui.painter(),
             tape_rect,
-            azimuth_deg,
+            tick_az,
             22.0,
             true,
             blocked,
@@ -248,7 +333,7 @@ fn draw_mortar_drum(
         );
     });
 
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 118.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 96.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, colours.background);
     let clip = painter.with_clip_rect(rect);
@@ -257,7 +342,7 @@ fn draw_mortar_drum(
     let max_stop_mil = degrees_to_mils(weapon.max_elev_deg);
 
     // Subtle crimson limit zones outside mechanical tube stops (45°..88.4°).
-    let y_min_stop = mil_to_y(rect, center_mil, min_stop_mil);
+    let y_min_stop = mil_to_y(rect, tick_mil, min_stop_mil);
     if y_min_stop > rect.top() {
         let stop_zone = Rect::from_min_max(rect.min, pos2(rect.right(), y_min_stop.min(rect.bottom())));
         clip.rect_filled(stop_zone, 0.0, faded(colours.danger, 32));
@@ -266,7 +351,7 @@ fn draw_mortar_drum(
             Stroke::new(1.0, faded(colours.danger, 175)),
         );
     }
-    let y_max_stop = mil_to_y(rect, center_mil, max_stop_mil);
+    let y_max_stop = mil_to_y(rect, tick_mil, max_stop_mil);
     if y_max_stop < rect.bottom() {
         let stop_zone = Rect::from_min_max(pos2(rect.left(), y_max_stop.max(rect.top())), rect.max);
         clip.rect_filled(stop_zone, 0.0, faded(colours.danger, 32));
@@ -277,20 +362,20 @@ fn draw_mortar_drum(
     }
 
     let spine_x = rect.center().x + 4.0;
-    let dim = if invalid { 0.42 } else { 1.0 };
+    let dim = if invalid { 0.50 } else { 1.0 };
     clip.line_segment(
         [pos2(spine_x, rect.top()), pos2(spine_x, rect.bottom())],
         Stroke::new(1.5, colours.text.gamma_multiply(0.85 * dim)),
     );
 
     // Left scale: Mils increasing downward (10-mil fine, 50-mil medium, 100-mil labeled major).
-    let first_mil = (((center_mil - DRUM_HALF_SPAN_MILS) / 10.0).floor() as i32 - 1) * 10;
-    let last_mil = (((center_mil + DRUM_HALF_SPAN_MILS) / 10.0).ceil() as i32 + 1) * 10;
+    let first_mil = (((tick_mil - DRUM_HALF_SPAN_MILS) / 10.0).floor() as i32 - 1) * 10;
+    let last_mil = (((tick_mil + DRUM_HALF_SPAN_MILS) / 10.0).ceil() as i32 + 1) * 10;
     for m in (first_mil..=last_mil).step_by(10) {
         if !(0..=1600).contains(&m) {
             continue;
         }
-        let y = mil_to_y(rect, center_mil, f64::from(m));
+        let y = mil_to_y(rect, tick_mil, f64::from(m));
         if y < rect.top() - 8.0 || y > rect.bottom() + 8.0 {
             continue;
         }
@@ -314,20 +399,20 @@ fn draw_mortar_drum(
                 pos2(spine_x - len - 6.0, y),
                 Align2::RIGHT_CENTER,
                 format!("{m}"),
-                FontId::monospace(13.0),
+                FontId::monospace(14.0),
                 colours.text.gamma_multiply(dim),
             );
         }
     }
 
     // Right scale: Degrees increasing downward, mathematically locked to 6400 mils.
-    let first_deg = ((center_mil - DRUM_HALF_SPAN_MILS) * 360.0 / 6400.0).floor() as i32 - 1;
-    let last_deg = ((center_mil + DRUM_HALF_SPAN_MILS) * 360.0 / 6400.0).ceil() as i32 + 1;
+    let first_deg = ((tick_mil - DRUM_HALF_SPAN_MILS) * 360.0 / 6400.0).floor() as i32 - 1;
+    let last_deg = ((tick_mil + DRUM_HALF_SPAN_MILS) * 360.0 / 6400.0).ceil() as i32 + 1;
     for d in first_deg..=last_deg {
         if !(0..=90).contains(&d) {
             continue;
         }
-        let y = deg_to_y(rect, center_mil, f64::from(d));
+        let y = deg_to_y(rect, tick_mil, f64::from(d));
         if y < rect.top() - 8.0 || y > rect.bottom() + 8.0 {
             continue;
         }
@@ -344,15 +429,15 @@ fn draw_mortar_drum(
                 pos2(spine_x + len + 6.0, y),
                 Align2::LEFT_CENTER,
                 format!("{d}°"),
-                FontId::monospace(13.0),
+                FontId::monospace(14.0),
                 colours.text.gamma_multiply(dim),
             );
         }
     }
 
     // Subtle top/bottom vignette bands to evoke curved drum depth.
+    let band = (rect.height() * 0.055).min(6.0);
     for (i, alpha) in [(0, 185u8), (1, 115), (2, 55), (3, 22)] {
-        let band = 7.0;
         let top_r = Rect::from_min_max(
             pos2(rect.left(), rect.top() + i as f32 * band),
             pos2(rect.right(), rect.top() + (i + 1) as f32 * band),
@@ -401,6 +486,16 @@ fn draw_mortar_drum(
         Stroke::new(1.0, colours.hairline),
         StrokeKind::Inside,
     );
+    if invalid {
+        let galley = clip.layout_no_wrap(
+            "OUT OF RANGE".to_owned(),
+            FontId::new(11.0, semibold_family()),
+            colours.on_danger,
+        );
+        let badge = Rect::from_center_size(rect.center(), galley.size() + vec2(12.0, 6.0));
+        clip.rect_filled(badge, 0.0, colours.danger_bg);
+        clip.galley(badge.center() - galley.size() * 0.5, galley, colours.on_danger);
+    }
 }
 
 fn aim_cue_text(weapon: &WeaponProfile, aim: &ZeroAimSolution, los_clear: bool) -> (String, bool) {
@@ -497,7 +592,7 @@ fn draw_horizon_sight(
                     ui.label(
                         RichText::new(format!("({clicks:+}×{step}M)"))
                             .monospace()
-                            .size(10.5)
+                            .size(10.0)
                             .color(colours.muted),
                     );
                 }
@@ -534,7 +629,7 @@ fn draw_horizon_sight(
         ui.label(
             RichText::new(mode_title)
                 .family(semibold_family())
-                .size(10.5)
+                .size(10.0)
                 .color(colours.muted),
         );
     }
@@ -767,7 +862,7 @@ fn draw_pod_timed(
             solution.azimuth_deg
         ))
         .family(semibold_family())
-        .size(10.5)
+        .size(10.0)
         .color(colours.muted),
     );
     Frame::NONE
@@ -782,7 +877,7 @@ fn draw_pod_timed(
                     weapon.max_elev_deg, pod.hold_down_from_top_s
                 ))
                 .monospace()
-                .size(12.5)
+                .size(12.0)
                 .color(if blocked { colours.danger } else { colours.text }),
             );
             ui.label(
@@ -791,7 +886,7 @@ fn draw_pod_timed(
                     weapon.min_elev_deg, pod.hold_up_from_bottom_s, pod.mount_elev_deg
                 ))
                 .monospace()
-                .size(10.5)
+                .size(10.0)
                 .color(colours.muted),
             );
         });
@@ -883,17 +978,26 @@ fn draw_pod_timed(
         [pod_hinge + dir * 24.0, pod_hinge + dir * 72.0],
         Stroke::new(1.25, colours.friendly),
     );
+    let clean_deg = |v: f64| if v.abs() < 0.05 { 0.0 } else { v };
     clip.text(
         rect.left_top() + vec2(5.0, 3.0),
         Align2::LEFT_TOP,
-        format!("POD {:.1}° (WORLD {:.1}°)", pod.mount_elev_deg, solution.elevation_degrees),
+        format!(
+            "POD {:.1}° (WORLD {:.1}°)",
+            clean_deg(pod.mount_elev_deg),
+            clean_deg(solution.elevation_degrees)
+        ),
         FontId::monospace(10.0),
         colours.text,
     );
     clip.text(
         rect.right_top() + vec2(-5.0, 3.0),
         Align2::RIGHT_TOP,
-        format!("PITCH {:+.1}°  ROLL {:+.1}°", pod.pitch_deg, pod.roll_deg),
+        format!(
+            "PITCH {:+.1}°  ROLL {:+.1}°",
+            clean_deg(pod.pitch_deg),
+            clean_deg(pod.roll_deg)
+        ),
         FontId::monospace(9.5),
         if pod.roll_warning {
             colours.danger
@@ -933,7 +1037,9 @@ impl CalcApp {
         let colours = theme::palette(self.settings.dark);
         ui.add_space(4.0);
         match weapon.sight_mode {
-            SightMode::MortarDrum => draw_mortar_drum(ui, &weapon, shot, colours),
+            SightMode::MortarDrum => {
+                draw_mortar_drum(ui, &weapon, shot, &mut self.dial_anim, colours);
+            }
             SightMode::LadderZero | SightMode::OpticReticle => {
                 if let Ok(solution) = &shot.solution {
                     draw_horizon_sight(

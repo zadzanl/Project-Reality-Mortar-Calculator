@@ -862,8 +862,8 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
         "popup window_fill must be 100% opaque"
     );
 
-    // Also verify the WEAPON dropdown (located low in the sheet where < 130 pt remains
-    // above SafeInsets.bottom) flips cleanly upward rather than colliding with Android nav bars.
+    // Verify the WEAPON dropdown stays inside safe insets, and flips upward
+    // when less than 130 pt remains above SafeInsets.bottom.
     let weapon_btn = combo_rects
         .iter()
         .find(|(name, _)| *name == "weapon")
@@ -872,15 +872,71 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
     tap(&mut app, weapon_btn.center());
     run(&mut app, &context, mobile_input(Vec::new()));
     let weapon_popup = app.open_popup_rect().expect("weapon popup rect");
-    assert!(
-        weapon_popup.bottom() <= weapon_btn.top() + 1.0,
-        "low-on-sheet weapon popup should flip upward above button: popup={weapon_popup:?}, btn={weapon_btn:?}"
-    );
     assert!(weapon_popup.bottom() <= safe_bottom + 0.5);
     assert!(weapon_popup.top() >= safe_top - 0.5);
     let canvas_center = app.canvas_rect().expect("canvas").center();
     tap(&mut app, canvas_center);
     run(&mut app, &context, mobile_input(Vec::new()));
+    assert!(!Popup::is_any_open(&context));
+
+    // Use a shorter viewport (600 pt) so < 130 pt remains below the weapon button, forcing upward flip.
+    let short_screen = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 600.0));
+    let short_input = |events: Vec<Event>| RawInput {
+        screen_rect: Some(short_screen),
+        events,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        run(&mut app, &context, short_input(Vec::new()));
+    }
+    let output_tight = context.run_ui(short_input(Vec::new()), |ui| app.draw(ui));
+    let tight_weapon_btn = output_tight
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        .find(|(_id, w)| {
+            w.role() == eframe::egui::accesskit::Role::ComboBox
+                && w.value().is_some_and(|v| v.contains("M252") || v.contains("mortar"))
+        })
+        .and_then(|(_id, w)| w.bounds())
+        .map(|b| {
+            Rect::from_min_max(
+                Pos2::new(b.x0 as f32, b.y0 as f32),
+                Pos2::new(b.x1 as f32, b.y1 as f32),
+            )
+        })
+        .expect("tight weapon combo");
+    let tap_short = |app: &mut CalcApp, pos: Pos2| {
+        for pressed in [true, false] {
+            run(
+                app,
+                &context,
+                short_input(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]),
+            );
+        }
+    };
+    tap_short(&mut app, tight_weapon_btn.center());
+    run(&mut app, &context, short_input(Vec::new()));
+    let tight_weapon_popup = app.open_popup_rect().expect("tight weapon popup rect");
+    let tight_safe_bottom = short_screen.bottom() - insets.bottom;
+    assert!(
+        tight_weapon_popup.bottom() <= tight_weapon_btn.top() + 1.0,
+        "low-on-sheet weapon popup should flip upward above button: popup={tight_weapon_popup:?}, btn={tight_weapon_btn:?}"
+    );
+    assert!(tight_weapon_popup.bottom() <= tight_safe_bottom + 0.5);
+    assert!(tight_weapon_popup.top() >= safe_top - 0.5);
+    let canvas_center = app.canvas_rect().expect("canvas").center();
+    tap_short(&mut app, canvas_center);
+    run(&mut app, &context, short_input(Vec::new()));
     assert!(!Popup::is_any_open(&context));
 }
 
@@ -1190,4 +1246,439 @@ fn mobile_360pt_readout_bar_and_landscape_keypad_render_without_overlap() {
     });
     assert!(has_shooter_tab, "expected SHOOTER tab visible in 640x360 landscape keypad");
     assert!(app.canvas_rect().is_some_and(|r| r.height() > 0.0 && r.max.y <= 360.0));
+}
+
+#[test]
+fn mobile_park_ring_does_not_hide_no_shot_or_dod_warnings() {
+    use eframe::egui::Shape;
+    use pr_core::bf2_to_map;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args {
+        map: Some("adak".to_owned()),
+        weapon: Some("mortar_m252".to_owned()),
+        park_ring: true,
+        ..Args::default()
+    })
+    .expect("app");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("adak")
+        .expect("adak")
+        .clone();
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![0; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "adak".to_owned(),
+            info: info.clone(),
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+    app.select_layer("gpm_cq/128");
+    // 1. Launcher inside Blue DOD -> IN DOD must beat PARK RING cue.
+    app.mission.launcher = Some(bf2_to_map(67.532, 1769.240, info.size));
+    app.mission.add_target(bf2_to_map(-481.952, -392.716, info.size));
+    let phone = vec2(390.0, 823.0);
+    let mut last_out = None;
+    for _ in 0..3 {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        last_out = Some(out);
+    }
+    let out = last_out.expect("frame");
+    let has_dod_or_noshot = out.shapes.iter().any(|c| {
+        matches!(&c.shape, Shape::Text(t) if t.galley.text() == "IN DOD" || t.galley.text() == "NO SHOT")
+    });
+    assert!(
+        has_dod_or_noshot,
+        "PARK RING must not hide IN DOD or NO SHOT in mobile readout bar"
+    );
+
+    // 2. Out-of-range target outside DOD -> NO SHOT must beat PARK RING cue.
+    app.mission.launcher = Some(Vec2::new(100.0, 100.0));
+    app.mission.targets[0].at = Vec2::new(info.size - 100.0, info.size - 100.0);
+    let mut last_out = None;
+    for _ in 0..3 {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        last_out = Some(out);
+    }
+    let out = last_out.expect("frame");
+    let has_no_shot = out
+        .shapes
+        .iter()
+        .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "NO SHOT"));
+    assert!(
+        has_no_shot,
+        "PARK RING must not hide NO SHOT for out-of-range targets on mobile"
+    );
+}
+
+#[test]
+fn mobile_keypad_picker_allocates_full_height_on_390x823() {
+    use eframe::egui::Shape;
+    use pr_app::keypad::{PickerStep, PickerTarget};
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    app.keypad.open_for(PickerTarget::Target, None);
+    let phone = vec2(390.0, 823.0);
+
+    for (step, expected_label) in [
+        (PickerStep::Column, "M"),
+        (PickerStep::Row, "13"),
+        (PickerStep::Keypad, "3"),
+    ] {
+        app.keypad.step = step;
+        let mut last_out = None;
+        for _ in 0..3 {
+            let mut out = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+                    ..Default::default()
+                },
+                |ui| app.draw(ui),
+            );
+            out.textures_delta.clear();
+            last_out = Some(out);
+        }
+        let out = last_out.expect("frame");
+        let found = out.shapes.iter().any(|c| {
+            if let Shape::Text(t) = &c.shape {
+                if t.galley.text() == expected_label {
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    return r.top() >= c.clip_rect.top() - 1.0
+                        && r.bottom() <= c.clip_rect.bottom() + 1.0
+                        && r.bottom() <= phone.y;
+                }
+            }
+            false
+        });
+        assert!(
+            found,
+            "step {step:?}: expected bottom row cell '{expected_label}' inside visible clip rect on 390x823"
+        );
+    }
+}
+
+#[test]
+fn toggle_tile_uses_dynamic_fg_colors_for_inactive_active_and_hovered() {
+    use eframe::egui::{Color32, Shape};
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0));
+
+    // Frame 1: `GRID` starts active (true), `LABELS` starts inactive (false).
+    let mut out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+
+    let find_text = |shapes: &[eframe::epaint::ClippedShape], label: &str| {
+        shapes.iter().find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text() == label => Some((
+                Rect::from_min_size(t.pos, t.galley.size()),
+                t.fallback_color,
+                t.galley.job.sections.first().map(|s| s.format.color),
+            )),
+            _ => None,
+        })
+    };
+
+    let (labels_rect, labels_fb, labels_sec) = find_text(&out.shapes, "LABELS").expect("LABELS");
+    let (_, grid_fb, grid_sec) = find_text(&out.shapes, "GRID").expect("GRID");
+    assert_eq!(labels_sec, Some(Color32::PLACEHOLDER));
+    assert_eq!(grid_sec, Some(Color32::PLACEHOLDER));
+    assert_eq!(labels_fb, Color32::from_rgb(0x8A, 0x96, 0xA3), "inactive LABELS uses DARK.muted");
+    assert_eq!(grid_fb, Color32::from_rgb(0xF5, 0xF7, 0xFA), "active GRID uses DARK.text");
+
+    // Frame 2: hover `LABELS` -> fallback color must invert to DARK.inverted_fg (#0A0D11).
+    let mut hover_out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            events: vec![Event::PointerMoved(labels_rect.center())],
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    hover_out.textures_delta.clear();
+    let (_, hover_fb, _) = find_text(&hover_out.shapes, "LABELS").expect("hovered LABELS");
+    assert_eq!(
+        hover_fb,
+        Color32::from_rgb(0x0A, 0x0D, 0x11),
+        "hovered toggle_tile must render inverted_fg (#0A0D11)"
+    );
+}
+
+#[test]
+fn fit_animation_completes_and_cancels_on_drag() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0));
+    let frame_at = |app: &mut CalcApp, time_s: f64, events: Vec<Event>| {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                time: Some(time_s),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out
+    };
+
+    // Initial layout establishes canvas rect & fitted view.
+    let out0 = frame_at(&mut app, 0.0, Vec::new());
+    frame_at(&mut app, 0.05, Vec::new());
+    let fit_view = app.view().expect("fit view");
+    let fit_btn = out0
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text() == "FIT" => {
+                Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+            }
+            _ => None,
+        })
+        .expect("FIT button");
+
+    // Pan away from fit via drag.
+    let c = app.canvas_rect().expect("canvas").center();
+    frame_at(
+        &mut app,
+        0.1,
+        vec![
+            Event::PointerMoved(c),
+            Event::PointerButton {
+                pos: c,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    frame_at(&mut app, 0.12, vec![Event::PointerMoved(c + vec2(120.0, 80.0))]);
+    frame_at(
+        &mut app,
+        0.14,
+        vec![Event::PointerButton {
+            pos: c + vec2(120.0, 80.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!((app.view().unwrap().centre.x - fit_view.centre.x).abs() > 10.0);
+
+    // Click FIT -> animation interpolates mid-flight and finishes cleanly at fit_view.
+    frame_at(
+        &mut app,
+        0.20,
+        vec![
+            Event::PointerMoved(fit_btn),
+            Event::PointerButton {
+                pos: fit_btn,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    frame_at(
+        &mut app,
+        0.21,
+        vec![Event::PointerButton {
+            pos: fit_btn,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let mid = frame_at(&mut app, 0.27, Vec::new());
+    let mid_view = app.view().unwrap();
+    assert!((mid_view.centre.x - fit_view.centre.x).abs() > 1.0, "animating mid-flight");
+    assert!(
+        mid.viewport_output
+            .values()
+            .any(|v| v.repaint_delay.is_zero()),
+        "in-flight FIT animation must request repaint"
+    );
+
+    // Finish past 180ms -> settles exact at fit_view; run extra frame to let egui's
+    // one-shot button hover transition clear before asserting idle repaint_delay.
+    frame_at(&mut app, 0.45, Vec::new());
+    let done = frame_at(&mut app, 0.47, Vec::new());
+    assert!((app.view().unwrap().centre.x - fit_view.centre.x).abs() < 0.1);
+    assert!(
+        done.viewport_output
+            .values()
+            .all(|v| !v.repaint_delay.is_zero()),
+        "settled FIT animation must stop continuous repaints"
+    );
+
+    // Start another FIT animation after panning away, then verify drag cancels it immediately.
+    frame_at(
+        &mut app,
+        0.5,
+        vec![
+            Event::PointerMoved(c),
+            Event::PointerButton {
+                pos: c,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    frame_at(&mut app, 0.52, vec![Event::PointerMoved(c + vec2(120.0, 0.0))]);
+    frame_at(
+        &mut app,
+        0.54,
+        vec![Event::PointerButton {
+            pos: c + vec2(120.0, 0.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    frame_at(
+        &mut app,
+        0.60,
+        vec![
+            Event::PointerMoved(fit_btn),
+            Event::PointerButton {
+                pos: fit_btn,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    frame_at(
+        &mut app,
+        0.61,
+        vec![Event::PointerButton {
+            pos: fit_btn,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    frame_at(&mut app, 0.65, Vec::new());
+    // Cancel by starting a drag on the map.
+    frame_at(
+        &mut app,
+        0.66,
+        vec![
+            Event::PointerMoved(c),
+            Event::PointerButton {
+                pos: c,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    frame_at(&mut app, 0.68, vec![Event::PointerMoved(c + vec2(80.0, 0.0))]);
+    let dragged_x = app.view().unwrap().centre.x;
+    frame_at(
+        &mut app,
+        0.70,
+        vec![Event::PointerButton {
+            pos: c + vec2(80.0, 0.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    // Advance well past 180ms FIT duration: view must stay where dragged (not snap to fit_view)
+    // and emit zero immediate repaint requests.
+    frame_at(&mut app, 0.90, Vec::new());
+    let settled_after_drag = frame_at(&mut app, 0.92, Vec::new());
+    assert!(
+        (app.view().unwrap().centre.x - dragged_x).abs() < 0.5,
+        "drag must cancel FIT animation instead of snapping back"
+    );
+    assert!(
+        (app.view().unwrap().centre.x - fit_view.centre.x).abs() > 10.0,
+        "view must not snap to fit_view after drag cancellation"
+    );
+    assert!(
+        settled_after_drag
+            .viewport_output
+            .values()
+            .all(|v| !v.repaint_delay.is_zero()),
+        "cancelled FIT animation must stop continuous repaints"
+    );
+}
+
+#[test]
+fn mobile_target_stepper_renders_when_multiple_targets() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    // Use an available weapon on fallujah_west (no `NO MORTAR` badge) so the inline stepper fits.
+    app.select_weapon("gl_m16a4");
+    app.mission.launcher = Some(Vec2::new(200.0, 500.0));
+    app.mission.add_target(Vec2::new(400.0, 500.0));
+    let phone = vec2(390.0, 823.0);
+
+    let mut out1 = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out1.textures_delta.clear();
+    let has_stepper_1 = out1.shapes.iter().any(|c| {
+        matches!(&c.shape, Shape::Text(t) if t.galley.text() == "T1/1" || t.galley.text() == "T1/2")
+    });
+    assert!(!has_stepper_1, "stepper must stay hidden for single target");
+
+    app.mission.add_target(Vec2::new(450.0, 500.0));
+    app.mission.active = 0;
+    let mut out2 = context.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out2.textures_delta.clear();
+    let has_stepper_2 = out2
+        .shapes
+        .iter()
+        .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "T1/2"));
+    assert!(has_stepper_2, "expected T1/2 mobile stepper when targets.len() > 1");
 }
