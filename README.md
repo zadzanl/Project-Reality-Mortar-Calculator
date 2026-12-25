@@ -1,88 +1,63 @@
-# PR Mortar Calculator
+<p align="center">
+  <img src="assets/logo.png" alt="PR Mortar Calculator logo" width="84">
+</p>
 
-Ultra-lightweight, offline-first native indirect-fire calculator for **Project Reality: BF2** written in **Rust** (`egui` / `eframe` on `glow`). Ships from a single codebase for **Windows**, **Linux**, **macOS**, **Android (`arm64-v8a`)**, and **Local Web / iOS (Offline WASM PWA)**.
+<h1 align="center">PR Mortar Calculator</h1>
 
-## Highlights
+<p align="center">
+  Offline indirect-fire calculator for <strong>Project Reality: BF2</strong> (v1.9.0.1).<br>
+  Written in Rust with <code>egui</code>/<code>eframe</code> for Windows, Linux, macOS, Android (<code>arm64-v8a</code>), and Web/iOS (WASM PWA).
+</p>
 
-- **70 PR:BF2 v1.9.0.1 `.tweak`-verified weapons:** Deployable Mortars (`M252`, `2B14-1 Podnos`, `PP-87`, Insurgent), Man-Handled Grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`, etc.), Vehicle AGL/GMGs (`Mk 19`, `L134A1`, `BMP-2M AG-30`, Fennek, RIB), `UB-32-57` Rocket Technical, SACLOS ATGMs (`TOW`, `Kornet`, `MILAN`, `HJ-8`, `Konkurs`, `Shturm`, `Malyutka`, `HJ-73C`), and 28 Static Emplacement profiles (14 dual-ammo pairs + 14 single-ammo: `ZiS-3`, `PaK 40`, `ZPU-4`, `ZU-23-2`, `8.8 cm FlaK 18`, `SPG-9`, `M167 VADS`, `Rh 202`, bunker MGs).
-- **Exact PR ballistics:** Closed-form linear drag (`k = drag / (32 * mass)`), calibrated range-sight advice, terrain obstruction & direct-LOS raycasts, vehicle chassis slope compensation, reverse-solved **Fire-From Ring (`PARK RING`)** parking contours, dispersion ellipse + splash ring, and 16-bit bilinear heightmap sampling (both legacy `14.86` default and PR game-table `14.73` mortar gravity).
-- **82 maps / 727 layers (`64.6 KiB` bundled):** Per-layer Dome of Death (DOD) polygons (`D`), layer weapon availability warnings, and **1,293** map-spawned static emplacement pins (`E`) with 1-click snapping, `HE/AP` (`FRAG/HEAT`) ammo switcher, and horizontal traverse cone warnings.
-- **4 Procedural In-Game Sights (`dial.rs`):** Mortar `BARREL ELEVATION` 6400-mil/degree drum + `DEFLECTION` tape, `+100m` ladder zeroing sight, FOV-scaled optic reticle hold-over, and UB-32 timed `Hold S → Hold W` + roll warning.
-- **84 PR 1.9 maps packed into 92.75 MiB** (down from 351 MB): custom `.prmap` archive format (WebP minimap + lossless 2D-predictor deflate `u16` heightmap) with runtime contours and single-active-map memory management.
-- **Battlefield V–inspired Deploy-Map HUD & PRSPY Sync:** Cold smoked glass (`#080B0E`), `0px` corners, bundled SIL-OFL `Jost` + `Barlow Semi Condensed` typography, multi-target fire missions (`T1..T12`) with tactical tags + barrage / auto-sheaf, `28 px/m` max zoom + center-reticle placement (`R`), Spotter Correction pad, near-obstacle check, live multi-salvo `FIRED` countdown timer, 1-tap **PRSPY `LIVE`** server sync, desktop `--compact` overlay, and `< 720 pt` mobile bottom-sheet + touch Grid/Keypad picker.
+| Desktop | Mobile |
+| :---: | :---: |
+| <img src="assets/screenshot-desktop.png" alt="Desktop interface on Muttrah City 2 showing grid, contour lines, firing line, sight dials, and elevation profile" width="650"> | <img src="assets/screenshot-mobile.png" alt="Mobile interface on Muttrah City 2 showing the compact HUD and tabbed bottom sheet" width="188"> |
 
-## Verified `v2.0.0` Release Footprint
+## Features
 
-| Target | Artifact Size | Notes |
-| --- | --- | --- |
-| **Windows (`x86_64`)** | **2.90 MB** ZIP (`5.98 MB` `.exe`) | Single native binary; auto-discovers `packed_maps/` |
-| **Linux (`x86_64`)** | **3.58 MB** `.tar.gz` | Built on `ubuntu-22.04` (glibc 2.35+) |
-| **macOS (`arm64` / `x86_64`)** | **5.18 MB** / **5.45 MB** `.zip` | Native `.app` bundles |
-| **Web / iOS Offline PWA** | **1.48 MB** gzipped (`3.53 MB` raw) | Two-tier Service Worker caches each `.prmap` on demand |
-| **Android Lite APK (`arm64-v8a`)** | **5.33 MB** | Signed, 16 KB page aligned (`minSdk 24`, `targetSdk 35`) |
-| **Android Full Offline APK** | **98.09 MB** | All 84 `.prmap` files bundled uncompressed (down from 359 MB) |
-| **Release Map Pack (`pr-maps-pack.zip`)** | **92.77 MB** | Hosted separately under release tag `maps-v1.9.0.1` |
+- **70 PR:BF2 v1.9.0.1 weapons** across 6 categories: deployable mortars (`M252`, `2B14-1`, `PP-87`, Insurgent), grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`), vehicle AGL/GMGs (`Mk 19`, `L134A1`, `AG-30`), `UB-32-57` rocket technical, SACLOS ATGMs, and 28 static emplacement profiles.
+- **Exact PR ballistics:** closed-form linear drag (`k = drag / (32 * mass)`), 16-bit bilinear heightmap sampling with a mortar gravity toggle (`14.86` legacy default or `14.73` game table), terrain obstruction and LOS raycasts, vehicle slope compensation, and a reverse-solved **Fire From** parking ring.
+- **Map data bundled in-binary:** 82 maps / 727 layers of Dome of Death polygons, layer weapon checks, and 1,293 static emplacement pins with 1-click snapping, ammo switching (`HE`/`AP`), and traverse-cone warnings.
+- **Mission tools:** multi-target missions (`T1..T12`) with barrage/sheaf patterns, spotter corrections, dispersion ellipse + splash ring, a colored 2D elevation profile, a live `FIRED` countdown timer, and 4 procedural in-game sights (`dial.rs`).
+- **Offline-first:** all 84 PR 1.9 maps pack into `92.75 MiB` of `.prmap` archives (WebP minimap + lossless `u16` heightmap). The only network call is the optional **PRSPY `LIVE`** server browser.
+- **Desktop & mobile layouts:** full desktop view plus `--compact` overlay, and a `< 720 pt` mobile layout with `CONTROLS`, `KEYPAD`, `OFFSET`, and `DISPLAY` tabs.
 
-## Workspace Layout
+## Downloads
 
-```text
-├── crates/
-│   ├── pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, terrain raycast
-│   ├── pr-assets/      # .prmap codec, manifest.json, MapProvider (Desktop / Memory / WASM fetch)
-│   ├── pr-app/         # Shared egui/eframe BF5 HUD (Desktop + Mobile + WASM)
-│   └── pr-android/     # Android NativeActivity cdylib (libpr_mortar.so) + AssetManager
-├── tools/
-│   ├── pack-maps/      # Workspace CLI: extracted maps -> packed_maps/*.prmap + manifest.json, and --extract-dod
-│   └── extract-game-data/ # Maintainer script extracting weapons.toml & maps.toml from PR:BF2
-├── data/               # Calibrated PR:BF2 v1.9.0.1 weapons.toml, maps.toml & dod_layers.bin
-├── web/                # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
-├── android/            # Minimal Gradle 8.14.2 / AGP 8.9.1 wrapper (lite & full flavors, 16 KB aligned)
-└── docs/               # GAME_DATA.md, EMPLACEMENTS_AUDIT.md, VEHICLE_SIGHTS_AUDIT.md, PR_WEAPONS_VERIFIED.md, PRD.md, PLAN.md, AUDIT.md, golden_tests.json
-```
+Prebuilt binaries are published on the [Releases](https://github.com/zadzanl/Project-Reality-Mortar-Calculator/releases) page. Desktop builds and the portable web bundle pair with `pr-maps-pack.zip`, hosted under the `maps-v1.9.0.1` release tag.
 
-## Map Packs (Release-Hosted)
+| Target | Artifact | Size (`v2.0.0`) | Setup |
+| --- | --- | --- | --- |
+| **Windows (`x86_64`)** | `pr-mortar-windows-x86_64.zip` | 2.90 MB | Extract `packed_maps/` next to `pr-mortar.exe` (or in `%APPDATA%\pr-mortar\packed_maps\`) |
+| **Linux (`x86_64`)** | `pr-mortar-linux-x86_64.tar.gz` | 3.58 MB | glibc 2.35+; extract `packed_maps/` next to `pr-mortar` (or in `~/.local/share/pr-mortar/packed_maps/`) |
+| **macOS (`arm64` / `x86_64`)** | `pr-mortar-macos-*.zip` | 5.18 / 5.45 MB | Extract `packed_maps/` into `Contents/Resources/` or `~/Library/Application Support/pr-mortar/packed_maps/` |
+| **Android (`arm64-v8a`)** | `pr-mortar-android-arm64.apk` | ~98 MB | Single offline APK (16 KB aligned, all 84 `.prmap` files bundled); custom maps in `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` override bundled ones |
+| **Web / iOS PWA** | `pr-mortar-web-pwa.zip` | 1.48 MB gz | Unzip with `pr-maps-pack.zip` and serve statically, or add the hosted GitHub Pages URL to your iOS Home Screen |
+| **Map Pack** | `pr-maps-pack.zip` | 92.77 MB | Hosted under `maps-v1.9.0.1` |
 
-To keep Git clones tiny (a few megabytes), `packed_maps/` is kept out of Git and distributed as `pr-maps-pack.zip` on the `maps-v1.9.0.1` GitHub Release.
-
-- **Users:** Download `pr-maps-pack.zip` from Releases and extract `packed_maps/` (or `maps/`) next to the binary, in the current working directory, inside macOS `Contents/Resources/`, or into your OS app-data directory:
-  - Windows: `%APPDATA%\pr-mortar\packed_maps\` (fallback: `%LOCALAPPDATA%\pr-mortar\packed_maps\`)
-  - Linux: `$XDG_DATA_HOME/pr-mortar/packed_maps/` or `~/.local/share/pr-mortar/packed_maps/`
-  - macOS: `~/Library/Application Support/pr-mortar/packed_maps/`
-  - Android Lite APK: `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` (fallback: internal app data `packed_maps/`)
-- **Maintainers (re-packing future PR map updates):**
-  ```sh
-  cargo run --release -p pack-maps -- --input <extracted_maps_dir> --out packed_maps
-  ```
+> **macOS Gatekeeper:** release `.app` bundles are unsigned. Right-click **PR Mortar Calculator.app** -> **Open**, or run `xattr -cr "PR Mortar Calculator.app"`.
 
 ## Building from Source
 
-### Desktop (Windows / Linux / macOS)
 ```sh
-cargo build --release -p pr-app --bin pr-mortar
-./target/release/pr-mortar
-```
-Pass `--maps <DIR>` to override automatic `packed_maps/` discovery. Other flags: `--map <NAME>`, `--layer <ID>`, `--weapon <ID>`, `--launcher <GRID>`, `--target <GRID>` (repeatable), `--size <WIDTHxHEIGHT>`, `--compact`, `--park-ring`, and `--snap <INDEX>` (snaps to the N-th static emplacement in the active layer). Compiling with `--features shots` also enables `--screenshot <PATH>`.
+# Desktop (pass --maps <DIR> to override packed_maps/ discovery)
+cargo build --release --locked -p pr-app --bin pr-mortar
 
-### Local Web / iOS Offline PWA (WASM)
-Requires `rustup target add wasm32-unknown-unknown` and `trunk`:
-```sh
-cd web
-trunk build --release --public-url ./
-```
-Place `packed_maps/` inside `web/dist/packed_maps/` and serve `web/dist/` via any static HTTP server (e.g. `python3 -m http.server`). On iOS Safari, choose **Share → Add to Home Screen** for fullscreen offline play. `web/Trunk.toml` already defaults `public_url = "./"`; for GitHub Pages, `.github/workflows/build-native.yml` passes `--public-url "/${GITHUB_REPOSITORY#*/}/"`.
+# Web / iOS Offline PWA (copy packed_maps/ into web/dist/packed_maps/ and serve statically)
+cd web && trunk build --release --public-url ./
 
-### Android (`arm64-v8a`, 16 KB Aligned)
-Requires Android SDK (`platforms;android-35`, `build-tools;35.0.1`), NDK, JDK 17+, `rustup target add aarch64-linux-android`, and `cargo-ndk`:
-```sh
+# Android arm64-v8a (requires packed_maps/ at repo root, NDK, JDK 17+, cargo-ndk)
 RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
-  cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release -p pr-android
-
-cd android
-./gradlew --no-daemon assembleLiteRelease assembleFullRelease
+  cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release --locked -p pr-android
+cd android && ./gradlew --no-daemon assembleRelease
 ```
-To sign release APKs locally or in CI, export `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (or set `ANDROID_KEYSTORE_BASE64` + the three password/alias secrets in GitHub Actions).
 
-## Testing & Verification
+Optional CLI flags for `pr-mortar`: `--map <NAME>`, `--layer <ID>`, `--weapon <ID>`, `--launcher <GRID>`, `--target <GRID>` (repeatable), `--size <WxH>`, `--compact`, `--park-ring`, and `--snap <INDEX>`. Building with `--features shots` adds `--screenshot <PATH>`.
+
+To sign Android releases, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (or `ANDROID_KEYSTORE_BASE64` plus the three password/alias secrets in GitHub Actions).
+
+### Checks
+
 ```sh
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -90,7 +65,23 @@ cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown -
 cargo ndk -t arm64-v8a -P 24 clippy --locked -p pr-android -- -D warnings
 ```
 
+## Layout
+
+```text
+crates/pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, raycasts
+crates/pr-assets/      # .prmap codec, manifest.json, MapProvider impls
+crates/pr-app/         # Shared egui/eframe UI (Desktop, Mobile, WASM)
+crates/pr-android/     # Android NativeActivity cdylib + AssetManager provider
+tools/pack-maps/       # Packs extracted maps into *.prmap and extracts dod_layers.bin
+tools/extract-game-data/ # Extracts data/weapons.toml & data/maps.toml from PR:BF2
+data/                  # weapons.toml, maps.toml, dod_layers.bin
+web/                   # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
+android/               # Gradle 8.14.2 / AGP 8.9.1 wrapper (single offline APK)
+```
+
 ## Credits & Origin
-- Created by **Zaki Sutrisno** ([zadzanl/Project-Reality-Mortar-Calculator](https://github.com/zadzanl/Project-Reality-Mortar-Calculator)) and contributors (copyright 2025 Zaki Sutrisno, 2026 Cihaimasuiro); the v2.0 native Rust rewrite preserves all 27 v1.x mortar/grid/map parity vectors in `docs/golden_tests.json`.
+
+- Created by Zaki Sutrisno and Anindyar Bintang Rahma Esa (copyright 2025 Zaki Sutrisno, 2026 Cihaimasuiro).
+- Preserves the 27 v1.x mortar, grid, and map parity vectors in `docs/golden_tests.json`.
 - Bundled `Jost` and `Barlow Semi Condensed` fonts are licensed under the SIL Open Font License 1.1.
 - Released under the [MIT License](LICENSE).
