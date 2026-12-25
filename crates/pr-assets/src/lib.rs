@@ -21,7 +21,7 @@ pub use provider::{MapProvider, MemoryMapProvider, PackCallback};
 #[cfg(not(target_arch = "wasm32"))]
 pub use provider::{app_data_roots, candidate_map_dirs, discover_maps_dir, user_maps_dir, DirMapProvider};
 #[cfg(target_arch = "wasm32")]
-pub use provider::FetchMapProvider;
+pub use provider::{wasm_fetch_bytes, FetchMapProvider};
 
 const MAGIC: &[u8; 8] = b"PRMAP\x01\0\0";
 const HEADER_LEN: usize = 20;

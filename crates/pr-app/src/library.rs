@@ -51,10 +51,11 @@ pub fn available_maps(provider: &dyn MapProvider, catalog: &MapCatalog) -> Vec<S
         .collect()
 }
 
-/// Hard ceiling on decoded minimap dimensions to stop crafted VP8X headers from OOMing.
-const MAX_MINIMAP_DIM: u32 = 8192;
-/// Hard ceiling on WebP decoder working memory (256 MiB: 8192×8192 RGBA = 256 MiB).
-const MAX_WEBP_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+/// Hard ceiling on decoded minimap dimensions (PR minimaps are <= 2048 px) so
+/// `pixels` + `image-webp` internal RGBA buffer + `ColorImage` stay well bounded.
+const MAX_MINIMAP_DIM: u32 = 4096;
+/// Hard ceiling on WebP metadata/output bytes (64 MiB = 4096×4096 RGBA).
+const MAX_WEBP_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 
 fn decode_webp(bytes: &[u8]) -> Result<ColorImage, String> {
     let fail = |error: image_webp::DecodingError| format!("map image: {error}");

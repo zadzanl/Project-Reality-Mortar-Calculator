@@ -144,7 +144,9 @@ mod android_impl {
             let path = entry.path();
             if path.is_file() && path.extension().is_some_and(|ext| ext == "prmap") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    out.insert(stem.to_owned());
+                    if pr_assets::is_valid_map_id(stem) {
+                        out.insert(stem.to_owned());
+                    }
                 }
             }
         }
@@ -163,6 +165,10 @@ mod android_impl {
         }
 
         fn load_pack(&self, name: &str, on_done: PackCallback) {
+            if !pr_assets::is_valid_map_id(name) {
+                on_done(Err(format!("invalid map id '{name}'")));
+                return;
+            }
             let app = self.app.clone();
             let dirs = self.storage_dirs.clone();
             let filename = format!("{name}.prmap");

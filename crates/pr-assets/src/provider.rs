@@ -283,7 +283,7 @@ impl FetchMapProvider {
     pub async fn from_manifest_url(base_url: impl Into<String>) -> Result<Self, String> {
         let base_url = base_url.into();
         let url = format!("{}/manifest.json", base_url.trim_end_matches('/'));
-        let bytes = fetch_bytes(&url, 4 * 1024 * 1024).await?;
+        let bytes = wasm_fetch_bytes(&url, 4 * 1024 * 1024, FETCH_TIMEOUT_MS, true).await?;
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("{url}: invalid UTF-8 ({e})"))?;
         let manifest = crate::MapManifest::from_json(&text)?;
@@ -312,23 +312,30 @@ impl MapProvider for FetchMapProvider {
             on_done(Err(format!("invalid map id '{name}'")));
             return;
         }
-        let url = format!("{}/{name}.prmap", self.base_url.trim_end_matches('/'));
         let expected = self.expected_bytes.get(name).copied();
+        let base = format!("{}/{name}.prmap", self.base_url.trim_end_matches('/'));
+        // Key by manifest byte count so in-place `.prmap` updates miss cache-first SW entries.
+        let url = match expected {
+            Some(want) => format!("{base}?v={want}"),
+            None => base,
+        };
         wasm_bindgen_futures::spawn_local(async move {
             let cap = expected
                 .and_then(|n| usize::try_from(n).ok())
                 .map_or(MAX_FETCH_BYTES, |n| n.min(MAX_FETCH_BYTES));
-            let result = fetch_bytes(&url, cap).await.and_then(|bytes| {
-                if let Some(want) = expected {
-                    if bytes.len() as u64 != want {
-                        return Err(format!(
-                            "fetch {url}: size mismatch (got {} bytes, expected {want})",
-                            bytes.len()
-                        ));
+            let result = wasm_fetch_bytes(&url, cap, FETCH_TIMEOUT_MS, true)
+                .await
+                .and_then(|bytes| {
+                    if let Some(want) = expected {
+                        if bytes.len() as u64 != want {
+                            return Err(format!(
+                                "fetch {url}: size mismatch (got {} bytes, expected {want})",
+                                bytes.len()
+                            ));
+                        }
                     }
-                }
-                Ok(bytes)
-            });
+                    Ok(bytes)
+                });
             on_done(result);
         });
     }
@@ -339,7 +346,29 @@ impl MapProvider for FetchMapProvider {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+struct TimeoutGuard {
+    window: web_sys::Window,
+    timer_id: Option<i32>,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.timer_id.take() {
+            self.window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
+/// Shared browser `fetch()` helper with an RAII drop-safe timeout and size cap.
+#[cfg(target_arch = "wasm32")]
+pub async fn wasm_fetch_bytes(
+    url: &str,
+    max_bytes: usize,
+    timeout_ms: i32,
+    same_origin: bool,
+) -> Result<Vec<u8>, String> {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
@@ -353,55 +382,53 @@ async fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let timer_id = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             abort_cb.as_ref().unchecked_ref(),
-            FETCH_TIMEOUT_MS,
+            timeout_ms,
         )
         .ok();
+    let _timer_guard = TimeoutGuard {
+        window: window.clone(),
+        timer_id,
+        _callback: abort_cb,
+    };
 
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
-    init.set_mode(web_sys::RequestMode::SameOrigin);
+    if same_origin {
+        init.set_mode(web_sys::RequestMode::SameOrigin);
+    }
     init.set_signal(Some(&signal));
 
-    let fetched = async {
-        let value = JsFuture::from(window.fetch_with_str_and_init(url, &init))
-            .await
-            .map_err(|e| format!("fetch {url} failed: {e:?}"))?;
-        let response: web_sys::Response = value
-            .dyn_into()
-            .map_err(|_| format!("fetch {url}: unexpected response object"))?;
-        if !response.ok() {
-            return Err(format!(
-                "fetch {url}: HTTP {} {}",
-                response.status(),
-                response.status_text()
-            ));
-        }
-        if let Ok(Some(len_hdr)) = response.headers().get("content-length") {
-            if let Ok(len) = len_hdr.parse::<u64>() {
-                if len > max_bytes as u64 {
-                    return Err(format!("fetch {url}: response too large ({len} bytes)"));
-                }
+    let value = JsFuture::from(window.fetch_with_str_and_init(url, &init))
+        .await
+        .map_err(|e| format!("fetch {url} failed: {e:?}"))?;
+    let response: web_sys::Response = value
+        .dyn_into()
+        .map_err(|_| format!("fetch {url}: unexpected response object"))?;
+    if !response.ok() {
+        return Err(format!(
+            "fetch {url}: HTTP {} {}",
+            response.status(),
+            response.status_text()
+        ));
+    }
+    if let Ok(Some(len_hdr)) = response.headers().get("content-length") {
+        if let Ok(len) = len_hdr.parse::<u64>() {
+            if len > max_bytes as u64 {
+                return Err(format!("fetch {url}: response too large ({len} bytes)"));
             }
         }
-        let promise = response
-            .array_buffer()
-            .map_err(|e| format!("fetch {url}: arrayBuffer error ({e:?})"))?;
-        let buffer = JsFuture::from(promise)
-            .await
-            .map_err(|e| format!("fetch {url}: body read error ({e:?})"))?;
-        let bytes = js_sys::Uint8Array::new(&buffer);
-        if (bytes.byte_length() as usize) > max_bytes {
-            return Err(format!(
-                "fetch {url}: response exceeded {max_bytes}-byte limit"
-            ));
-        }
-        Ok(bytes.to_vec())
     }
-    .await;
-
-    if let Some(id) = timer_id {
-        window.clear_timeout_with_handle(id);
+    let promise = response
+        .array_buffer()
+        .map_err(|e| format!("fetch {url}: arrayBuffer error ({e:?})"))?;
+    let buffer = JsFuture::from(promise)
+        .await
+        .map_err(|e| format!("fetch {url}: body read error ({e:?})"))?;
+    let bytes = js_sys::Uint8Array::new(&buffer);
+    if (bytes.byte_length() as usize) > max_bytes {
+        return Err(format!(
+            "fetch {url}: response exceeded {max_bytes}-byte limit"
+        ));
     }
-    drop(abort_cb);
-    fetched
+    Ok(bytes.to_vec())
 }

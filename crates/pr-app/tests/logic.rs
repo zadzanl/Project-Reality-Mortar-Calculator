@@ -831,36 +831,38 @@ fn decode_webp_rejects_oversized_vp8x_header() {
     use pr_assets::MapPack;
     use pr_core::MapInfo;
 
-    // Craft a minimal VP8X WebP declaring 16384x16384 canvas (268M px -> OOM without bounds).
-    let mut webp = Vec::new();
-    webp.extend_from_slice(b"RIFF");
-    webp.extend_from_slice(&22u32.to_le_bytes()); // file size - 8
-    webp.extend_from_slice(b"WEBP");
-    webp.extend_from_slice(b"VP8X");
-    webp.extend_from_slice(&10u32.to_le_bytes()); // chunk size
-    webp.extend_from_slice(&[0u8; 4]); // flags
-    let dim_m1: u32 = 16383; // 16384 - 1
-    webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // width - 1
-    webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // height - 1
+    // Craft minimal VP8X WebPs declaring 16384x16384 and 8192x8192 canvases (> 4096 limit).
+    for dim in [16384u32, 8192u32] {
+        let mut webp = Vec::new();
+        webp.extend_from_slice(b"RIFF");
+        webp.extend_from_slice(&22u32.to_le_bytes()); // file size - 8
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(b"VP8X");
+        webp.extend_from_slice(&10u32.to_le_bytes()); // chunk size
+        webp.extend_from_slice(&[0u8; 4]); // flags
+        let dim_m1: u32 = dim - 1;
+        webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // width - 1
+        webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // height - 1
 
-    let pack = MapPack {
-        resolution: 2,
-        heights: vec![0; 4],
-        minimap: webp,
-    };
-    let bytes = pack.encode().expect("encode");
-    let info = MapInfo {
-        size: 1024.0,
-        height_scale: 100.0,
-        resolution: 2,
-        water_level: None,
-        factions: vec![],
-        vehicle_weapons: vec![],
-    };
-    let err = decode_loaded_map("test", &info, &bytes)
-        .err()
-        .expect("oversized WebP must error");
-    assert!(err.contains("exceed limit") || err.contains("map image"), "{err}");
+        let pack = MapPack {
+            resolution: 2,
+            heights: vec![0; 4],
+            minimap: webp,
+        };
+        let bytes = pack.encode().expect("encode");
+        let info = MapInfo {
+            size: 1024.0,
+            height_scale: 100.0,
+            resolution: 2,
+            water_level: None,
+            factions: vec![],
+            vehicle_weapons: vec![],
+        };
+        let err = decode_loaded_map("test", &info, &bytes)
+            .err()
+            .unwrap_or_else(|| panic!("expected {dim}x{dim} WebP to be rejected"));
+        assert!(err.contains("exceed limit") || err.contains("map image"), "{err}");
+    }
 }
 
 #[test]

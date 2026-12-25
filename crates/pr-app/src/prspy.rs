@@ -372,7 +372,6 @@ pub fn match_map_and_layer(
 }
 
 /// Maximum PRSPY JSON payload accepted by native/WASM fetchers (10 MiB).
-#[cfg(target_arch = "wasm32")]
 const MAX_PRSPY_BYTES: usize = 10 * 1024 * 1024;
 #[cfg(target_arch = "wasm32")]
 const FETCH_TIMEOUT_MS: i32 = 10_000;
@@ -458,6 +457,8 @@ fn spawn_fetch(ctx: Context, tx: std::sync::mpsc::Sender<Result<Vec<LiveServer>,
 
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_blocking() -> Result<Vec<LiveServer>, String> {
+    use std::io::Read;
+
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(10))
         .user_agent(USER_AGENT)
@@ -466,9 +467,17 @@ fn fetch_blocking() -> Result<Vec<LiveServer>, String> {
         .get(PRSPY_API_URL)
         .call()
         .map_err(|e| format!("PRSPY offline or unreachable ({e})"))?;
-    let body = response
-        .into_string()
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_PRSPY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed reading PRSPY response: {e}"))?;
+    if bytes.len() > MAX_PRSPY_BYTES {
+        return Err("PRSPY response exceeded size limit".to_owned());
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|e| format!("PRSPY response was not valid UTF-8: {e}"))?;
     parse_server_info(&body)
 }
 
@@ -483,62 +492,10 @@ fn spawn_fetch(ctx: Context, tx: std::sync::mpsc::Sender<Result<Vec<LiveServer>,
 
 #[cfg(target_arch = "wasm32")]
 async fn fetch_wasm() -> Result<Vec<LiveServer>, String> {
-    use eframe::wasm_bindgen::closure::Closure;
-    use eframe::wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
-
-    let window = web_sys::window().ok_or_else(|| "No browser window".to_owned())?;
-    let controller = web_sys::AbortController::new()
-        .map_err(|_| "AbortController unavailable".to_owned())?;
-    let signal = controller.signal();
-    let abort_ctrl = controller.clone();
-    let abort_cb = Closure::once(move || abort_ctrl.abort());
-    let timer_id = window
-        .set_timeout_with_callback_and_timeout_and_arguments_0(
-            abort_cb.as_ref().unchecked_ref(),
-            FETCH_TIMEOUT_MS,
-        )
-        .ok();
-
-    let init = web_sys::RequestInit::new();
-    init.set_method("GET");
-    init.set_signal(Some(&signal));
-
-    let fetched = async {
-        let value = JsFuture::from(window.fetch_with_str_and_init(PRSPY_API_URL, &init))
+    let bytes =
+        pr_assets::wasm_fetch_bytes(PRSPY_API_URL, MAX_PRSPY_BYTES, FETCH_TIMEOUT_MS, false)
             .await
             .map_err(|_| "PRSPY offline or blocked".to_owned())?;
-        let response: web_sys::Response = value
-            .dyn_into()
-            .map_err(|_| "Unexpected fetch response".to_owned())?;
-        if !response.ok() {
-            return Err(format!("PRSPY HTTP {}", response.status()));
-        }
-        if let Ok(Some(len_hdr)) = response.headers().get("content-length") {
-            if let Ok(len) = len_hdr.parse::<u64>() {
-                if len > MAX_PRSPY_BYTES as u64 {
-                    return Err("PRSPY response too large".to_owned());
-                }
-            }
-        }
-        let text_promise = response
-            .text()
-            .map_err(|_| "Failed to read PRSPY body".to_owned())?;
-        let text = JsFuture::from(text_promise)
-            .await
-            .map_err(|_| "Failed awaiting PRSPY body".to_owned())?
-            .as_string()
-            .ok_or_else(|| "Non-text PRSPY response".to_owned())?;
-        if text.len() > MAX_PRSPY_BYTES {
-            return Err("PRSPY response exceeded size limit".to_owned());
-        }
-        parse_server_info(&text)
-    }
-    .await;
-
-    if let Some(id) = timer_id {
-        window.clear_timeout_with_handle(id);
-    }
-    drop(abort_cb);
-    fetched
+    let text = String::from_utf8(bytes).map_err(|_| "Non-text PRSPY response".to_owned())?;
+    parse_server_info(&text)
 }
