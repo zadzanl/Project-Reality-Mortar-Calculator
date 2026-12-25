@@ -24,7 +24,7 @@ fn sample(resolution: usize) -> MapPack {
 #[test]
 fn packing_is_lossless_and_shrinks_terrain() {
     let pack = sample(129);
-    let bytes = pack.encode();
+    let bytes = pack.encode().unwrap();
     assert_eq!(MapPack::decode(&bytes).unwrap(), pack);
     assert!(bytes.len() < 129 * 129 * 2 / 10, "{} bytes", bytes.len());
 }
@@ -45,7 +45,7 @@ fn small_bumps_either_way_do_not_cost_a_second_byte_plane() {
         heights,
         minimap: Vec::new(),
     };
-    let bytes = pack.encode();
+    let bytes = pack.encode().unwrap();
     assert_eq!(MapPack::decode(&bytes).unwrap(), pack);
     // The noise itself is worth about 6200 bytes.
     assert!(bytes.len() < 7000, "{} bytes", bytes.len());
@@ -58,13 +58,13 @@ fn the_largest_possible_jumps_survive() {
         heights: vec![0, 32768, 65535, 32767, 1, 65534, 32769, 0, 65535],
         minimap: Vec::new(),
     };
-    assert_eq!(MapPack::decode(&pack.encode()).unwrap(), pack);
+    assert_eq!(MapPack::decode(&pack.encode().unwrap()).unwrap(), pack);
 }
 
 #[test]
 fn junk_and_cut_off_files_are_errors() {
     assert!(matches!(MapPack::decode(b"PNG something"), Err(PackError::NotAPack)));
-    let bytes = sample(33).encode();
+    let bytes = sample(33).encode().unwrap();
     for cut in [10, 20, bytes.len() - 3] {
         assert!(MapPack::decode(&bytes[..cut]).is_err(), "cut at {cut}");
     }
@@ -79,7 +79,7 @@ fn memory_and_dir_providers_list_and_load_packs() {
     use std::sync::mpsc::channel;
     use pr_assets::{candidate_map_dirs, DirMapProvider, MapProvider, MemoryMapProvider};
 
-    let bytes = sample(17).encode();
+    let bytes = sample(17).encode().unwrap();
     let mut mem = MemoryMapProvider::default();
     mem.insert("korengal", bytes.clone());
     mem.insert("adak", bytes.clone());
@@ -135,6 +135,48 @@ fn manifest_roundtrips_and_sorts_entries() {
     let json = manifest.to_json_pretty().unwrap();
     assert_eq!(MapManifest::from_json(&json).unwrap(), manifest);
     assert!(MapManifest::from_json(r#"{"version": 99, "maps": []}"#).is_err());
+    assert!(MapManifest::from_json(
+        r#"{"version": 1, "maps": [{"id":"../evil","name":"Evil","size":1024,"bytes":10}]}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn encode_and_decode_reject_bad_dimensions_trailing_bytes_and_traversal() {
+    use pr_assets::{is_valid_map_id, DirMapProvider, MapProvider};
+    use std::sync::mpsc::channel;
+
+    // Invalid encode inputs must return Err, never panic.
+    let zero = MapPack {
+        resolution: 0,
+        heights: vec![1, 2],
+        minimap: Vec::new(),
+    };
+    assert!(matches!(zero.encode(), Err(PackError::Corrupt(_))));
+    let mismatch = MapPack {
+        resolution: 4,
+        heights: vec![0; 15],
+        minimap: Vec::new(),
+    };
+    assert!(matches!(mismatch.encode(), Err(PackError::Corrupt(_))));
+
+    // Trailing bytes after heights must be rejected.
+    let mut bytes = sample(17).encode().unwrap();
+    bytes.push(0xAA);
+    assert!(matches!(MapPack::decode(&bytes), Err(PackError::Corrupt(_))));
+
+    // Path traversal map IDs rejected by validator and DirMapProvider.
+    for bad in ["", "../secret", "a/b", "a\\b", "C:foo", "Foo", "foo.prmap"] {
+        assert!(!is_valid_map_id(bad), "expected invalid: {bad:?}");
+    }
+    assert!(is_valid_map_id("muttrah_city_2"));
+    assert!(is_valid_map_id("kashan-desert"));
+
+    let dir_provider = DirMapProvider::new(std::env::temp_dir());
+    assert!(dir_provider.read_pack_sync("../evil").is_err());
+    let (tx, rx) = channel();
+    dir_provider.load_pack("../evil", Box::new(move |r| { let _ = tx.send(r); }));
+    assert!(rx.recv().unwrap().is_err());
 }
 
 #[test]

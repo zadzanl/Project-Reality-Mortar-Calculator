@@ -318,7 +318,7 @@ fn a_packed_map_loads_with_its_image_and_terrain() {
     };
     let folder = std::env::temp_dir().join(format!("pr-app-test-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
-    std::fs::write(folder.join("tiny.prmap"), pack.encode()).expect("write");
+    std::fs::write(folder.join("tiny.prmap"), pack.encode().expect("encode")).expect("write");
     let info = MapInfo {
         size: 1024.0,
         height_scale: 200.0,
@@ -353,8 +353,8 @@ fn memory_provider_feeds_available_maps_and_async_loader() {
         minimap: webp,
     };
     let mut mem = MemoryMapProvider::default();
-    mem.insert("fallujah_west", pack.encode());
-    mem.insert("not_in_catalog", pack.encode());
+    mem.insert("fallujah_west", pack.encode().expect("encode"));
+    mem.insert("not_in_catalog", pack.encode().expect("encode"));
 
     let catalog = MapCatalog::load_default().expect("catalog");
     let provider: Arc<dyn MapProvider> = Arc::new(mem);
@@ -823,4 +823,42 @@ fn prspy_parses_ranks_english_servers_and_matches_maps_and_layers() {
 
     // Unknown custom map returns None cleanly.
     assert!(match_map_and_layer(&servers[7], &all_maps, &catalog, &dod).is_none());
+}
+
+#[test]
+fn decode_webp_rejects_oversized_vp8x_header() {
+    use pr_app::library::decode_loaded_map;
+    use pr_assets::MapPack;
+    use pr_core::MapInfo;
+
+    // Craft a minimal VP8X WebP declaring 16384x16384 canvas (268M px -> OOM without bounds).
+    let mut webp = Vec::new();
+    webp.extend_from_slice(b"RIFF");
+    webp.extend_from_slice(&22u32.to_le_bytes()); // file size - 8
+    webp.extend_from_slice(b"WEBP");
+    webp.extend_from_slice(b"VP8X");
+    webp.extend_from_slice(&10u32.to_le_bytes()); // chunk size
+    webp.extend_from_slice(&[0u8; 4]); // flags
+    let dim_m1: u32 = 16383; // 16384 - 1
+    webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // width - 1
+    webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // height - 1
+
+    let pack = MapPack {
+        resolution: 2,
+        heights: vec![0; 4],
+        minimap: webp,
+    };
+    let bytes = pack.encode().expect("encode");
+    let info = MapInfo {
+        size: 1024.0,
+        height_scale: 100.0,
+        resolution: 2,
+        water_level: None,
+        factions: vec![],
+        vehicle_weapons: vec![],
+    };
+    let err = decode_loaded_map("test", &info, &bytes)
+        .err()
+        .expect("oversized WebP must error");
+    assert!(err.contains("exceed limit") || err.contains("map image"), "{err}");
 }

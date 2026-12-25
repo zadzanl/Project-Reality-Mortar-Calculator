@@ -51,12 +51,26 @@ pub fn available_maps(provider: &dyn MapProvider, catalog: &MapCatalog) -> Vec<S
         .collect()
 }
 
+/// Hard ceiling on decoded minimap dimensions to stop crafted VP8X headers from OOMing.
+const MAX_MINIMAP_DIM: u32 = 8192;
+/// Hard ceiling on WebP decoder working memory (256 MiB: 8192×8192 RGBA = 256 MiB).
+const MAX_WEBP_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+
 fn decode_webp(bytes: &[u8]) -> Result<ColorImage, String> {
     let fail = |error: image_webp::DecodingError| format!("map image: {error}");
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(fail)?;
+    decoder.set_memory_limit(MAX_WEBP_MEMORY_BYTES);
     let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 || width > MAX_MINIMAP_DIM || height > MAX_MINIMAP_DIM {
+        return Err(format!(
+            "map image dimensions {width}x{height} exceed limit ({MAX_MINIMAP_DIM}x{MAX_MINIMAP_DIM})"
+        ));
+    }
     let size = [width as usize, height as usize];
     let length = decoder.output_buffer_size().ok_or("map image is too large")?;
+    if length > MAX_WEBP_MEMORY_BYTES {
+        return Err("map image exceeds memory limit".to_owned());
+    }
     let mut pixels = vec![0; length];
     decoder.read_image(&mut pixels).map_err(fail)?;
     Ok(if decoder.has_alpha() {

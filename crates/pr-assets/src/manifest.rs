@@ -5,6 +5,15 @@ use serde::{Deserialize, Serialize};
 
 pub const MANIFEST_VERSION: u32 = 1;
 
+/// Returns `true` for safe catalog map IDs (`[a-z0-9_-]+`), blocking path/URL traversal.
+pub fn is_valid_map_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapManifestEntry {
     /// Catalog map ID (matches `data/maps.toml` and `<id>.prmap`).
@@ -40,6 +49,9 @@ impl MapManifest {
                 "unsupported map manifest version {}",
                 manifest.version
             ));
+        }
+        if let Some(bad) = manifest.maps.iter().find(|e| !is_valid_map_id(&e.id)) {
+            return Err(format!("invalid map id in manifest: {:?}", bad.id));
         }
         manifest.maps.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(manifest)

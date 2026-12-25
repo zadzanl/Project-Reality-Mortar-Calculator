@@ -95,7 +95,10 @@ fn parse_python_deployable_config(mod_dir: &Path) -> Result<DeployableConfig> {
 
     let mut mortar_by_faction: HashMap<String, Option<String>> = HashMap::new();
     for line in extract_dict("MORTAR_TEMPLATES")?.lines() {
-        let trimmed = line.trim();
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
         let Some((lhs, rhs)) = trimmed.split_once(':') else {
             continue;
         };
@@ -108,10 +111,16 @@ fn parse_python_deployable_config(mod_dir: &Path) -> Result<DeployableConfig> {
 
     let mut crate_factions: HashSet<String> = HashSet::new();
     for line in extract_dict("SUPPLIES_TEMPLATES")?.lines() {
-        let trimmed = line.trim();
-        let Some((lhs, _)) = trimmed.split_once(':') else {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((lhs, rhs)) = trimmed.split_once(':') else {
             continue;
         };
+        if rhs.trim().trim_end_matches(',').trim() == "[]" {
+            continue;
+        }
         if let Some(faction) = single_quoted(lhs) {
             crate_factions.insert(faction.to_ascii_lowercase());
         }
@@ -175,9 +184,23 @@ fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
             file.read_to_end(&mut raw)?;
             let text: String = raw.into_iter().map(char::from).collect();
             let mut active_tpl: Option<String> = None;
+            let mut in_rem = false;
             for line in text.lines() {
                 let trimmed = line.trim();
                 let lower_line = trimmed.to_ascii_lowercase();
+                if in_rem {
+                    if lower_line.starts_with("endrem") {
+                        in_rem = false;
+                    }
+                    continue;
+                }
+                if lower_line.starts_with("beginrem") {
+                    in_rem = true;
+                    continue;
+                }
+                if lower_line.starts_with("rem ") || lower_line == "rem" {
+                    continue;
+                }
                 if let Some(rest) = lower_line
                     .strip_prefix("objecttemplate.create ")
                     .or_else(|| lower_line.strip_prefix("objecttemplate.activesafe "))
@@ -216,8 +239,22 @@ fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
             let text: String = raw.into_iter().map(char::from).collect();
             let mut root_pco: Option<String> = None;
             let mut carries = false;
+            let mut in_rem = false;
             for line in text.lines() {
                 let lower_line = line.trim().to_ascii_lowercase();
+                if in_rem {
+                    if lower_line.starts_with("endrem") {
+                        in_rem = false;
+                    }
+                    continue;
+                }
+                if lower_line.starts_with("beginrem") {
+                    in_rem = true;
+                    continue;
+                }
+                if lower_line.starts_with("rem ") || lower_line == "rem" {
+                    continue;
+                }
                 if root_pco.is_none() {
                     if let Some(rest) = lower_line
                         .strip_prefix("objecttemplate.activesafe playercontrolobject ")
@@ -412,9 +449,24 @@ fn layer_factions(
             return;
         };
         let mut stack: Vec<(bool, bool)> = Vec::new();
+        let mut in_rem = false;
         for raw in text.lines() {
             let line = raw.trim();
-            if line.is_empty() || line.to_ascii_lowercase().starts_with("rem ") {
+            if line.is_empty() {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+            if in_rem {
+                if lower.starts_with("endrem") {
+                    in_rem = false;
+                }
+                continue;
+            }
+            if lower.starts_with("beginrem") {
+                in_rem = true;
+                continue;
+            }
+            if lower.starts_with("rem ") || lower == "rem" {
                 continue;
             }
             let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -450,9 +502,9 @@ fn layer_factions(
                 && (kw == "run" || kw == "include")
                 && tokens.len() >= 2
             {
-                let target = tokens[1].to_ascii_lowercase();
+                let target = tokens[1].trim_matches('"').to_ascii_lowercase();
                 if target.ends_with("faction_init.con") && tokens.len() >= 4 {
-                    let faction = base_faction(tokens[3]);
+                    let faction = base_faction(tokens[3].trim_matches('"'));
                     match tokens[2] {
                         "1" => *team1 = Some(faction),
                         "2" => *team2 = Some(faction),
@@ -675,13 +727,24 @@ fn parse_emplacements(
     let mut instances: Vec<RawInstance> = Vec::new();
     let mut cur_inst: Option<RawInstance> = None;
 
+    let mut in_rem = false;
     for raw in text.lines() {
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() < 6 {
+        if trimmed.is_empty() || trimmed.len() < 3 {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("rem ") {
+        if in_rem {
+            if lower.starts_with("endrem") {
+                in_rem = false;
+            }
+            continue;
+        }
+        if lower.starts_with("beginrem") {
+            in_rem = true;
+            continue;
+        }
+        if lower.starts_with("rem ") || lower == "rem" || trimmed.len() < 6 {
             continue;
         }
 
@@ -835,9 +898,23 @@ fn parse_spawners(
     let mut team1_static_mortar: Option<String> = None;
     let mut team2_static_mortar: Option<String> = None;
 
+    let mut in_rem = false;
     for raw in text.lines() {
         let trimmed = raw.trim();
         let lower = trimmed.to_ascii_lowercase();
+        if in_rem {
+            if lower.starts_with("endrem") {
+                in_rem = false;
+            }
+            continue;
+        }
+        if lower.starts_with("beginrem") {
+            in_rem = true;
+            continue;
+        }
+        if lower.starts_with("rem ") || lower == "rem" {
+            continue;
+        }
         let Some(rest) = lower.strip_prefix("objecttemplate.setobjecttemplate ") else {
             continue;
         };

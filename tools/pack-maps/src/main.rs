@@ -125,7 +125,10 @@ fn game_heights(game: &Path, map: &str) -> Result<Option<Vec<u16>>> {
         .ok_or("level has no heightmapprimary.raw")?;
     let mut raw = Vec::new();
     zip.by_name(&name)?.read_to_end(&mut raw)?;
-    let (pairs, _) = raw.as_chunks::<2>();
+    let (pairs, rem) = raw.as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err("heightmapprimary.raw has odd byte length".into());
+    }
     let heights = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
     Ok(Some(heights))
 }
@@ -233,7 +236,7 @@ fn pack_map(args: &Args, name: &str, info: &MapInfo) -> Result<(MapPack, f64, bo
 /// Pack and write one map; returns its report line and size in bytes.
 fn pack_and_write(args: &Args, name: &str, info: &MapInfo) -> Result<(String, usize)> {
     let (pack, contrast, refreshed) = pack_map(args, name, info)?;
-    let bytes = pack.encode();
+    let bytes = pack.encode()?;
     fs::write(args.out.join(format!("{name}.prmap")), &bytes)?;
     let note = if refreshed { "  heightmap refreshed from game" } else { "" };
     let line = format!("{name}: {} KB, grid {contrast:.1}{note}", bytes.len() / 1024);

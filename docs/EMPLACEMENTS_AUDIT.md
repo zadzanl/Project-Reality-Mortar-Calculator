@@ -1,6 +1,6 @@
 # PR:BF2 v1.9.0.1 Map-Spawned Static Emplacements Audit
 
-Audited directly from local PR:BF2 v1.9.0.1 archives (`objects_weapons_server.zip`, `objects_vehicles_server.zip`, `objects_common_server.zip`, `objects_statics_server.zip`, `menu_server.zip`, and all **84 playable maps / 728 layers** in `mods/pr/levels/*/server.zip`, excluding `the_falklands`).
+Audited directly from local PR:BF2 v1.9.0.1 archives (`objects_weapons_server.zip`, `objects_vehicles_server.zip`, `objects_common_server.zip`, `objects_statics_server.zip`, `menu_server.zip`, and all **84 playable maps** in `mods/pr/levels/*/server.zip`, excluding `the_falklands`; bundled `data/dod_layers.bin` covers **82 maps / 727 layers / 1,293 emplacements**).
 
 ---
 

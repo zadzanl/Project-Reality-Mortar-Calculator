@@ -16,7 +16,7 @@ pub mod manifest;
 pub mod provider;
 
 pub use dod::{decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog};
-pub use manifest::{pretty_map_name, MapManifest, MapManifestEntry, MANIFEST_VERSION};
+pub use manifest::{is_valid_map_id, pretty_map_name, MapManifest, MapManifestEntry, MANIFEST_VERSION};
 pub use provider::{MapProvider, MemoryMapProvider, PackCallback};
 #[cfg(not(target_arch = "wasm32"))]
 pub use provider::{app_data_roots, candidate_map_dirs, discover_maps_dir, user_maps_dir, DirMapProvider};
@@ -61,16 +61,32 @@ impl fmt::Display for PackError {
 impl std::error::Error for PackError {}
 
 impl MapPack {
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>, PackError> {
+        if !(2..=MAX_RESOLUTION).contains(&self.resolution) {
+            return Err(PackError::Corrupt("heightmap size out of range"));
+        }
+        let expected = self
+            .resolution
+            .checked_mul(self.resolution)
+            .ok_or(PackError::Corrupt("heightmap size overflows"))?;
+        if self.heights.len() != expected {
+            return Err(PackError::Corrupt("heightmap length does not match resolution"));
+        }
         let heights = pack_heights(self.resolution, &self.heights);
+        let res_u32 = u32::try_from(self.resolution)
+            .map_err(|_| PackError::Corrupt("resolution exceeds u32"))?;
+        let img_u32 = u32::try_from(self.minimap.len())
+            .map_err(|_| PackError::Corrupt("minimap length exceeds u32"))?;
+        let heights_u32 = u32::try_from(heights.len())
+            .map_err(|_| PackError::Corrupt("heights length exceeds u32"))?;
         let mut bytes = Vec::with_capacity(HEADER_LEN + self.minimap.len() + heights.len());
         bytes.extend_from_slice(MAGIC);
-        for value in [self.resolution, self.minimap.len(), heights.len()] {
-            bytes.extend_from_slice(&(value as u32).to_le_bytes());
+        for value in [res_u32, img_u32, heights_u32] {
+            bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&self.minimap);
         bytes.extend_from_slice(&heights);
-        bytes
+        Ok(bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, PackError> {
@@ -87,9 +103,11 @@ impl MapPack {
         }
         let body = &bytes[HEADER_LEN..];
         let image = body.get(..image_len).ok_or(PackError::Truncated)?;
-        let heights = body[image_len..]
-            .get(..heights_len)
-            .ok_or(PackError::Truncated)?;
+        let rest = &body[image_len..];
+        let heights = rest.get(..heights_len).ok_or(PackError::Truncated)?;
+        if rest.len() != heights_len {
+            return Err(PackError::Corrupt("unexpected trailing bytes"));
+        }
         Ok(Self {
             resolution,
             heights: unpack_heights(resolution, heights)?,

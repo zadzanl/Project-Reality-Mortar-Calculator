@@ -53,6 +53,8 @@ Fitted against:
 
 ## Weapons present in the game
 
+*Note: this section documents the original 34 mortar/GL/vehicle entries; `data/weapons.toml` now holds **70** entries including SACLOS ATGMs and static emplacements (see [EMPLACEMENTS_AUDIT.md](EMPLACEMENTS_AUDIT.md)).*
+
 34 entries: four mortars (M252, PP-87, 2B14-1, insurgent), 21 grenade
 launchers and rifle grenades across the factions, and these mounts:
 
