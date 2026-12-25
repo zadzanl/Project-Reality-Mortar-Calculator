@@ -152,7 +152,10 @@ pub fn check_near_obstacle(
     muzzle_above_ground_m: f64,
     obstacle: NearObstacle,
 ) -> Option<ObstacleCheck> {
-    if obstacle.distance_m <= 0.0
+    if !obstacle.distance_m.is_finite()
+        || !obstacle.height_m.is_finite()
+        || !solution.distance.is_finite()
+        || obstacle.distance_m <= 0.0
         || obstacle.height_m <= 0.0
         || obstacle.distance_m >= solution.distance
     {
@@ -260,9 +263,17 @@ pub fn solve_firing_solution(
         || !opts.chassis_pitch_deg.is_finite()
         || !opts.base_gravity.is_finite()
         || opts.base_gravity <= 0.0
+        || !weapon.velocity.is_finite()
+        || weapon.velocity <= 0.0
+        || !weapon.gravity_modifier.is_finite()
+        || (!weapon.is_guided() && weapon.gravity_modifier <= 0.0)
+        || !weapon.drag.is_finite()
+        || weapon.drag < 0.0
+        || !weapon.min_elev_deg.is_finite()
+        || !weapon.max_elev_deg.is_finite()
     {
         return Err(SolutionError::InvalidCoordinate(
-            "non-finite coordinates/options or non-positive gravity".into(),
+            "non-finite coordinates/options/weapon or non-positive gravity".into(),
         ));
     }
     if distance < 1.0 {
@@ -357,7 +368,7 @@ pub fn solve_firing_solution(
         });
     }
     let time_of_flight = trajectory.time_to(angle, distance);
-    if weapon.ttl_s > 0.0 && time_of_flight > weapon.ttl_s {
+    if !time_of_flight.is_finite() || (weapon.ttl_s > 0.0 && time_of_flight > weapon.ttl_s) {
         return Err(unreachable);
     }
 
@@ -623,6 +634,14 @@ fn can_reach_offset(
         (used / reach.hypot(1.0)).acos() - reach.atan()
     };
 
+    if !weapon.min_elev_deg.is_finite()
+        || !weapon.max_elev_deg.is_finite()
+        || !chassis_pitch_deg.is_finite()
+        || !distance.is_finite()
+        || !height_delta.is_finite()
+    {
+        return false;
+    }
     let min_rad = (weapon.min_elev_deg + chassis_pitch_deg)
         .clamp(-89.5, 89.5)
         .to_radians();
@@ -678,6 +697,13 @@ pub fn terrain_range_envelope(
     const REFINE_BISECTIONS: usize = 8;
     const HALF_WHEELBASE_M: f64 = 2.5;
 
+    if !launcher_xy.x.is_finite()
+        || !launcher_xy.y.is_finite()
+        || !muzzle_above_ground_m.is_finite()
+        || !pitch_offset_deg.is_finite()
+    {
+        return Some(Vec::new());
+    }
     let rays = rays.max(12);
     let (_, flat_far) = range_envelope(weapon, base_gravity)?;
     let trajectory = weapon.trajectory(base_gravity);
@@ -1278,9 +1304,12 @@ fn solve_fire_from_ray(
     };
 
     let eval = |r: f64| -> Option<(f64, f64, f64)> {
+        if !target.x.is_finite() || !target.y.is_finite() {
+            return None;
+        }
         let px = target.x + dx * r;
         let py = target.y + dy * r;
-        if px < 0.0 || px > map_size || py < 0.0 || py > map_size {
+        if !px.is_finite() || !py.is_finite() || px < 0.0 || px > map_size || py < 0.0 || py > map_size {
             return None;
         }
         let (theta_rad, pitch) = eff_angle_rad(px, py);
@@ -1502,8 +1531,11 @@ pub fn parking_delta_for_shooter(
     if weapon.is_guided() {
         return None;
     }
+    if !shooter_xy.x.is_finite() || !shooter_xy.y.is_finite() {
+        return None;
+    }
     let current_distance_m = calculate_distance(target_xy.x, target_xy.y, shooter_xy.x, shooter_xy.y);
-    if current_distance_m < 1.0 {
+    if !current_distance_m.is_finite() || current_distance_m < 1.0 {
         return None;
     }
     let traj = weapon.trajectory(opts.base_gravity);

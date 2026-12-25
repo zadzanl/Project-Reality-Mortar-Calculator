@@ -1074,3 +1074,53 @@ fn core_guards_reject_nan_non_positive_gravity_and_resolution_overflow() {
         ring.samples
     );
 }
+
+#[test]
+fn drag_trajectory_and_ballistics_reject_nan_and_bad_weapon_params() {
+    use pr_core::{check_near_obstacle, parking_delta_for_shooter, terrain_range_envelope, FireFromOptions, NearObstacle, Trajectory};
+
+    let drag_traj = Trajectory {
+        velocity: 76.0,
+        gravity: PR_GAME_GRAVITY,
+        drag: 0.05,
+    };
+    assert!(drag_traj.angle_to(f64::NAN, 0.0, ArcMode::Low).is_none());
+    assert!(drag_traj.angle_to(100.0, f64::NAN, ArcMode::Low).is_none());
+    assert!(drag_traj.angle_to(100.0, f64::NAN, ArcMode::High).is_none());
+    let bad_g = Trajectory { gravity: 0.0, ..drag_traj };
+    assert!(bad_g.angle_to(100.0, 0.0, ArcMode::Low).is_none());
+    let bad_v = Trajectory { velocity: -10.0, ..drag_traj };
+    assert!(bad_v.angle_to(100.0, 0.0, ArcMode::Low).is_none());
+
+    let mut bad_weapon = weapon("mortar_m252");
+    bad_weapon.min_elev_deg = f64::NAN;
+    assert!(matches!(
+        solve_firing_solution(&bad_weapon, Vec3::new(0.0, 0.0, 0.0), Vec3::new(500.0, 0.0, 0.0), SolveOptions::default()),
+        Err(SolutionError::InvalidCoordinate(_))
+    ));
+
+    let mortar = weapon("mortar_m252");
+    let sol = solve_firing_solution(&mortar, Vec3::new(0.0, 0.0, 0.0), Vec3::new(500.0, 0.0, 0.0), SolveOptions::default()).unwrap();
+    assert!(check_near_obstacle(&sol, 0.0, NearObstacle { distance_m: f64::NAN, height_m: 10.0 }).is_none());
+    assert!(check_near_obstacle(&sol, 0.0, NearObstacle { distance_m: 10.0, height_m: f64::INFINITY }).is_none());
+
+    let flat = Heightmap::new(3, 4096.0, 100.0, vec![0; 9]).unwrap();
+    let empty = terrain_range_envelope(&mortar, &flat, Vec2::new(f64::NAN, 100.0), 0.0, PR_GAME_GRAVITY, 0.0, 16).unwrap();
+    assert!(empty.is_empty());
+    let pd = parking_delta_for_shooter(
+        &flat,
+        Vec2::new(f64::NAN, 100.0),
+        Vec2::new(500.0, 500.0),
+        &mortar,
+        FireFromOptions {
+            locked_elev_deg: 45.0,
+            rays: 8,
+            muzzle_above_ground_m: 0.0,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    );
+    assert!(pd.is_none());
+}

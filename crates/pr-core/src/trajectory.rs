@@ -71,7 +71,15 @@ impl Trajectory {
 
     /// Elevation whose path passes through (`distance`, `height`) on the chosen arc.
     pub fn angle_to(&self, distance: f64, height: f64, arc: ArcMode) -> Option<f64> {
-        if distance <= 0.0 {
+        if !(self.gravity.is_finite()
+            && self.gravity > 0.0
+            && self.velocity.is_finite()
+            && self.velocity > 0.0
+            && self.drag.is_finite()
+            && distance.is_finite()
+            && distance > 0.0
+            && height.is_finite())
+        {
             return None;
         }
         if self.drag <= 0.0 {
@@ -79,13 +87,13 @@ impl Trajectory {
         }
         // Share of the drag-limited range already used up by a level shot.
         let used = self.drag * distance / self.velocity;
-        if used >= 1.0 {
+        if !used.is_finite() || used >= 1.0 {
             return None;
         }
         // Height at `distance` rises to one peak as the barrel lifts, then falls.
         let reach = self.gravity * distance / (self.velocity * self.velocity);
         let peak = (used / reach.hypot(1.0)).acos() - reach.atan();
-        if self.height_at(peak, distance) < height {
+        if !peak.is_finite() || self.height_at(peak, distance) < height {
             return None;
         }
         // Bisect between a barrel that passes under the target and the peak.
@@ -101,7 +109,7 @@ impl Trajectory {
                 over = middle;
             }
         }
-        Some(over)
+        over.is_finite().then_some(over)
     }
 
     fn vacuum_angle(&self, distance: f64, height: f64, arc: ArcMode) -> Option<f64> {
