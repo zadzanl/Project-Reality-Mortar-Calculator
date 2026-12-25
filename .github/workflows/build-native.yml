@@ -159,7 +159,7 @@ jobs:
             VERSION="${{ inputs.version }}"
             VERSION="${VERSION#v}"
           fi
-          VERSION="${VERSION:-0.1.0}"
+          VERSION="${VERSION:-2.0.0}"
           APP="dist/PR Mortar Calculator.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
@@ -345,26 +345,33 @@ jobs:
             VERSION="${{ inputs.version }}"
             VERSION="${VERSION#v}"
           fi
-          VERSION="${VERSION:-0.1.0}"
+          VERSION="${VERSION:-2.0.0}"
+          BASE_VER="${VERSION%%-*}"
+          IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$BASE_VER"
+          VERSION_CODE=$(( ${V_MAJ:-2} * 10000 + ${V_MIN:-0} * 100 + ${V_PAT:-0} ))
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
             export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
+            APK_SUFFIX=""
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; publishing unsigned APKs."
+            APK_SUFFIX="-unsigned"
           fi
           chmod +x android/gradlew
           TASKS="assembleLiteRelease"
           if [ "$HAS_MAPS" = "true" ]; then
             TASKS="$TASKS assembleFullRelease"
           fi
-          (cd android && ./gradlew --no-daemon $TASKS -PversionName="$VERSION")
+          (cd android && ./gradlew --no-daemon $TASKS -PversionName="$VERSION" -PversionCode="$VERSION_CODE")
           mkdir -p dist
           ZIPALIGN=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n1)
           LITE_APK=$(ls android/app/build/outputs/apk/lite/release/*.apk | head -n1)
           "$ZIPALIGN" -c -P 16 4 "$LITE_APK"
-          cp "$LITE_APK" dist/pr-mortar-android-arm64-lite.apk
+          cp "$LITE_APK" "dist/pr-mortar-android-arm64-lite${APK_SUFFIX}.apk"
           if [ "$HAS_MAPS" = "true" ]; then
             FULL_APK=$(ls android/app/build/outputs/apk/full/release/*.apk | head -n1)
             "$ZIPALIGN" -c -P 16 4 "$FULL_APK"
-            cp "$FULL_APK" dist/pr-mortar-android-arm64-full.apk
+            cp "$FULL_APK" "dist/pr-mortar-android-arm64-full${APK_SUFFIX}.apk"
           fi
           ls -lh dist/*.apk
       - uses: actions/upload-artifact@v4
