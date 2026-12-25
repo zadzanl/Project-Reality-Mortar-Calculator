@@ -27,7 +27,7 @@ pub fn interval_for(map_size: f64) -> f64 {
 
 /// Exact linear RGB stops from pre-PR #21 `create_terrain_colormap()`:
 /// `0.0 = #0000FF`, `0.33 = #00FF00`, `0.66 = #FFFF00`, `1.0 = #FF0000`.
-fn terrain_rgb(t: f32) -> [u8; 3] {
+pub(crate) fn terrain_rgb(t: f32) -> [u8; 3] {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.33 {
         let u = t / 0.33;
@@ -47,33 +47,53 @@ fn blend_thin_line(bg: [u8; 3]) -> Color32 {
     Color32::from_rgb(mix(bg[0]), mix(bg[1]), mix(bg[2]))
 }
 
+/// Exact `(min, max)` ground elevation (m) across the entire heightmap,
+/// matching `Heightmap::elevation_at`'s `water_level` floor so map contours
+/// and the 2D elevation profile share identical color normalization.
+pub(crate) fn elevation_bounds(ground: &Heightmap) -> (f64, f64) {
+    if ground.data.is_empty() {
+        let base = ground.water_level.unwrap_or(0.0);
+        return (base, base);
+    }
+    let mut min_raw = u16::MAX;
+    let mut max_raw = u16::MIN;
+    for &raw in &ground.data {
+        min_raw = min_raw.min(raw);
+        max_raw = max_raw.max(raw);
+    }
+    let to_m = |raw: u16| {
+        let z = (raw as f64 / 65535.0) * ground.height_scale;
+        match ground.water_level {
+            Some(water) => z.max(water),
+            None => z,
+        }
+    };
+    (to_m(min_raw), to_m(max_raw))
+}
+
 /// An opaque `pixels` x `pixels` pre-PR #21 contour map covering the whole map
 /// (or fully transparent on flat terrain so flat maps are not flooded blue).
 /// Returning opaque pixels lets `Sheet::base`'s `contour_opacity` cleanly dial
-/// from overlay (`0.5` default) to full standalone heatmap (`1.0`).
+/// from overlay (`0.32` default) to full standalone heatmap (`1.0`).
 pub fn contour_image(ground: &Heightmap, pixels: usize, _on_dark: bool) -> ColorImage {
     if pixels == 0 {
         return ColorImage::new([0, 0], Vec::new());
     }
     let count = pixels * pixels;
     let step = ground.map_size / pixels as f64;
-
-    // Pass 1: sample heightmap once to get elevation bounds for colormap scaling.
-    let mut heights = Vec::with_capacity(count);
-    let mut min_elev = f64::INFINITY;
-    let mut max_elev = f64::NEG_INFINITY;
-    for y in 0..pixels {
-        let my = (y as f64 + 0.5) * step;
-        for x in 0..pixels {
-            let h = ground.elevation_at((x as f64 + 0.5) * step, my);
-            min_elev = min_elev.min(h);
-            max_elev = max_elev.max(h);
-            heights.push(h);
-        }
-    }
+    let (min_elev, max_elev) = elevation_bounds(ground);
     let span = max_elev - min_elev;
     if !span.is_finite() || span < 1e-3 {
         return ColorImage::new([pixels, pixels], vec![Color32::TRANSPARENT; count]);
+    }
+
+    // Pass 1: sample heightmap grid for contour band detection and coloring.
+    let mut heights = Vec::with_capacity(count);
+    for y in 0..pixels {
+        let my = (y as f64 + 0.5) * step;
+        for x in 0..pixels {
+            heights.push(ground.elevation_at((x as f64 + 0.5) * step, my));
+        }
     }
 
     // Pass 2: classify band crossings per axis so heavy index lines stay 2px
@@ -125,4 +145,26 @@ pub fn contour_image(ground: &Heightmap, pixels: usize, _on_dark: bool) -> Color
         image.push(pixel);
     }
     ColorImage::new([pixels, pixels], image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elevation_bounds_handles_normal_water_level_and_flat_maps() {
+        let hm = Heightmap::new(2, 100.0, 200.0, vec![0, 32768, 16384, 65535]).expect("hm");
+        let (min_e, max_e) = elevation_bounds(&hm);
+        assert!((min_e - 0.0).abs() < 1e-6);
+        assert!((max_e - 200.0).abs() < 1e-6);
+
+        let flooded = hm.clone().with_water_level(Some(50.0));
+        let (w_min, w_max) = elevation_bounds(&flooded);
+        assert!((w_min - 50.0).abs() < 1e-6);
+        assert!((w_max - 200.0).abs() < 1e-6);
+
+        let flat = Heightmap::new(2, 100.0, 100.0, vec![1000; 4]).expect("flat");
+        let (f_min, f_max) = elevation_bounds(&flat);
+        assert!((f_max - f_min).abs() < 1e-9);
+    }
 }
