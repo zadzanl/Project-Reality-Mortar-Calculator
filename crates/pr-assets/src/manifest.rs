@@ -54,6 +54,9 @@ impl MapManifest {
             return Err(format!("invalid map id in manifest: {:?}", bad.id));
         }
         manifest.maps.sort_by(|a, b| a.id.cmp(&b.id));
+        if let Some(dup) = manifest.maps.windows(2).find(|w| w[0].id == w[1].id) {
+            return Err(format!("duplicate map id in manifest: {:?}", dup[0].id));
+        }
         Ok(manifest)
     }
 

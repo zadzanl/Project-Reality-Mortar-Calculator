@@ -19,7 +19,10 @@ pub use dod::{decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog};
 pub use manifest::{is_valid_map_id, pretty_map_name, MapManifest, MapManifestEntry, MANIFEST_VERSION};
 pub use provider::{MapProvider, MemoryMapProvider, PackCallback};
 #[cfg(not(target_arch = "wasm32"))]
-pub use provider::{app_data_roots, candidate_map_dirs, discover_maps_dir, user_maps_dir, DirMapProvider};
+pub use provider::{
+    app_data_roots, candidate_map_dirs, discover_maps_dir, read_file_capped, user_maps_dir,
+    DirMapProvider,
+};
 #[cfg(target_arch = "wasm32")]
 pub use provider::{wasm_fetch_bytes, FetchMapProvider};
 
@@ -27,6 +30,10 @@ const MAGIC: &[u8; 8] = b"PRMAP\x01\0\0";
 const HEADER_LEN: usize = 20;
 /// Larger than any PR heightmap (1025); guards allocations against bad files.
 const MAX_RESOLUTION: usize = 4097;
+/// Maximum raw `.prmap` archive size read from disk or network (64 MiB).
+pub const MAX_PACK_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum embedded minimap payload inside a `.prmap` archive (32 MiB).
+const MAX_IMAGE_LEN: usize = 32 * 1024 * 1024;
 const COMPRESSION_LEVEL: u8 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +107,9 @@ impl MapPack {
         let (resolution, image_len, heights_len) = (field(8)?, field(12)?, field(16)?);
         if !(2..=MAX_RESOLUTION).contains(&resolution) {
             return Err(PackError::Corrupt("heightmap size out of range"));
+        }
+        if image_len > MAX_IMAGE_LEN {
+            return Err(PackError::Corrupt("minimap image exceeds size limit"));
         }
         let body = &bytes[HEADER_LEN..];
         let image = body.get(..image_len).ok_or(PackError::Truncated)?;

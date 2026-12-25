@@ -426,3 +426,45 @@ fn exhaustive_84_map_layer_and_weapon_sanity_check() {
         }
     }
 }
+
+#[test]
+fn decode_rejects_oversized_image_len_and_manifest_rejects_duplicates() {
+    use pr_assets::{read_file_capped, DirMapProvider, MapManifest, MapProvider, MAX_PACK_BYTES};
+
+    // Craft header with image_len > MAX_IMAGE_LEN (32 MiB) without allocating the payload.
+    let mut header = Vec::new();
+    header.extend_from_slice(b"PRMAP\x01\0\0");
+    header.extend_from_slice(&2u32.to_le_bytes());
+    header.extend_from_slice(&(33u32 * 1024 * 1024).to_le_bytes());
+    header.extend_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(MapPack::decode(&header), Err(PackError::Corrupt(_))));
+
+    // Duplicate IDs in manifest.json must be rejected.
+    let dup = r#"{
+        "version": 1,
+        "maps": [
+            { "id": "adak", "name": "Adak", "size": 4096, "bytes": 100 },
+            { "id": "adak", "name": "Adak Dup", "size": 4096, "bytes": 200 }
+        ]
+    }"#;
+    assert!(MapManifest::from_json(dup).is_err());
+
+    // read_file_capped enforces the byte limit.
+    let tmp = std::env::temp_dir().join(format!("pr_cap_test_{}.bin", std::process::id()));
+    std::fs::write(&tmp, [0u8; 32]).unwrap();
+    assert!(read_file_capped(&tmp, 16).is_err());
+    assert_eq!(read_file_capped(&tmp, 32).unwrap().len(), 32);
+    let _ = std::fs::remove_file(&tmp);
+
+    // DirMapProvider::list_maps ignores filenames that fail is_valid_map_id.
+    let dir = std::env::temp_dir().join(format!("pr_list_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("valid_map.prmap"), b"x").unwrap();
+    std::fs::write(dir.join("BadName.prmap"), b"x").unwrap();
+    std::fs::write(dir.join("has space.prmap"), b"x").unwrap();
+    let list = DirMapProvider::new(dir.clone()).list_maps();
+    assert_eq!(list, vec!["valid_map".to_owned()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = MAX_PACK_BYTES;
+}
