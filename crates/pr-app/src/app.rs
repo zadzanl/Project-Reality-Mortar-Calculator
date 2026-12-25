@@ -149,6 +149,7 @@ pub struct CalcApp {
     pub(crate) prspy: PrspyClient,
     pending_layer: Option<String>,
     auto_sync_triggered: bool,
+    user_selected_map: bool,
     had_cli_map: bool,
     had_cli_weapon: bool,
     pub(crate) canvas: CanvasState,
@@ -248,6 +249,11 @@ impl CalcApp {
         if weapons.by_id(&settings.weapon).is_none() {
             settings.weapon = Settings::default().weapon;
         }
+        if !settings.contour_opacity.is_finite() {
+            settings.contour_opacity = Settings::default().contour_opacity;
+        } else {
+            settings.contour_opacity = settings.contour_opacity.clamp(0.2, 1.0);
+        }
         settings.compact |= args.compact;
         settings.park_ring |= args.park_ring;
         Ok(Self {
@@ -269,6 +275,7 @@ impl CalcApp {
             prspy: PrspyClient::default(),
             pending_layer: None,
             auto_sync_triggered: false,
+            user_selected_map: false,
             had_cli_map,
             had_cli_weapon,
             canvas: CanvasState::default(),
@@ -397,11 +404,13 @@ impl CalcApp {
             }
         }
         if let Some(name) = first {
-            self.pick_map(context, &name);
+            self.pick_map_inner(context, &name, false);
         }
     }
 
     pub(crate) fn pick_map(&mut self, context: &Context, name: &str) {
+        self.user_selected_map = true;
+        self.prspy.apply_top_on_finish = false;
         self.pick_map_inner(context, name, false);
     }
 
@@ -429,9 +438,14 @@ impl CalcApp {
                 .filter(|name| self.maps.contains(name))
                 .or_else(|| self.maps.first().cloned());
             if let Some(name) = first {
-                self.pick_map(context, &name);
+                self.pick_map_inner(context, &name, false);
             }
         }
+    }
+
+    /// Whether an asynchronous map load is currently in flight.
+    pub fn is_loading_map(&self) -> bool {
+        self.loader.is_loading()
     }
 
     /// Re-decode and re-upload textures for the current map without clearing
@@ -440,8 +454,10 @@ impl CalcApp {
         if self.loader.is_loading() {
             return;
         }
+        self.envelope_cache = None;
+        self.park_ring_cache = None;
         if let Some(name) = self.map.as_ref().map(|m| m.name.clone()) {
-            self.pick_map(context, &name);
+            self.pick_map_inner(context, &name, true);
         }
     }
 
@@ -453,6 +469,12 @@ impl CalcApp {
     }
 
     pub fn select_layer(&mut self, layer_id: &str) {
+        self.user_selected_map = true;
+        self.prspy.apply_top_on_finish = false;
+        self.select_layer_inner(layer_id);
+    }
+
+    fn select_layer_inner(&mut self, layer_id: &str) {
         self.settings.layer = Some(layer_id.to_owned());
         self.snapped = None;
         self.sync_weapon_to_layer();
@@ -824,7 +846,7 @@ impl CalcApp {
         let already_loaded = self.map.as_ref().is_some_and(|m| m.name == matched.map_id);
         if already_loaded {
             if let Some(layer_id) = matched.layer_id {
-                self.select_layer(&layer_id);
+                self.select_layer_inner(&layer_id);
             }
         } else {
             self.pending_layer = matched.layer_id;
@@ -841,6 +863,7 @@ impl CalcApp {
     fn poll_prspy(&mut self, context: &Context, now_s: f64) {
         if self.settings.auto_sync_prspy
             && !self.auto_sync_triggered
+            && !self.user_selected_map
             && !self.had_cli_map
             && !self.has_scripted_pins()
             && !self.maps.is_empty()
@@ -855,7 +878,7 @@ impl CalcApp {
             let pins_empty = self.mission.launcher.is_none()
                 && self.mission.targets.is_empty()
                 && !self.has_scripted_pins();
-            if pins_empty || self.prspy.open {
+            if (pins_empty && !self.user_selected_map) || self.prspy.open {
                 let top = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
                     .cloned();
                 if let Some(server) = top {

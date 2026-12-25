@@ -980,3 +980,75 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
     );
     assert!(!app2.keypad.open);
 }
+
+#[test]
+fn prspy_tolerates_nulls_sanitizes_strings_and_enforces_empty_cooldown() {
+    use pr_app::prspy::{parse_server_info, PrspyClient, ERROR_COOLDOWN_S};
+
+    let messy = r#"{
+        "servers": [
+            {
+                "serverId": "1",
+                "countryFlag": null,
+                "properties": {
+                    "hostname": "Bad\nServer\u0000Name",
+                    "mapname": "Muttrah City 2",
+                    "gametype": "gpm_cq",
+                    "gamevariant": "pr",
+                    "numplayers": -5,
+                    "maxplayers": "100.9",
+                    "bf2_mapsize": 64,
+                    "password": false,
+                    "bf2_team1": null,
+                    "bf2_team2": "USMC"
+                }
+            },
+            {
+                "serverId": "2",
+                "countryFlag": "US",
+                "properties": {
+                    "hostname": "Good Server",
+                    "mapname": "Adak",
+                    "gametype": "gpm_cq",
+                    "gamevariant": "pr",
+                    "numplayers": 80,
+                    "maxplayers": 100,
+                    "bf2_mapsize": 128,
+                    "password": false
+                }
+            }
+        ]
+    }"#;
+    let parsed = parse_server_info(messy).expect("nulls and signed numbers should parse");
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].name, "BadServerName");
+    assert_eq!(parsed[0].players, 0);
+    assert_eq!(parsed[0].max_players, 100);
+    assert_eq!(parsed[0].team1, None);
+    assert_eq!(parsed[1].players, 80);
+
+    // Cooldown applies even when `servers` is empty (prevents retry storms on error).
+    let ctx = eframe::egui::Context::default();
+    let mut client = PrspyClient::default();
+    client.mark_attempt(10.0);
+    assert!(client.cooldown_remaining_s(12.0) > 0.0);
+    assert!(client.cooldown_remaining_s(12.0) <= ERROR_COOLDOWN_S);
+    assert!(!client.fetch(&ctx, 12.0, false));
+    assert_eq!(client.cooldown_remaining_s(10.0 + ERROR_COOLDOWN_S + 0.1), 0.0);
+}
+
+#[test]
+fn cli_size_rejects_nan_and_non_positive() {
+    for bad in ["NaNx800", "800xNaN", "infx800", "0x800", "-100x800"] {
+        assert!(
+            pr_app::cli::parse(["--size".to_owned(), bad.to_owned()]).is_err(),
+            "expected error for --size {bad}"
+        );
+    }
+    assert_eq!(
+        pr_app::cli::parse(["--size".to_owned(), "1280x720".to_owned()])
+            .unwrap()
+            .window,
+        Some([1280.0, 720.0])
+    );
+}

@@ -20,7 +20,7 @@ use crate::canvas::ClickMode;
 use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
 use crate::mission::{TargetTag, MAX_TARGETS};
-use crate::prspy::{is_english_server, match_map_and_layer, rank_servers, select_top_english_server};
+use crate::prspy::select_top_english_server;
 use crate::theme::{self, semibold_family, Palette};
 
 /// One building floor (m).
@@ -401,10 +401,10 @@ fn height_row(ui: &mut Ui, ground_m: f64, offset_m: &mut f64, muted: eframe::egu
                 .suffix(" m"),
         );
         if ui.add(theme::action("+FLOOR", vec2(52.0, 22.0))).clicked() {
-            *offset_m += FLOOR_M;
+            *offset_m = (*offset_m + FLOOR_M).clamp(-30.0, 150.0);
         }
         if ui.add(theme::action("-FLOOR", vec2(52.0, 22.0))).clicked() {
-            *offset_m -= FLOOR_M;
+            *offset_m = (*offset_m - FLOOR_M).clamp(-30.0, 150.0);
         }
     });
 }
@@ -762,13 +762,12 @@ impl CalcApp {
                     }
                     let refresh_label = if self.prspy.in_flight {
                         "..."
-                    } else if cooldown > 0.5 && !self.prspy.servers.is_empty() {
+                    } else if cooldown > 0.5 {
                         "WAIT"
                     } else {
                         "REFRESH"
                     };
-                    let can_refresh =
-                        !self.prspy.in_flight && (self.prspy.servers.is_empty() || cooldown <= 0.0);
+                    let can_refresh = !self.prspy.in_flight && cooldown <= 0.0;
                     if ui
                         .add_enabled(can_refresh, theme::action(refresh_label, vec2(62.0, btn_h)))
                         .on_hover_text(if cooldown > 0.5 {
@@ -795,13 +794,8 @@ impl CalcApp {
                         ui.label(RichText::new("Fetching PRSPY...").size(11.5).color(colours.muted));
                     });
                 } else {
-                    let top_id = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
-                        .map(|s| s.id.clone());
-                    let ranked: Vec<_> = rank_servers(&self.prspy.servers, self.prspy.include_coop)
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    if ranked.is_empty() {
+                    let rows = self.prspy.display_rows(&self.maps, &self.catalog, &self.dod);
+                    if rows.is_empty() {
                         ui.label(
                             RichText::new("No populated servers matched.")
                                 .size(11.5)
@@ -812,16 +806,10 @@ impl CalcApp {
                             .id_salt("prspy-servers")
                             .max_height(155.0)
                             .show(ui, |ui| {
-                                for server in &ranked {
-                                    let is_top = top_id.as_deref() == Some(server.id.as_str())
-                                        && is_english_server(server);
-                                    let has_pack = match_map_and_layer(
-                                        server,
-                                        &self.maps,
-                                        &self.catalog,
-                                        &self.dod,
-                                    )
-                                    .is_some();
+                                let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+                                let row_h = if narrow { 30.0 } else { 20.0 };
+                                for row in rows {
+                                    let server = &row.server;
                                     let layer_text = format!(
                                         "{} {}",
                                         server.mode_short(),
@@ -835,19 +823,17 @@ impl CalcApp {
                                         server.map_name,
                                         layer_text.trim()
                                     );
-                                    let color = if !has_pack {
+                                    let color = if !row.has_pack {
                                         colours.muted
-                                    } else if is_top {
+                                    } else if row.is_top {
                                         colours.friendly
                                     } else {
                                         colours.text
                                     };
-                                    let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
-                                    let row_h = if narrow { 30.0 } else { 20.0 };
                                     let label = RichText::new(row_text).monospace().size(11.0).color(color);
                                     if ui
                                         .add_enabled(
-                                            has_pack,
+                                            row.has_pack,
                                             eframe::egui::Button::new(label)
                                                 .frame(false)
                                                 .min_size(vec2(ui.available_width(), row_h))
@@ -1753,10 +1739,10 @@ fn mobile_height_row(
                 .suffix(" m"),
         );
         if ui.add(theme::action("+FLOOR", vec2(62.0, H))).clicked() {
-            *offset_m += FLOOR_M;
+            *offset_m = (*offset_m + FLOOR_M).clamp(-30.0, 150.0);
         }
         if ui.add(theme::action("-FLOOR", vec2(62.0, H))).clicked() {
-            *offset_m -= FLOOR_M;
+            *offset_m = (*offset_m - FLOOR_M).clamp(-30.0, 150.0);
         }
     });
 }

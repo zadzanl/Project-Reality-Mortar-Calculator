@@ -33,10 +33,14 @@ fn grid(text: &str) -> Result<GridRef, String> {
 }
 
 fn window_size(text: &str) -> Result<[f32; 2], String> {
-    let bad = || format!("--size wants WIDTHxHEIGHT, got {text}");
+    let bad = || format!("--size wants positive WIDTHxHEIGHT, got {text}");
     let (width, height) = text.split_once('x').ok_or_else(bad)?;
-    match (width.parse(), height.parse()) {
-        (Ok(width), Ok(height)) => Ok([width, height]),
+    match (width.parse::<f32>(), height.parse::<f32>()) {
+        (Ok(width), Ok(height))
+            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 =>
+        {
+            Ok([width, height])
+        }
         _ => Err(bad()),
     }
 }

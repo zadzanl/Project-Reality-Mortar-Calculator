@@ -407,7 +407,7 @@ impl CalcApp {
             1.0
         };
         let factor = f64::from((wheel / 240.0).exp() * eff_pinch);
-        if (factor - 1.0).abs() < 1e-6 {
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() < 1e-6 {
             return view;
         }
         let anchor = pinch_center
