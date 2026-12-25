@@ -871,6 +871,12 @@ impl CalcApp {
             mipmap_mode: Some(TextureFilter::Linear),
             ..TextureOptions::LINEAR
         };
+        // Skip mipmapping on contours: linear mipmaps average 1-2px lines into
+        // surrounding transparent pixels, washing them out at map-fit zoom.
+        let contour_options = TextureOptions {
+            mipmap_mode: None,
+            ..TextureOptions::LINEAR
+        };
         let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
         let changed_map = self.map.as_ref().is_some_and(|m| m.name != loaded.name);
         let was_empty = self.map.is_none();
@@ -902,7 +908,7 @@ impl CalcApp {
         }
         self.map = Some(ActiveMap {
             minimap: context.load_texture("minimap", loaded.minimap, options),
-            contours: context.load_texture("contours", loaded.contours, options),
+            contours: context.load_texture("contours", loaded.contours, contour_options),
             name: loaded.name,
             info: loaded.info,
             ground: loaded.ground,

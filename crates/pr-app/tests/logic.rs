@@ -268,24 +268,68 @@ fn flat_ground_has_no_contour_lines() {
 }
 
 #[test]
-fn contour_lines_are_light_over_dark_terrain_and_dark_over_bright() {
-    let line = |on_dark| {
-        let image = contour_image(&ramp(), 200, on_dark);
-        let drawn = image.pixels().iter().copied().find(|p| p.a() > 0);
-        drawn.expect("a line")
+fn contour_map_uses_v1_hypsometric_ramp_with_black_index_lines() {
+    let image = contour_image(&ramp(), 200, true);
+    let row = &image.pixels()[..200];
+    let sample = |x: usize| {
+        assert_ne!(row[x], eframe::egui::Color32::BLACK, "unexpected black line at x={x}");
+        row[x]
     };
-    assert!(line(true).r() > 0);
-    assert_eq!(line(false).r(), 0);
+    let low = sample(2);
+    let mid_low = sample(66);
+    let mid_high = sample(132);
+    let high = sample(197);
+
+    assert!(low.b() > low.r() && low.b() > low.g(), "expected blue at low: {low:?}");
+    assert!(
+        mid_low.g() > mid_low.r() && mid_low.g() > mid_low.b(),
+        "expected green at mid-low: {mid_low:?}"
+    );
+    assert!(
+        mid_high.r() > 180 && mid_high.g() > 180 && mid_high.b() < 40,
+        "expected yellow at mid-high: {mid_high:?}"
+    );
+    assert!(high.r() > high.g() && high.r() > high.b(), "expected red at high: {high:?}");
+    assert!(row.contains(&eframe::egui::Color32::BLACK), "expected heavy black index lines");
 }
 
 #[test]
 fn a_slope_gets_a_line_every_five_metres_and_a_heavy_one_every_fifteen() {
     let image = contour_image(&ramp(), 200, true);
     let row = &image.pixels()[..200];
-    let lines: Vec<u8> = row.iter().map(|p| p.a()).filter(|&a| a > 0).collect();
-    let heavy = lines.iter().filter(|&&a| a > 150).count();
-    assert!((18..=20).contains(&lines.len()), "{}", lines.len());
-    assert_eq!(heavy, 6, "lines at 15, 30, 45, 60, 75 and 90 m");
+    let is_line = |x: usize| {
+        let px = row[x];
+        if px == eframe::egui::Color32::BLACK {
+            return true;
+        }
+        if x == 0 || x + 1 >= row.len() {
+            return false;
+        }
+        let prev = row[x - 1];
+        let next = row[x + 1];
+        let dist = |c: fn(eframe::egui::Color32) -> u8| {
+            let mid = (i32::from(c(prev)) + i32::from(c(next))) / 2;
+            (i32::from(c(px)) - mid).abs()
+        };
+        dist(|p| p.r()) + dist(|p| p.g()) + dist(|p| p.b()) > 25
+    };
+    let count_runs = |pred: &dyn Fn(usize) -> bool| -> usize {
+        let mut runs = 0;
+        let mut inside = false;
+        for x in 0..row.len() {
+            let hit = pred(x);
+            if hit && !inside {
+                runs += 1;
+            }
+            inside = hit;
+        }
+        runs
+    };
+    let line_runs = count_runs(&is_line);
+    let heavy_runs = count_runs(&|x| row[x] == eframe::egui::Color32::BLACK);
+    assert!((18..=20).contains(&line_runs), "{line_runs}");
+    assert_eq!(heavy_runs, 6, "lines at 15, 30, 45, 60, 75 and 90 m");
+    assert!(contour_image(&flat(), 0, true).pixels().is_empty());
 }
 
 #[test]
