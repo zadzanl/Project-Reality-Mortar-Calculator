@@ -35,18 +35,8 @@ android {
         }
     }
 
-    flavorDimensions += "maps"
-    productFlavors {
-        lite {
-            dimension "maps"
-        }
-        full {
-            dimension "maps"
-        }
-    }
-
     sourceSets {
-        full {
+        main {
             assets.srcDirs += [file("../../packed_maps")]
         }
     }

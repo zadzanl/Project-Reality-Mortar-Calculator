@@ -27,7 +27,7 @@ mod android_impl {
     static INSET_BOTTOM_PX: AtomicI32 = AtomicI32::new(0);
     static INSET_LEFT_PX: AtomicI32 = AtomicI32::new(0);
     /// Set by `MainActivity.onResume()` after the first pause so active GL
-    /// textures are re-uploaded cleanly and Lite storage folders are rescanned.
+    /// textures are re-uploaded cleanly and app-storage override folders are rescanned.
     static RESUME_PENDING: AtomicBool = AtomicBool::new(false);
     static HAS_PAUSED: AtomicBool = AtomicBool::new(false);
 
@@ -73,8 +73,8 @@ mod android_impl {
         ]
     }
 
-    /// Reads `.prmap` packs from app-specific external/internal storage (Lite &
-    /// user overrides) and from uncompressed APK `assets/packed_maps/` (Full).
+    /// Reads `.prmap` packs from app-specific external/internal storage (user
+    /// overrides) and from uncompressed APK `assets/packed_maps/`.
     struct AndroidMapProvider {
         app: AndroidApp,
         storage_dirs: Vec<PathBuf>,

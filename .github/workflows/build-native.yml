@@ -87,7 +87,7 @@ jobs:
             echo "::error::Failed to download pr-maps-pack.zip from release tag ${TAG} during a release build." >&2
             exit 1
           else
-            echo "::notice::Release tag ${TAG} with pr-maps-pack.zip not found yet; skipping Full APK and Pages map bundle."
+            echo "::notice::Release tag ${TAG} with pr-maps-pack.zip not found yet; skipping Android APK packaging and Pages map bundle."
             echo "has_maps=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -330,7 +330,7 @@ jobs:
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
 
   build-android:
-    name: Build Android arm64-v8a APKs (Lite & Full)
+    name: Build Android arm64-v8a APK
     needs: [test, fetch-maps]
     runs-on: ubuntu-22.04
     permissions:
@@ -376,24 +376,24 @@ jobs:
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           "$READELF" -l "$SO" | grep LOAD | tee /tmp/load_segs.txt
           grep -q "0x4000" /tmp/load_segs.txt
-      - name: Download release map pack for Full APK
+      - name: Download release map pack for Android APK
         if: needs.fetch-maps.outputs.has_maps == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: pr-maps-pack
           path: /tmp/maps-pack
-      - name: Extract packed_maps for Full APK
+      - name: Extract packed_maps for Android APK
         if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
           unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d .
           test -f packed_maps/manifest.json
-      - name: Assemble signed/unsigned Lite (and Full) release APKs
+      - name: Assemble signed/unsigned release APK
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
@@ -433,27 +433,19 @@ jobs:
             echo "::error::Refusing to publish unsigned APKs for a release build; configure ANDROID_KEYSTORE_* secrets." >&2
             exit 1
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building unsigned APKs for non-release verification."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building unsigned APK for non-release verification."
             APK_SUFFIX="-unsigned"
           fi
           chmod +x android/gradlew
-          TASKS="assembleLiteRelease"
-          if [ "$HAS_MAPS" = "true" ]; then
-            TASKS="$TASKS assembleFullRelease"
-          fi
-          (cd android && ./gradlew --no-daemon $TASKS -PversionName="$VERSION" -PversionCode="$VERSION_CODE")
+          (cd android && ./gradlew --no-daemon assembleRelease -PversionName="$VERSION" -PversionCode="$VERSION_CODE")
           mkdir -p dist
           ZIPALIGN=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n1)
-          LITE_APK=$(ls android/app/build/outputs/apk/lite/release/*.apk | head -n1)
-          "$ZIPALIGN" -c -P 16 4 "$LITE_APK"
-          cp "$LITE_APK" "dist/pr-mortar-android-arm64-lite${APK_SUFFIX}.apk"
-          if [ "$HAS_MAPS" = "true" ]; then
-            FULL_APK=$(ls android/app/build/outputs/apk/full/release/*.apk | head -n1)
-            "$ZIPALIGN" -c -P 16 4 "$FULL_APK"
-            cp "$FULL_APK" "dist/pr-mortar-android-arm64-full${APK_SUFFIX}.apk"
-          fi
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -n1)
+          "$ZIPALIGN" -c -P 16 4 "$APK"
+          cp "$APK" "dist/pr-mortar-android-arm64${APK_SUFFIX}.apk"
           ls -lh dist/*.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: needs.fetch-maps.outputs.has_maps == 'true'
         with:
           name: pr-mortar-android
           path: dist/*.apk
@@ -502,11 +494,10 @@ jobs:
             echo ""
             echo "### Android (\`arm64-v8a\`, 16 KB Page Aligned)"
             if [ "$HAS_MAPS" = "true" ]; then
-              echo "- **Full Offline APK** (\`pr-mortar-android-arm64-full.apk\`): includes all 84 \`.prmap\` files ready offline on first launch."
+              echo "- **Offline APK** (\`pr-mortar-android-arm64.apk\`): includes all 84 \`.prmap\` files ready offline on first launch (copy custom \`.prmap\` files into \`Android/data/com.projectreality.mortarcalculator/files/packed_maps/\` to override)."
             else
-              echo "- **Full Offline APK:** *not built for this release* (\`${MAPS_TAG}\` map pack was unavailable)."
+              echo "- **Offline APK:** *not built for this release* (\`${MAPS_TAG}\` map pack was unavailable)."
             fi
-            echo "- **Lite APK** (\`pr-mortar-android-arm64-lite.apk\`): tiny ~5 MB core app; copy desired \`.prmap\` files into \`Android/data/com.projectreality.mortarcalculator/files/packed_maps/\` and tap **RELOAD MAPS**."
             echo ""
             echo "### Local Web / iOS Offline PWA"
             if [ "$HAS_MAPS" = "true" ]; then

@@ -56,7 +56,7 @@ tools/
   extract-game-data/ # Python stdlib extractor: PR:BF2 install -> data/weapons.toml & data/maps.toml
 data/           # weapons.toml, maps.toml, dod_layers.bin
 web/            # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
-android/        # Gradle 8.14.2 / AGP 8.9.1 wrapper (lite & full flavors, 16 KB aligned)
+android/        # Gradle 8.14.2 / AGP 8.9.1 wrapper (single offline APK, 16 KB aligned)
 docs/           # GAME_DATA.md, EMPLACEMENTS_AUDIT.md, VEHICLE_SIGHTS_AUDIT.md, historical audits, golden_tests.json
 ```
 
@@ -82,7 +82,7 @@ cd web && trunk build --release --public-url ./
 cargo ndk -t arm64-v8a -P 24 clippy --locked -p pr-android -- -D warnings
 RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
   cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release --locked -p pr-android
-cd android && ./gradlew --no-daemon assembleLiteRelease assembleFullRelease
+cd android && ./gradlew --no-daemon assembleRelease
 ```
 
 Desktop UI screenshots require compiling `pr-app` with `--features shots` and passing `--screenshot <PATH>`.
