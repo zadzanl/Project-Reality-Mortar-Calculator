@@ -176,8 +176,10 @@ mod android_impl {
                 for dir in &dirs {
                     let candidate = dir.join(&filename);
                     if candidate.is_file() {
-                        let result = fs::read(&candidate)
-                            .map_err(|e| format!("{}: {e}", candidate.display()));
+                        let result = pr_assets::read_file_capped(
+                            &candidate,
+                            pr_assets::MAX_PACK_BYTES,
+                        );
                         on_done(result);
                         return;
                     }
@@ -227,7 +229,7 @@ mod android_impl {
                 self.last_insets_px = raw;
                 self.last_ppp = ppp;
             }
-            if RESUME_PENDING.swap(false, Ordering::AcqRel) {
+            if !self.inner.is_loading_map() && RESUME_PENDING.swap(false, Ordering::AcqRel) {
                 self.inner.refresh_maps(&ctx);
                 self.inner.reload_active_map(&ctx);
             }
@@ -245,6 +247,8 @@ mod android_impl {
 
     #[unsafe(no_mangle)]
     pub fn android_main(app: AndroidApp) {
+        HAS_PAUSED.store(false, Ordering::Release);
+        RESUME_PENDING.store(false, Ordering::Release);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let persistence_path = app.internal_data_path().map(|p| p.join("state.ron"));
             let provider: Arc<dyn MapProvider> = Arc::new(AndroidMapProvider::new(app.clone()));
