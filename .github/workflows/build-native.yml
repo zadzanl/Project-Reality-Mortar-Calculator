@@ -39,17 +39,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install Linux GUI dev libs
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   fetch-maps:
     name: Fetch Release-Hosted Map Pack
@@ -66,6 +66,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_MAPS_TAG: ${{ inputs.maps_tag }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
           REPO: ${{ github.repository }}
         run: |
           TAG="${INPUT_MAPS_TAG:-$DEFAULT_MAPS_TAG}"
@@ -75,14 +76,21 @@ jobs:
           fi
           echo "maps_tag=${TAG}" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          if gh release download "$TAG" --repo "$REPO" -p "pr-maps-pack.zip" -D dist 2>/dev/null; then
+          IS_RELEASE=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] || [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
+            IS_RELEASE=true
+          fi
+          if gh release download "$TAG" --repo "$REPO" -p "pr-maps-pack.zip" -D dist; then
             ls -lh dist/pr-maps-pack.zip
             echo "has_maps=true" >> "$GITHUB_OUTPUT"
+          elif [ "$IS_RELEASE" = "true" ]; then
+            echo "::error::Failed to download pr-maps-pack.zip from release tag ${TAG} during a release build." >&2
+            exit 1
           else
             echo "::notice::Release tag ${TAG} with pr-maps-pack.zip not found yet; skipping Full APK and Pages map bundle."
             echo "has_maps=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.download.outputs.has_maps == 'true'
         with:
           name: pr-maps-pack
@@ -108,29 +116,19 @@ jobs:
             target: x86_64-unknown-linux-gnu
             archive: pr-mortar-linux-x86_64.tar.gz
             kind: linux
-          - os: macos-15-intel
-            platform: macOS-arm64
-            target: aarch64-apple-darwin
-            archive: pr-mortar-macos-arm64.zip
-            kind: macos
-          - os: macos-15-intel
-            platform: macOS-x86_64
-            target: x86_64-apple-darwin
-            archive: pr-mortar-macos-x86_64.zip
-            kind: macos
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install Linux GUI dev libs
         if: matrix.kind == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
       - name: Build stripped release binary
-        run: cargo build --release -p pr-app --bin pr-mortar --target ${{ matrix.target }}
+        run: cargo build --release --locked -p pr-app --bin pr-mortar --target ${{ matrix.target }}
       - name: Package Windows ZIP
         if: matrix.kind == 'windows'
         shell: powershell
@@ -156,8 +154,41 @@ jobs:
           (or in `~/.local/share/pr-mortar/packed_maps/`), then run `./pr-mortar`.
           EOF
           tar -czf dist/${{ matrix.archive }} -C dist pr-mortar
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-mortar-${{ matrix.platform }}
+          path: dist/${{ matrix.archive }}
+
+  build-macos:
+    name: Build ${{ matrix.platform }}
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            platform: macOS-arm64
+            target: aarch64-apple-darwin
+            archive: pr-mortar-macos-arm64.zip
+          - os: macos-15-intel
+            platform: macOS-x86_64
+            target: x86_64-apple-darwin
+            archive: pr-mortar-macos-x86_64.zip
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build stripped release binary
+        run: cargo build --release --locked -p pr-app --bin pr-mortar --target ${{ matrix.target }}
       - name: Package macOS .app bundle
-        if: matrix.kind == 'macos'
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
@@ -211,7 +242,7 @@ jobs:
           </plist>
           EOF
           (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Mortar Calculator.app" "${{ matrix.archive }}")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-mortar-${{ matrix.platform }}
           path: dist/${{ matrix.archive }}
@@ -223,20 +254,23 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check wasm32 clippy
-        run: cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Install prebuilt Trunk
         run: |
-          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz \
-            | tar -xz -C /usr/local/bin
+          curl -fsSL -o /tmp/trunk.tar.gz \
+            https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797  /tmp/trunk.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/trunk.tar.gz -C /usr/local/bin
+          rm -f /tmp/trunk.tar.gz
           trunk --version
       - name: Build portable offline WASM PWA shell
         working-directory: web
@@ -253,7 +287,7 @@ jobs:
           mkdir -p dist
           (cd web/dist && zip -9 -r ../../dist/pr-mortar-web-pwa.zip .)
           ls -lh dist/pr-mortar-web-pwa.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-mortar-web-pwa
           path: dist/pr-mortar-web-pwa.zip
@@ -265,16 +299,16 @@ jobs:
           rm -f dist/.trunk-lock
       - name: Download release map pack for GitHub Pages
         if: needs.fetch-maps.outputs.has_maps == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: pr-maps-pack
           path: /tmp/maps-pack
       - name: Stage GitHub Pages artifact
         if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
-          unzip -q /tmp/maps-pack/pr-maps-pack.zip -d web/dist
+          unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d web/dist
           test -f web/dist/packed_maps/manifest.json
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         if: needs.fetch-maps.outputs.has_maps == 'true'
         with:
           path: web/dist
@@ -293,7 +327,7 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
 
   build-android:
     name: Build Android arm64-v8a APKs (Lite & Full)
@@ -302,23 +336,26 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install prebuilt cargo-ndk
         run: |
           mkdir -p /tmp/cargo-ndk
-          curl -fsSL https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-musl-v4.1.2.tgz \
-            | tar -xz -C /tmp/cargo-ndk
+          curl -fsSL -o /tmp/cargo-ndk.tgz \
+            https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-musl-v4.1.2.tgz
+          echo "dc148bebbfcd7d5355e9858530d5a69c20ce69cf3268c54b9f63c60cb4c9a966  /tmp/cargo-ndk.tgz" | sha256sum -c -
+          tar -xzf /tmp/cargo-ndk.tgz -C /tmp/cargo-ndk
+          rm -f /tmp/cargo-ndk.tgz
           install -m 0755 "$(find /tmp/cargo-ndk -name cargo-ndk -type f | head -n1)" /usr/local/bin/cargo-ndk
           cargo ndk --version
       - name: Locate Android NDK and build-tools
@@ -328,12 +365,12 @@ jobs:
           echo "Using NDK: $NDK_DIR"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" >/dev/null 2>&1 || true
       - name: Check Android clippy
-        run: cargo ndk -t arm64-v8a -P 24 clippy -p pr-android -- -D warnings
+        run: cargo ndk -t arm64-v8a -P 24 clippy --locked -p pr-android -- -D warnings
       - name: Build 16 KB aligned arm64-v8a libpr_mortar.so
         env:
           RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
         run: |
-          cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release -p pr-android
+          cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release --locked -p pr-android
           SO="android/app/src/main/jniLibs/arm64-v8a/libpr_mortar.so"
           ls -lh "$SO"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
@@ -341,14 +378,14 @@ jobs:
           grep -q "0x4000" /tmp/load_segs.txt
       - name: Download release map pack for Full APK
         if: needs.fetch-maps.outputs.has_maps == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: pr-maps-pack
           path: /tmp/maps-pack
       - name: Extract packed_maps for Full APK
         if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
-          unzip -q /tmp/maps-pack/pr-maps-pack.zip -d .
+          unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d .
           test -f packed_maps/manifest.json
       - name: Assemble signed/unsigned Lite (and Full) release APKs
         env:
@@ -389,7 +426,7 @@ jobs:
             exit 1
           fi
           if [ "$SIGN_COUNT" -eq 4 ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > /tmp/release.keystore
+            (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > /tmp/release.keystore)
             export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
             APK_SUFFIX=""
           elif [ "$IS_RELEASE" = "true" ]; then
@@ -416,22 +453,23 @@ jobs:
             cp "$FULL_APK" "dist/pr-mortar-android-arm64-full${APK_SUFFIX}.apk"
           fi
           ls -lh dist/*.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-mortar-android
           path: dist/*.apk
 
   release:
     name: Publish GitHub Release
-    needs: [fetch-maps, build-desktop, build-wasm, build-android]
+    needs: [fetch-maps, build-desktop, build-macos, build-wasm, build-android]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: pr-mortar-*
           path: release-artifacts
           merge-multiple: true
       - name: Generate SHA-256 checksums
@@ -485,7 +523,7 @@ jobs:
             echo '```'
           } > release-body.md
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
           name: PR Mortar Calculator ${{ steps.tag.outputs.name }}
