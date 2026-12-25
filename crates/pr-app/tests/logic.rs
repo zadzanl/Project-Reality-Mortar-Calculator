@@ -1,0 +1,826 @@
+//! Everything in the app that is not drawing.
+
+use eframe::egui::{pos2, vec2, Rect};
+use pr_app::arsenal::offered;
+use pr_app::cli;
+use pr_app::contours::contour_image;
+use pr_app::fire::{arc_for, radio_call, tilt_hint, MortarGravity, Setup};
+use pr_app::library::load_map;
+use pr_app::mission::{Mission, SalvoTracker, Target, TargetTag, MAX_TARGETS};
+use pr_app::view::{MapView, MAX_ZOOM};
+use pr_assets::MapPack;
+use pr_core::{
+    ArcMode, Heightmap, MapCatalog, MapInfo, NearObstacle, Vec2, WeaponCategory, WeaponProfile,
+    WeaponsConfig, PROJECT_GRAVITY, PR_GAME_GRAVITY,
+};
+
+fn weapon(id: &str) -> WeaponProfile {
+    WeaponsConfig::load_default()
+        .expect("weapons")
+        .by_id(id)
+        .expect(id)
+        .clone()
+}
+
+fn setup(weapon: &WeaponProfile) -> Setup<'_> {
+    Setup {
+        weapon,
+        arc: weapon.default_arc(),
+        mortar_gravity: MortarGravity::Project,
+        pitch_offset_deg: 0.0,
+        near_obstacle: None,
+    }
+}
+
+/// 1 km square, 300 m height range, the same height everywhere (50 m).
+fn flat() -> Heightmap {
+    Heightmap::new(3, 1000.0, 300.0, vec![10_923; 9]).expect("flat")
+}
+
+/// 1 km square rising steadily eastwards from 0 to 100 m.
+fn ramp() -> Heightmap {
+    let data = (0..11 * 11).map(|i| (i % 11) as u16 * 6553).collect();
+    Heightmap::new(11, 1000.0, 100.0, data).expect("ramp")
+}
+
+/// Flat at sea level with a 300 m wall down the middle.
+fn wall() -> Heightmap {
+    let data = (0..11 * 11)
+        .map(|i| if i % 11 == 5 { u16::MAX } else { 0 })
+        .collect();
+    Heightmap::new(11, 1000.0, 300.0, data).expect("wall")
+}
+
+fn target(x: f64, y: f64) -> Target {
+    Target {
+        at: Vec2::new(x, y),
+        offset_m: 0.0,
+        tag: None,
+    }
+}
+
+fn canvas() -> Rect {
+    Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0))
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
+#[test]
+fn a_fitted_view_shows_the_whole_map_in_the_middle() {
+    let view = MapView::fit(1000.0, canvas());
+    let top_left = view.to_screen(canvas(), Vec2::new(0.0, 0.0));
+    let bottom_right = view.to_screen(canvas(), Vec2::new(1000.0, 1000.0));
+    assert_eq!(top_left, pos2(200.0, 50.0));
+    assert_eq!(bottom_right, pos2(800.0, 650.0));
+}
+
+#[test]
+fn zooming_keeps_the_ground_under_the_pointer() {
+    let view = MapView::fit(1000.0, canvas());
+    let anchor = pos2(300.0, 200.0);
+    let before = view.to_world(canvas(), anchor);
+    let after = view
+        .zoomed(canvas(), anchor, 3.0, 1000.0)
+        .to_world(canvas(), anchor);
+    assert!(close(before.x, after.x) && close(before.y, after.y), "{after:?}");
+}
+
+#[test]
+fn zoom_stops_at_sensible_limits() {
+    let view = MapView::fit(1000.0, canvas());
+    let centre = canvas().center();
+    assert_eq!(view.zoomed(canvas(), centre, 1e6, 1000.0).zoom, MAX_ZOOM);
+    assert!(close(view.zoomed(canvas(), centre, 1e-6, 1000.0).zoom, 0.3));
+}
+
+#[test]
+fn panning_carries_the_map_with_the_pointer() {
+    let view = MapView::fit(1000.0, canvas());
+    let spot = Vec2::new(400.0, 400.0);
+    let moved = view.panned(vec2(30.0, -12.0), 1000.0);
+    let shift = moved.to_screen(canvas(), spot) - view.to_screen(canvas(), spot);
+    assert!((shift - vec2(30.0, -12.0)).length() < 0.01, "{shift:?}");
+}
+
+#[test]
+fn aiming_places_the_first_target_then_moves_the_active_one() {
+    let mut mission = Mission::default();
+    mission.aim_at(Vec2::new(1.0, 2.0));
+    mission.aim_at(Vec2::new(3.0, 4.0));
+    assert_eq!(mission.targets, vec![target(3.0, 4.0)]);
+}
+
+#[test]
+fn added_targets_become_active_and_the_list_is_capped() {
+    let mut mission = Mission::default();
+    for n in 0..MAX_TARGETS + 2 {
+        let added = mission.add_target(Vec2::new(n as f64, 0.0));
+        assert_eq!(added, n < MAX_TARGETS);
+    }
+    assert_eq!(mission.targets.len(), MAX_TARGETS);
+    assert_eq!(mission.active, MAX_TARGETS - 1);
+}
+
+#[test]
+fn removing_a_target_keeps_the_same_one_selected() {
+    let mut mission = Mission::default();
+    for x in [10.0, 20.0, 30.0] {
+        mission.add_target(Vec2::new(x, 0.0));
+    }
+    mission.remove(0);
+    assert_eq!(mission.active_target(), Some(&target(30.0, 0.0)));
+    mission.remove(mission.active);
+    assert_eq!(mission.active_target(), Some(&target(20.0, 0.0)));
+    mission.remove(5); // out of range is ignored
+    mission.remove(0);
+    assert_eq!(mission.active_target(), None);
+}
+
+#[test]
+fn a_line_spreads_rounds_evenly_between_the_end_targets() {
+    let mut mission = Mission::default();
+    mission.add_target(Vec2::new(0.0, 100.0));
+    mission.add_target(Vec2::new(400.0, 100.0));
+    mission.line(5);
+    let xs: Vec<f64> = mission.targets.iter().map(|t| t.at.x).collect();
+    assert_eq!(xs, vec![0.0, 100.0, 200.0, 300.0, 400.0]);
+    assert_eq!(mission.active, 0);
+}
+
+#[test]
+fn offered_weapons_follow_the_maps_factions_and_vehicles() {
+    let weapons = WeaponsConfig::load_default().expect("weapons");
+    let maps = MapCatalog::load_default().expect("maps");
+    let info = maps.get("fallujah_west").expect("map");
+    let grenadiers = offered(&weapons.weapons, Some(info), WeaponCategory::Grenadier, false);
+    assert!(!grenadiers.is_empty());
+    assert!(grenadiers
+        .iter()
+        .all(|w| w.factions.iter().any(|f| info.factions.contains(f))));
+    let vehicles = offered(&weapons.weapons, Some(info), WeaponCategory::Vehicle, false);
+    assert!(vehicles.iter().all(|w| info.vehicle_weapons.contains(&w.id)));
+    let every = offered(&weapons.weapons, Some(info), WeaponCategory::Grenadier, true);
+    assert!(every.len() > grenadiers.len());
+}
+
+#[test]
+fn only_mortars_follow_the_gravity_switch() {
+    let mortar = weapon("mortar_m252");
+    let rifle = weapon("gl_m16a4");
+    assert_eq!(setup(&mortar).base_gravity(), PROJECT_GRAVITY);
+    let game = Setup {
+        mortar_gravity: MortarGravity::Game,
+        ..setup(&mortar)
+    };
+    assert_eq!(game.base_gravity(), PR_GAME_GRAVITY);
+    assert_eq!(setup(&rifle).base_gravity(), PR_GAME_GRAVITY);
+}
+
+#[test]
+fn a_shot_due_east_reads_ninety_degrees() {
+    let mortar = weapon("mortar_m252");
+    let shot = setup(&mortar).solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(600.0, 500.0));
+    let solution = shot.solution.as_ref().expect("in range");
+    assert!(close(solution.azimuth_deg, 90.0) && close(solution.distance, 500.0));
+    assert!(close(shot.ground_m, 50.0) && solution.collision.is_none());
+    let call = radio_call(2, "F8-2", &mortar, &shot);
+    assert!(call.starts_with("T2 [F8-2] | AZ 90.0° | EL "), "{call}");
+    assert!(call.contains(" mil (") && call.contains("| D 500 m | TOF "), "{call}");
+}
+
+#[test]
+fn a_ridge_in_the_way_is_called_out() {
+    let rifle = weapon("gl_m16a4");
+    let shot = setup(&rifle).solve(&wall(), Vec2::new(400.0, 500.0), 0.0, &target(600.0, 500.0));
+    let call = radio_call(1, "F8-2", &rifle, &shot);
+    assert!(call.contains("| BLOCKED at "), "{call}");
+    assert!(call.contains("| SIGHT "), "{call}");
+}
+
+#[test]
+fn standing_muzzle_height_clears_a_small_swell_on_flat_ground() {
+    // 1000 m square with a 0.6 m gentle swell at x = 500 m (halfway along a 100 m shot).
+    let swell_u16 = ((0.6 / 100.0) * 65535.0) as u16;
+    let data = (0..101 * 101)
+        .map(|i| if (49..=51).contains(&(i % 101)) { swell_u16 } else { 0 })
+        .collect();
+    let ground = Heightmap::new(101, 1000.0, 100.0, data).expect("swell");
+    let rifle = weapon("gl_m16a4");
+    let shot = setup(&rifle).solve(&ground, Vec2::new(450.0, 500.0), 0.0, &target(550.0, 500.0));
+    let solution = shot.solution.expect("in range");
+    assert!(
+        solution.collision.is_none(),
+        "1.5 m standing muzzle should clear a 0.6 m swell: {:?}",
+        solution.collision
+    );
+}
+
+#[test]
+fn an_impossible_shot_says_why() {
+    let rifle = weapon("gl_m16a4");
+    let shot = setup(&rifle).solve(&flat(), Vec2::new(0.0, 0.0), 0.0, &target(900.0, 900.0));
+    let call = radio_call(1, "M13-3", &rifle, &shot);
+    assert!(call.contains("NO SOLUTION"), "{call}");
+}
+
+#[test]
+fn vehicle_weapons_pick_up_the_slope_they_sit_on() {
+    let hmmwv = weapon("hmmwv_mk_19");
+    let tuned = Setup {
+        pitch_offset_deg: 1.0,
+        ..setup(&hmmwv)
+    };
+    let shot = tuned.solve(&ramp(), Vec2::new(300.0, 500.0), 0.0, &target(400.0, 500.0));
+    let solution = shot.solution.expect("in range");
+    // A 10 % grade is 5.71 degrees, plus the manual degree.
+    assert!(close(solution.chassis_pitch_deg, 6.71), "{}", solution.chassis_pitch_deg);
+}
+
+#[test]
+fn the_arc_choice_is_limited_to_what_the_weapon_allows() {
+    let mortar = weapon("mortar_m252");
+    let rifle = weapon("gl_m16a4");
+    assert_eq!(arc_for(&mortar, Some(ArcMode::Low)), ArcMode::High);
+    assert_eq!(arc_for(&rifle, Some(ArcMode::High)), ArcMode::High);
+    assert_eq!(arc_for(&rifle, None), ArcMode::Low);
+}
+
+#[test]
+fn a_tilted_truck_that_cannot_fire_says_the_ground_is_why() {
+    let technical = weapon("rocket_technical_ub_32_57_mm");
+    // Facing up a 10 % grade, the pods would have to point below their limit.
+    let shot = setup(&technical).solve(&ramp(), Vec2::new(300.0, 500.0), 0.0, &target(390.0, 500.0));
+    assert!(shot.solution.is_err());
+    let hint = tilt_hint(&shot).expect("hint");
+    assert!(hint.contains("tilts your vehicle +6°"), "{hint}");
+
+    let level = setup(&technical).solve(&flat(), Vec2::new(300.0, 500.0), 0.0, &target(310.0, 500.0));
+    assert!(level.solution.is_err());
+    assert_eq!(tilt_hint(&level), None, "flat ground is not to blame");
+}
+
+#[test]
+fn flat_ground_has_no_contour_lines() {
+    let image = contour_image(&flat(), 64, false);
+    assert!(image.pixels().iter().all(|p| p.a() == 0));
+}
+
+#[test]
+fn contour_lines_are_light_over_dark_terrain_and_dark_over_bright() {
+    let line = |on_dark| {
+        let image = contour_image(&ramp(), 200, on_dark);
+        let drawn = image.pixels().iter().copied().find(|p| p.a() > 0);
+        drawn.expect("a line")
+    };
+    assert!(line(true).r() > 0);
+    assert_eq!(line(false).r(), 0);
+}
+
+#[test]
+fn a_slope_gets_a_line_every_five_metres_and_a_heavy_one_every_fifteen() {
+    let image = contour_image(&ramp(), 200, true);
+    let row = &image.pixels()[..200];
+    let lines: Vec<u8> = row.iter().map(|p| p.a()).filter(|&a| a > 0).collect();
+    let heavy = lines.iter().filter(|&&a| a > 150).count();
+    assert!((18..=20).contains(&lines.len()), "{}", lines.len());
+    assert_eq!(heavy, 6, "lines at 15, 30, 45, 60, 75 and 90 m");
+}
+
+#[test]
+fn a_scripted_shot_can_be_given_on_the_command_line() {
+    let line = "--map fallujah_west --weapon gl_m79 --launcher D6-7 --target F8-2 --target G9-5";
+    let args = cli::parse(line.split(' ').map(str::to_owned)).expect("parses");
+    assert_eq!(args.map.as_deref(), Some("fallujah_west"));
+    assert_eq!(args.weapon.as_deref(), Some("gl_m79"));
+    assert_eq!(args.launcher.map(|g| g.to_string()).as_deref(), Some("D6-7"));
+    assert_eq!(args.targets.len(), 2);
+    assert!(!args.compact);
+    let small = cli::parse(["--compact", "--map", "muttrah_city_2"].map(str::to_owned));
+    let small = small.expect("parses");
+    assert!(small.compact && small.map.as_deref() == Some("muttrah_city_2"));
+    for bad in ["--launcher Z99-1", "--nonsense 1", "--map", "--size wide"] {
+        assert!(cli::parse(bad.split(' ').map(str::to_owned)).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_packed_map_loads_with_its_image_and_terrain() {
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp)
+        .encode(&[90; 8 * 8 * 3], 8, 8, image_webp::ColorType::Rgb8)
+        .expect("encodes");
+    let pack = MapPack {
+        resolution: 3,
+        heights: vec![u16::MAX / 2; 9],
+        minimap: webp,
+    };
+    let folder = std::env::temp_dir().join(format!("pr-app-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("tiny.prmap"), pack.encode()).expect("write");
+    let info = MapInfo {
+        size: 1024.0,
+        height_scale: 200.0,
+        resolution: 3,
+        water_level: Some(120.0),
+        factions: Vec::new(),
+        vehicle_weapons: Vec::new(),
+    };
+    let loaded = load_map(&folder, "tiny", &info);
+    let missing = load_map(&folder, "absent", &info);
+    std::fs::remove_dir_all(&folder).expect("cleanup");
+
+    let loaded = loaded.expect("loads");
+    assert_eq!(loaded.minimap.resolution(), [8, 8]);
+    assert!(close(loaded.ground.elevation_at(512.0, 512.0), 120.0), "water level");
+    assert!(missing.is_err());
+}
+
+#[test]
+fn memory_provider_feeds_available_maps_and_async_loader() {
+    use std::sync::Arc;
+    use pr_app::library::{available_maps, Loader};
+    use pr_assets::{MapProvider, MemoryMapProvider};
+
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp)
+        .encode(&[40; 8 * 8 * 3], 8, 8, image_webp::ColorType::Rgb8)
+        .expect("encodes");
+    let pack = MapPack {
+        resolution: 3,
+        heights: vec![10_000; 9],
+        minimap: webp,
+    };
+    let mut mem = MemoryMapProvider::default();
+    mem.insert("fallujah_west", pack.encode());
+    mem.insert("not_in_catalog", pack.encode());
+
+    let catalog = MapCatalog::load_default().expect("catalog");
+    let provider: Arc<dyn MapProvider> = Arc::new(mem);
+    assert_eq!(available_maps(provider.as_ref(), &catalog), vec!["fallujah_west"]);
+
+    let ctx = eframe::egui::Context::default();
+    let mut loader = Loader::default();
+    let info = MapInfo {
+        size: 1024.0,
+        height_scale: 163.84,
+        resolution: 3,
+        water_level: None,
+        factions: Vec::new(),
+        vehicle_weapons: Vec::new(),
+    };
+    loader.start(&ctx, &provider, "fallujah_west".to_owned(), info);
+    let loaded = loader.poll().expect("ready immediately").expect("decodes");
+    assert_eq!(loaded.name, "fallujah_west");
+    assert_eq!(loaded.minimap.resolution(), [8, 8]);
+}
+
+#[test]
+fn grid_picker_walks_column_row_keypad_and_optional_sub() {
+    use pr_app::keypad::{GridPicker, PickerStep, PickerTarget};
+
+    let mut picker = GridPicker::default();
+    assert!(!picker.open);
+    picker.open_for(PickerTarget::Launcher, None);
+    assert!(picker.open);
+    assert_eq!(picker.target, PickerTarget::Launcher);
+    assert_eq!(picker.step, PickerStep::Column);
+    assert_eq!(picker.preview(), "__-_");
+
+    // Invalid inputs are ignored without corrupting state.
+    assert!(picker.pick_column('Z').is_none());
+    assert_eq!(picker.step, PickerStep::Column);
+    assert!(picker.pick_row(0).is_none());
+    assert!(picker.pick_row(14).is_none());
+    assert!(picker.pick_keypad(0).is_none());
+    assert!(picker.pick_keypad(10).is_none());
+
+    // Valid 3-tap sequence advances automatically and yields D6-7.
+    assert!(picker.pick_column('d').is_none());
+    assert_eq!(picker.column, Some('D'));
+    assert_eq!(picker.step, PickerStep::Row);
+    assert!(picker.pick_row(6).is_none());
+    assert_eq!(picker.row, Some(6));
+    assert_eq!(picker.step, PickerStep::Keypad);
+    let grid = picker.pick_keypad(7).expect("D6-7");
+    assert_eq!(grid.to_string(), "D6-7");
+    assert_eq!(picker.preview(), "D6-7");
+
+    // Optional sub-keypad refinement yields D6-7-3 and clears back to D6-7.
+    picker.editing_sub = true;
+    let refined = picker.pick_keypad(3).expect("D6-7-3");
+    assert_eq!(refined.to_string(), "D6-7-3");
+    assert!(!picker.editing_sub);
+    assert_eq!(picker.clear_sub().expect("D6-7").to_string(), "D6-7");
+
+    picker.close();
+    assert!(!picker.open);
+}
+
+#[test]
+fn spotter_correction_shifts_target_relative_to_firing_azimuth() {
+    let mut mission = Mission {
+        launcher: Some(Vec2::new(200.0, 500.0)),
+        ..Mission::default()
+    };
+    // Shooting due East (+X): ADD pushes +X, RIGHT looking East pushes South (+Y).
+    mission.add_target(Vec2::new(500.0, 500.0));
+    assert!(mission.shift_active_relative(50.0, 25.0, 1000.0));
+    let moved = mission.active_target().unwrap().at;
+    assert!(close(moved.x, 550.0) && close(moved.y, 525.0), "{moved:?}");
+
+    // Shooting due North (-Y): DROP pulls South (+Y), LEFT pushes West (-X).
+    mission.targets[0].at = Vec2::new(200.0, 200.0);
+    assert!(mission.shift_active_relative(-40.0, -30.0, 1000.0));
+    let moved = mission.active_target().unwrap().at;
+    assert!(close(moved.x, 170.0) && close(moved.y, 240.0), "{moved:?}");
+
+    // Clamps cleanly to map bounds.
+    assert!(mission.shift_active_relative(5000.0, 0.0, 1000.0));
+    let clamped = mission.active_target().unwrap().at;
+    assert!(clamped.x >= 0.0 && clamped.x <= 1000.0 && clamped.y >= 0.0 && clamped.y <= 1000.0);
+}
+
+#[test]
+fn target_tags_and_splash_spaced_auto_sheaf() {
+    let mut mission = Mission::default();
+    mission.add_target(Vec2::new(100.0, 100.0));
+    mission.toggle_active_tag(TargetTag::Fob);
+    assert_eq!(mission.active_target().unwrap().code(1), "T1 FOB");
+    // Toggling the same tag again clears it.
+    mission.toggle_active_tag(TargetTag::Fob);
+    assert_eq!(mission.active_target().unwrap().code(1), "T1");
+
+    mission.toggle_active_tag(TargetTag::Roof);
+    mission.add_target(Vec2::new(250.0, 100.0));
+    mission.toggle_active_tag(TargetTag::Tow);
+    // 150 m span at 30 m splash spacing -> 6 evenly spaced targets (0, 30, 60, 90, 120, 150).
+    mission.line_by_spacing(30.0);
+    assert_eq!(mission.targets.len(), 6);
+    assert_eq!(mission.targets[0].tag, Some(TargetTag::Roof));
+    assert_eq!(mission.targets[5].tag, Some(TargetTag::Tow));
+    assert_eq!(mission.targets[2].tag, None);
+    assert!(close(mission.targets[3].at.x, 190.0));
+}
+
+#[test]
+fn salvo_tracker_handles_multiple_salvos_and_prunes_after_splash() {
+    let mut tracker = SalvoTracker::default();
+    tracker.fire(10.0, 18.5, "T1 FOB".to_owned());
+    tracker.fire(12.0, 22.0, "T2".to_owned());
+    assert_eq!(tracker.active().len(), 2);
+    assert!(close(tracker.active()[0].remaining_s(20.0), 8.5));
+    assert!(close(tracker.active()[1].remaining_s(20.0), 14.0));
+
+    // At t = 29.5 s, T1 impacted 1 s ago (still within 2 s SPLASH hold).
+    tracker.prune(29.5);
+    assert_eq!(tracker.active().len(), 2);
+    assert!(tracker.active()[0].remaining_s(29.5) < 0.0);
+
+    // At t = 31.0 s, T1 is > 2 s past splash and pruned; T2 remains in flight.
+    tracker.prune(31.0);
+    assert_eq!(tracker.active().len(), 1);
+    assert_eq!(tracker.active()[0].label, "T2");
+}
+
+#[test]
+fn near_obstacle_blocks_low_arc_and_clears_high_arc_with_radio_warning() {
+    let wall_20m = Some(NearObstacle {
+        distance_m: 20.0,
+        height_m: 12.0,
+    });
+    let rifle = weapon("gl_m16a4");
+    let low_setup = Setup {
+        near_obstacle: wall_20m,
+        ..setup(&rifle)
+    };
+    let low_shot = low_setup.solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(300.0, 500.0));
+    let low_obs = low_shot.obstacle.expect("obstacle checked");
+    assert!(!low_obs.clears && low_obs.clearance_m < 0.0, "{low_obs:?}");
+    let call = radio_call(1, "FOB C6-4", &rifle, &low_shot);
+    assert!(call.contains("| OBSTACLE at 20 m"), "{call}");
+
+    let mortar = weapon("mortar_m252");
+    let high_setup = Setup {
+        near_obstacle: wall_20m,
+        ..setup(&mortar)
+    };
+    let high_shot = high_setup.solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(500.0, 500.0));
+    let high_obs = high_shot.obstacle.expect("obstacle checked");
+    assert!(high_obs.clears && high_obs.clearance_m > 30.0, "{high_obs:?}");
+}
+
+#[test]
+fn offered_for_layer_filters_mortars_and_vehicles_by_selected_layer() {
+    use pr_app::arsenal::offered_for_layer;
+    use pr_assets::load_default_dod_catalog;
+
+    let weapons = WeaponsConfig::load_default().expect("weapons");
+    let maps = MapCatalog::load_default().expect("maps");
+    let dod = load_default_dod_catalog().expect("dod");
+
+    // Fallujah West (1 km): no mortars offered when filtering by layer, but Rocket Technical IS offered on INS 64.
+    let fallujah = maps.get("fallujah_west").unwrap();
+    let fallujah_aas = dod.layer("fallujah_west", Some("gpm_cq/64")).unwrap();
+    let fallujah_ins = dod.layer("fallujah_west", Some("gpm_insurgency/64")).unwrap();
+    assert!(offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_aas), WeaponCategory::Mortar, false).is_empty());
+    assert!(offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_aas), WeaponCategory::Rocket, false).is_empty());
+    assert_eq!(
+        offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_ins), WeaponCategory::Rocket, false).len(),
+        1
+    );
+    // Checking "All factions' weapons" restores all 4 mortar profiles.
+    assert_eq!(
+        offered_for_layer(&weapons.weapons, Some(fallujah), Some(fallujah_aas), WeaponCategory::Mortar, true).len(),
+        4
+    );
+}
+
+#[test]
+fn every_layer_offered_weapon_is_available_and_solves_cleanly() {
+    use pr_app::arsenal::{offered_for_layer, CATEGORIES};
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{range_envelope, solve_firing_solution, SolveOptions, Vec3};
+
+    let weapons = WeaponsConfig::load_default().expect("weapons");
+    let maps = MapCatalog::load_default().expect("maps");
+    let dod = load_default_dod_catalog().expect("dod");
+
+    let mut pairs_checked = 0usize;
+    for (map_id, layers) in &dod.maps {
+        let info = maps.get(map_id).expect(map_id);
+        for layer in layers {
+            for (category, _) in CATEGORIES {
+                let list = offered_for_layer(&weapons.weapons, Some(info), Some(layer), category, false);
+                for weapon in &list {
+                    assert!(
+                        layer.is_weapon_available(weapon),
+                        "{map_id} {}: offered unavailable {}",
+                        layer.id,
+                        weapon.id
+                    );
+                }
+                if let Some(first) = list.first() {
+                    let (near, far) = range_envelope(first, PR_GAME_GRAVITY).expect("envelope");
+                    let mid = 0.5 * (near + far);
+                    let sol = solve_firing_solution(
+                        first,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Vec3::new(mid, 0.0, 0.0),
+                        SolveOptions {
+                            arc: first.default_arc(),
+                            base_gravity: PR_GAME_GRAVITY,
+                            ..Default::default()
+                        },
+                    );
+                    assert!(sol.is_ok(), "{map_id} {} {}: {sol:?}", layer.id, first.id);
+                    pairs_checked += 1;
+                }
+            }
+        }
+    }
+    assert!(pairs_checked > 1000, "checked {pairs_checked} layer/category defaults");
+}
+
+#[test]
+fn shot_computes_defilade_and_exposed_direct_los() {
+    let mortar = weapon("mortar_m252");
+    let open = setup(&mortar).solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(700.0, 500.0));
+    assert!(open.los.exposed, "flat ground has direct LOS");
+
+    // 300 m ridge down the middle shields direct LOS while 81 mm mortar sails over it.
+    let shielded = setup(&mortar).solve(&wall(), Vec2::new(100.0, 500.0), 0.0, &target(900.0, 500.0));
+    assert!(!shielded.los.exposed, "ridge must shield launcher in defilade");
+    assert!(
+        shielded.solution.as_ref().is_ok_and(|s| s.collision.is_none()),
+        "high-arc mortar should clear 300 m wall at 800 m"
+    );
+}
+
+#[test]
+fn atgm_radio_call_reports_signed_pitch_and_los_clearance() {
+    let tow = weapon("atgm_tow");
+    let clear = setup(&tow).solve(&flat(), Vec2::new(100.0, 500.0), 0.0, &target(700.0, 500.0));
+    let call = radio_call(1, "F8-2", &tow, &clear);
+    assert!(call.contains("| PITCH +0.0° |"), "{call}");
+    assert!(call.contains("| LOS CLEAR"), "{call}");
+
+    let blocked = setup(&tow).solve(&wall(), Vec2::new(100.0, 500.0), 0.0, &target(900.0, 500.0));
+    let blocked_call = radio_call(1, "H8-2", &tow, &blocked);
+    assert!(blocked_call.contains("| LOS BLOCKED at "), "{blocked_call}");
+}
+
+#[test]
+fn mortar_drum_and_horizon_dial_projection_match_in_game_scales() {
+    use pr_app::dial::{deg_to_y, mil_to_y, pitch_to_y};
+
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 132.0));
+    let center_mil = 1_333.333_333_3;
+
+    // Center mil sits dead-center; 75° aligns identically with 1333.333 mils on 6400-mil tubes.
+    assert!((mil_to_y(rect, center_mil, center_mil) - rect.center().y).abs() < 1e-4);
+    assert!((deg_to_y(rect, center_mil, 75.0) - rect.center().y).abs() < 1e-3);
+    // Ticks increase downward: 1200 above 1300 above 1400.
+    let y1200 = mil_to_y(rect, center_mil, 1200.0);
+    let y1300 = mil_to_y(rect, center_mil, 1300.0);
+    let y1400 = mil_to_y(rect, center_mil, 1400.0);
+    assert!(y1200 < y1300 && y1300 < y1400, "{y1200} {y1300} {y1400}");
+    // 70° == 1244.44 mil and 80° == 1422.22 mil align identically across scales.
+    assert!((deg_to_y(rect, center_mil, 70.0) - mil_to_y(rect, center_mil, 6400.0 * 70.0 / 360.0)).abs() < 1e-3);
+    assert!((deg_to_y(rect, center_mil, 80.0) - mil_to_y(rect, center_mil, 6400.0 * 80.0 / 360.0)).abs() < 1e-3);
+
+    // Horizon viewport maps positive pitch above horizon (smaller screen y).
+    let y_horiz = pitch_to_y(rect, 0.0, 19.0, 0.0);
+    let y_up = pitch_to_y(rect, 0.0, 19.0, 5.0);
+    let y_down = pitch_to_y(rect, 0.0, 19.0, -5.0);
+    assert!(y_up < y_horiz && y_horiz < y_down);
+}
+
+#[test]
+fn prspy_parses_ranks_english_servers_and_matches_maps_and_layers() {
+    use pr_app::prspy::{
+        is_english_server, match_map_and_layer, parse_server_info, rank_servers,
+        select_top_english_server,
+    };
+    use pr_assets::load_default_dod_catalog;
+
+    let fixture = r#"{
+      "servers": [
+        {
+          "serverId": "eng-alliance",
+          "countryFlag": "EU",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [ENG] Alliance EU | OpenBF2 Test | alliance-community.com",
+            "mapname": "Pavlovsk Bay",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "96",
+            "maxplayers": "100",
+            "bf2_mapsize": "32",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "ru-tiktok",
+          "countryFlag": "RU",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [RU]TikTok War | OpenBF2 Test",
+            "mapname": "Beirut",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "98",
+            "maxplayers": "100",
+            "bf2_mapsize": "128",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "br-gaza",
+          "countryFlag": "BR",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [LATINO] REALITYBRASIL.org | Foxtrot",
+            "mapname": "Gaza",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "69",
+            "maxplayers": "100",
+            "bf2_mapsize": "32",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "vg-coop",
+          "countryFlag": "DE",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] VETERANS-GAMING COOP",
+            "mapname": "Pavlovsk Bay",
+            "gametype": "gpm_coop",
+            "gamevariant": "pr",
+            "numplayers": "18",
+            "maxplayers": "42",
+            "bf2_mapsize": "64",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "ar-fallujah",
+          "countryFlag": "SA",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [AR] Arabic Battlefield",
+            "mapname": "Fallujah West",
+            "gametype": "gpm_insurgency",
+            "gamevariant": "pr",
+            "numplayers": "2",
+            "maxplayers": "100",
+            "bf2_mapsize": "128",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "gg-asad",
+          "countryFlag": "x1",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [LATAMSQUAD] GunGame",
+            "mapname": "Asad Khal",
+            "gametype": "gpm_gungame",
+            "gamevariant": "pr",
+            "numplayers": "5",
+            "maxplayers": "100",
+            "bf2_mapsize": "16",
+            "password": "0"
+          }
+        },
+        {
+          "serverId": "locked-eng",
+          "countryFlag": "US",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [ENG] Private Event",
+            "mapname": "Muttrah City",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "99",
+            "maxplayers": "100",
+            "bf2_mapsize": "64",
+            "password": "1"
+          }
+        },
+        {
+          "serverId": "custom-map",
+          "countryFlag": "EU",
+          "properties": {
+            "hostname": "[PR v1.9.0.1] [ENG] Test Map",
+            "mapname": "Nonexistent Custom Map",
+            "gametype": "gpm_cq",
+            "gamevariant": "pr",
+            "numplayers": "1",
+            "maxplayers": "100",
+            "bf2_mapsize": "64",
+            "password": "0"
+          }
+        }
+      ]
+    }"#;
+
+    let servers = parse_server_info(fixture).expect("parses PRSPY fixture");
+    assert_eq!(servers.len(), 8);
+
+    // Top English server must skip locked (99), Russian (98), Co-Op (18), GunGame (5) and pick Alliance EU (96).
+    let top = select_top_english_server(&servers, false).expect("top english");
+    assert_eq!(top.id, "eng-alliance");
+    assert_eq!(
+        top.clean_name(),
+        "[ENG] Alliance EU | OpenBF2 Test | alliance-community.com"
+    );
+    assert!(is_english_server(top));
+    assert!(!is_english_server(&servers[1])); // [RU]
+    assert!(!is_english_server(&servers[2])); // [LATINO]
+    assert!(!is_english_server(&servers[4])); // [AR]
+
+    // Co-Op excluded by default, included when toggled on.
+    assert!(rank_servers(&servers, false).iter().all(|s| !s.is_coop() && !s.is_gungame() && !s.passworded));
+    assert!(rank_servers(&servers, true).iter().any(|s| s.id == "vg-coop"));
+
+    // Deterministic map + layer matching across exact names, `_2` variants, aliases, and unknown maps.
+    let catalog = MapCatalog::load_default().expect("maps.toml");
+    let dod = load_default_dod_catalog().expect("dod_layers.bin");
+    let all_maps: Vec<String> = catalog.maps.keys().cloned().collect();
+
+    let m_pavlovsk = match_map_and_layer(top, &all_maps, &catalog, &dod).expect("pavlovsk");
+    assert_eq!(m_pavlovsk.map_id, "pavlovsk_bay");
+    assert_eq!(m_pavlovsk.layer_id.as_deref(), Some("gpm_cq/32"));
+
+    let m_beirut = match_map_and_layer(&servers[1], &all_maps, &catalog, &dod).expect("beirut");
+    assert_eq!(m_beirut.map_id, "beirut");
+    assert_eq!(m_beirut.layer_id.as_deref(), Some("gpm_cq/128"));
+
+    let m_gaza = match_map_and_layer(&servers[2], &all_maps, &catalog, &dod).expect("gaza");
+    assert_eq!(m_gaza.map_id, "gaza_2");
+    assert_eq!(m_gaza.layer_id.as_deref(), Some("gpm_cq/32"));
+
+    let m_fallujah = match_map_and_layer(&servers[4], &all_maps, &catalog, &dod).expect("fallujah");
+    assert_eq!(m_fallujah.map_id, "fallujah_west");
+    assert_eq!(m_fallujah.layer_id.as_deref(), Some("gpm_insurgency/128"));
+
+    // Irregular display names & `- BETA` suffix resolve cleanly.
+    for (display, expected_id) in [
+        ("Al Basrah", "albasrah_2"),
+        ("Muttrah City", "muttrah_city_2"),
+        ("Korengal Valley", "korengal"),
+        ("Road to Damascus - BETA", "road_to_damascus"),
+        ("Adak - BETA", "adak"),
+        ("Kafr Halab", "kafar_halab"),
+        ("Operation Barracuda", "op_barracuda"),
+        ("Route E-106", "route"),
+        ("Tad Sae Offensive", "tad_sae"),
+    ] {
+        let mut probe = top.clone();
+        probe.map_name = display.to_owned();
+        let matched = match_map_and_layer(&probe, &all_maps, &catalog, &dod)
+            .unwrap_or_else(|| panic!("failed to match {display}"));
+        assert_eq!(matched.map_id, expected_id, "{display}");
+    }
+
+    // Unknown custom map returns None cleanly.
+    assert!(match_map_and_layer(&servers[7], &all_maps, &catalog, &dod).is_none());
+}

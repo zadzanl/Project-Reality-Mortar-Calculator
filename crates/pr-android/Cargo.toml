@@ -1,0 +1,21 @@
+[package]
+name = "pr-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Android NativeActivity entry point and AssetManager map provider for PR Mortar Calculator"
+publish = false
+
+[lib]
+name = "pr_mortar"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+eframe = { version = "0.38", default-features = false, features = [
+    "android-native-activity",
+    "glow",
+    "persistence",
+] }
+pr-app = { path = "../pr-app" }
+pr-assets = { path = "../pr-assets" }

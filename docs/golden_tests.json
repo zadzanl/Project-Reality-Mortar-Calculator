@@ -1,0 +1,843 @@
+{
+  "schema_version": "1.0",
+  "generated_from": {
+    "source_modules": [
+      "calculator/static/js/ballistics.js",
+      "calculator/static/js/coordinates.js",
+      "calculator/static/js/heightmap.js"
+    ],
+    "constants": {
+      "GRAVITY": 14.86,
+      "PROJECTILE_VELOCITY": 148.64,
+      "MAX_ELEVATION_ANGLE": 1.5533430342749535,
+      "MILS_PER_CIRCLE": 6400,
+      "DEGREES_PER_CIRCLE": 360,
+      "RADIANS_PER_CIRCLE": 6.283185307179586
+    },
+    "tolerances": {
+      "distance_m": 0.0001,
+      "azimuth_deg": 0.0001,
+      "height_delta_m": 0.0001,
+      "elevation_rad": 0.000001,
+      "elevation_mils": 0.0001,
+      "elevation_deg": 0.0001,
+      "time_of_flight_s": 0.0001
+    }
+  },
+  "ballistics_tests": [
+    {
+      "id": "ballistics_01_flat_short_100m_east",
+      "category": "short_range",
+      "description": "100m due East on flat terrain (high steep angle ~88 deg)",
+      "mortar": {
+        "x": 1000,
+        "y": 1000,
+        "z": 50
+      },
+      "target": {
+        "x": 1100,
+        "y": 1000,
+        "z": 50
+      },
+      "expected": {
+        "distance": 100,
+        "azimuth": 90,
+        "heightDelta": 0,
+        "elevationRadians": 1.5371416517118834,
+        "elevationMils": 1565.7196294552755,
+        "elevationDegrees": 88.07172915685925,
+        "timeOfFlight": 19.99405522901305,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_02_flat_345_triangle_500m",
+      "category": "mid_range",
+      "description": "3-4-5 right triangle (dx=300, dy=400, D=500m) flat terrain",
+      "mortar": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "target": {
+        "x": 300,
+        "y": 400,
+        "z": 0
+      },
+      "expected": {
+        "distance": 500,
+        "azimuth": 143.13010235415598,
+        "heightDelta": 0,
+        "elevationRadians": 1.3993075645436588,
+        "elevationMils": 1425.3229811392298,
+        "elevationDegrees": 80.17441768908168,
+        "timeOfFlight": 19.71194066219421,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_03_flat_600m_due_north",
+      "category": "cardinal_north",
+      "description": "600m due North (negative dy, Azimuth = 0 deg)",
+      "mortar": {
+        "x": 1000,
+        "y": 1000,
+        "z": 25
+      },
+      "target": {
+        "x": 1000,
+        "y": 400,
+        "z": 25
+      },
+      "expected": {
+        "distance": 600,
+        "azimuth": 0,
+        "heightDelta": 0,
+        "elevationRadians": 1.363098907719246,
+        "elevationMils": 1388.4411461547602,
+        "elevationDegrees": 78.09981447120526,
+        "timeOfFlight": 19.575434225672005,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_04_flat_800m_due_west",
+      "category": "cardinal_west",
+      "description": "800m due West (negative dx, Azimuth = 270 deg)",
+      "mortar": {
+        "x": 1500,
+        "y": 1000,
+        "z": 40
+      },
+      "target": {
+        "x": 700,
+        "y": 1000,
+        "z": 40
+      },
+      "expected": {
+        "distance": 800,
+        "azimuth": 270,
+        "heightDelta": 0,
+        "elevationRadians": 1.2867244788079633,
+        "elevationMils": 1310.6467916776326,
+        "elevationDegrees": 73.72388203186684,
+        "timeOfFlight": 19.203611740341135,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_05_flat_1200m_southwest",
+      "category": "long_range",
+      "description": "1200m South-West diagonal (Azimuth = 225 deg)",
+      "mortar": {
+        "x": 1500,
+        "y": 500,
+        "z": 10
+      },
+      "target": {
+        "x": 651.471862576143,
+        "y": 1348.528137423857,
+        "z": 10
+      },
+      "expected": {
+        "distance": 1200,
+        "azimuth": 225,
+        "heightDelta": 0,
+        "elevationRadians": 1.1011824113803688,
+        "elevationMils": 1121.6551937090476,
+        "elevationDegrees": 63.09310464613392,
+        "timeOfFlight": 17.839662253362675,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_06_flat_near_max_1480m",
+      "category": "max_range",
+      "description": "1480m due South on flat ground (just under v^2/g = 1486.80m)",
+      "mortar": {
+        "x": 1000,
+        "y": 200,
+        "z": 0
+      },
+      "target": {
+        "x": 1000,
+        "y": 1680,
+        "z": 0
+      },
+      "expected": {
+        "distance": 1480,
+        "azimuth": 180,
+        "heightDelta": 0,
+        "elevationRadians": 0.8332371828994217,
+        "elevationMils": 848.7284251290154,
+        "elevationDegrees": 47.74097391350712,
+        "timeOfFlight": 14.806228394194896,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_07_flat_razor_max_1486m",
+      "category": "max_range_edge",
+      "description": "1486m due North on flat ground (0.8m inside discriminant limit)",
+      "mortar": {
+        "x": 500,
+        "y": 1800,
+        "z": 100
+      },
+      "target": {
+        "x": 500,
+        "y": 314,
+        "z": 100
+      },
+      "expected": {
+        "distance": 1486,
+        "azimuth": 0,
+        "heightDelta": 0,
+        "elevationRadians": 0.8018022632948616,
+        "elevationMils": 816.7090789481381,
+        "elevationDegrees": 45.93988569083277,
+        "timeOfFlight": 14.376080179741752,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_08_flat_out_of_range_1500m",
+      "category": "out_of_range",
+      "description": "1500m on flat ground (exceeds v^2/g = 1486.80m, discriminant < 0)",
+      "mortar": {
+        "x": 0,
+        "y": 0,
+        "z": 100
+      },
+      "target": {
+        "x": 1500,
+        "y": 0,
+        "z": 100
+      },
+      "expected": {
+        "distance": 1500,
+        "azimuth": 90,
+        "heightDelta": 0,
+        "elevationRadians": null,
+        "elevationMils": null,
+        "elevationDegrees": null,
+        "timeOfFlight": null,
+        "valid": false,
+        "status": "UNREACHABLE",
+        "message": "TARGET UNREACHABLE - Reduce distance or elevation difference"
+      }
+    },
+    {
+      "id": "ballistics_09_uphill_moderate_900m_plus80m",
+      "category": "elevation_uphill",
+      "description": "900m firing uphill (+80m elevation gain)",
+      "mortar": {
+        "x": 500,
+        "y": 500,
+        "z": 20
+      },
+      "target": {
+        "x": 1400,
+        "y": 500,
+        "z": 100
+      },
+      "expected": {
+        "distance": 900,
+        "azimuth": 90,
+        "heightDelta": 80,
+        "elevationRadians": 1.2333499456846297,
+        "elevationMils": 1256.2799386741085,
+        "elevationDegrees": 70.6657465504186,
+        "timeOfFlight": 18.288401196186307,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_10_downhill_extended_1550m_minus150m",
+      "category": "elevation_downhill",
+      "description": "1550m firing downhill (-150m) - valid beyond 1500m because range is angle/discriminant-limited, not capped at 1500m",
+      "mortar": {
+        "x": 200,
+        "y": 200,
+        "z": 200
+      },
+      "target": {
+        "x": 1750,
+        "y": 200,
+        "z": 50
+      },
+      "expected": {
+        "distance": 1550,
+        "azimuth": 90,
+        "heightDelta": -150,
+        "elevationRadians": 0.9092764267488435,
+        "elevationMils": 926.1813629056903,
+        "elevationDegrees": 52.097701663445086,
+        "timeOfFlight": 16.974757239343425,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "ballistics_11_extreme_uphill_warning_plus250m",
+      "category": "extreme_elevation",
+      "description": "1000m uphill (+250m) triggers EXTREME_ELEVATION warning while remaining valid",
+      "mortar": {
+        "x": 500,
+        "y": 500,
+        "z": 10
+      },
+      "target": {
+        "x": 1500,
+        "y": 500,
+        "z": 260
+      },
+      "expected": {
+        "distance": 1000,
+        "azimuth": 90,
+        "heightDelta": 250,
+        "elevationRadians": 1.1390260269855068,
+        "elevationMils": 1160.2023840324223,
+        "elevationDegrees": 65.26138410182375,
+        "timeOfFlight": 16.07645661730516,
+        "valid": true,
+        "status": "EXTREME_ELEVATION",
+        "message": "WARNING - Extreme elevation difference (250m) may reduce accuracy"
+      }
+    },
+    {
+      "id": "ballistics_12_extreme_downhill_warning_minus250m",
+      "category": "extreme_elevation",
+      "description": "1000m downhill (-250m) triggers EXTREME_ELEVATION warning while remaining valid",
+      "mortar": {
+        "x": 500,
+        "y": 500,
+        "z": 280
+      },
+      "target": {
+        "x": 1500,
+        "y": 500,
+        "z": 30
+      },
+      "expected": {
+        "distance": 1000,
+        "azimuth": 90,
+        "heightDelta": -250,
+        "elevationRadians": 1.237097491398052,
+        "elevationMils": 1260.097157392534,
+        "elevationDegrees": 70.88046510333004,
+        "timeOfFlight": 20.539973592224754,
+        "valid": true,
+        "status": "EXTREME_ELEVATION",
+        "message": "WARNING - Extreme elevation difference (-250m) may reduce accuracy"
+      }
+    },
+    {
+      "id": "ballistics_13_too_close_half_meter",
+      "category": "edge_too_close",
+      "description": "0.5m separation triggers TOO_CLOSE (< 1m)",
+      "mortar": {
+        "x": 1000,
+        "y": 1000,
+        "z": 50
+      },
+      "target": {
+        "x": 1000.5,
+        "y": 1000,
+        "z": 50
+      },
+      "expected": {
+        "distance": 0.5,
+        "azimuth": 90,
+        "heightDelta": 0,
+        "elevationRadians": null,
+        "elevationMils": null,
+        "elevationDegrees": null,
+        "timeOfFlight": null,
+        "valid": false,
+        "status": "TOO_CLOSE",
+        "message": "ERROR - Mortar and target positions too close (< 1m)"
+      }
+    },
+    {
+      "id": "ballistics_14_too_steep_30m_exceeds_89deg",
+      "category": "edge_max_angle",
+      "description": "30m flat shot requires >89 deg elevation; calculateElevationAngle returns null so validateFiringSolution returns UNREACHABLE (ANGLE_TOO_HIGH is dead code in legacy JS)",
+      "mortar": {
+        "x": 1000,
+        "y": 1000,
+        "z": 50
+      },
+      "target": {
+        "x": 1030,
+        "y": 1000,
+        "z": 50
+      },
+      "expected": {
+        "distance": 30,
+        "azimuth": 90,
+        "heightDelta": 0,
+        "elevationRadians": null,
+        "elevationMils": null,
+        "elevationDegrees": null,
+        "timeOfFlight": null,
+        "valid": false,
+        "status": "UNREACHABLE",
+        "message": "TARGET UNREACHABLE - Shot geometry impossible"
+      }
+    },
+    {
+      "id": "ballistics_15_unreachable_steep_uphill",
+      "category": "out_of_range_uphill",
+      "description": "1200m uphill (+400m) has negative discriminant -> UNREACHABLE",
+      "mortar": {
+        "x": 500,
+        "y": 500,
+        "z": 10
+      },
+      "target": {
+        "x": 1700,
+        "y": 500,
+        "z": 410
+      },
+      "expected": {
+        "distance": 1200,
+        "azimuth": 90,
+        "heightDelta": 400,
+        "elevationRadians": null,
+        "elevationMils": null,
+        "elevationDegrees": null,
+        "timeOfFlight": null,
+        "valid": false,
+        "status": "UNREACHABLE",
+        "message": "TARGET UNREACHABLE - Reduce distance or elevation difference"
+      }
+    },
+    {
+      "id": "ballistics_16_building_height_offset",
+      "category": "building_offset",
+      "description": "750m shot with +12.5m target building offset (5 floors x 2.5m)",
+      "mortar": {
+        "x": 400,
+        "y": 1200,
+        "z": 40
+      },
+      "target": {
+        "x": 1000,
+        "y": 750,
+        "z": 67.5
+      },
+      "targetHeightOffset": 12.5,
+      "targetBaseZ": 55,
+      "expected": {
+        "distance": 750,
+        "azimuth": 53.13010235415598,
+        "heightDelta": 27.5,
+        "elevationRadians": 1.3034617898525105,
+        "elevationMils": 1327.6952767131925,
+        "elevationDegrees": 74.68285931511708,
+        "timeOfFlight": 19.100990391214328,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    }
+  ],
+  "coordinate_tests": [
+    {
+      "id": "coord_01_2km_center_D6_5",
+      "gridRef": "D6-5",
+      "mapSize": 2048,
+      "expected": {
+        "parsed": {
+          "column": "D",
+          "row": 6,
+          "keypad": 5
+        },
+        "gridScale": 157.53846153846155,
+        "xy": {
+          "x": 551.3846153846155,
+          "y": 866.4615384615386
+        },
+        "reverseXyToGrid": {
+          "column": "D",
+          "row": 6,
+          "keypad": 5,
+          "gridRef": "D6-5"
+        }
+      }
+    },
+    {
+      "id": "coord_02_1km_nato_Delta_6_7",
+      "gridRef": "Delta 6-7",
+      "mapSize": 1024,
+      "expected": {
+        "parsed": {
+          "column": "D",
+          "row": 6,
+          "keypad": 7
+        },
+        "gridScale": 78.76923076923077,
+        "xy": {
+          "x": 236.30769230769232,
+          "y": 393.84615384615387
+        },
+        "reverseXyToGrid": {
+          "column": "D",
+          "row": 6,
+          "keypad": 7,
+          "gridRef": "D6-7"
+        }
+      }
+    },
+    {
+      "id": "coord_03_4km_kpad_A1_kpad9",
+      "gridRef": "A1-kpad9",
+      "mapSize": 4096,
+      "expected": {
+        "parsed": {
+          "column": "A",
+          "row": 1,
+          "keypad": 9
+        },
+        "gridScale": 315.0769230769231,
+        "xy": {
+          "x": 315.0769230769231,
+          "y": 0
+        },
+        "reverseXyToGrid": {
+          "column": "B",
+          "row": 1,
+          "keypad": 7,
+          "gridRef": "B1-7"
+        }
+      }
+    },
+    {
+      "id": "coord_04_2km_corner_M13_3",
+      "gridRef": "M13-3",
+      "mapSize": 2048,
+      "expected": {
+        "parsed": {
+          "column": "M",
+          "row": 13,
+          "keypad": 3
+        },
+        "gridScale": 157.53846153846155,
+        "xy": {
+          "x": 2048,
+          "y": 2048
+        },
+        "reverseXyToGrid": {
+          "error": "X coordinate 2048 is out of map bounds (0-2048m)"
+        }
+      }
+    }
+  ],
+  "map_pipeline_tests": [
+    {
+      "id": "map_01_korengal_d3_to_g6",
+      "mapName": "korengal",
+      "mortarRef": "D3-5",
+      "targetRef": "G6-5",
+      "note": "2km mountainous map, live heightmap.js Y-flipped elevation",
+      "mapMetadata": {
+        "map_size": 2048,
+        "height_scale": 300,
+        "grid_scale": 157.53846153846155,
+        "heightmap_resolution": 1025
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 551.3846153846155,
+          "y": 393.84615384615387,
+          "z": 53.70370320209232
+        },
+        "target": {
+          "x": 1024,
+          "y": 866.4615384615386,
+          "z": 28.603623430815002
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 144.44148593980458,
+        "targetZ": 24.98230540345435
+      },
+      "expected": {
+        "distance": 668.3790867092536,
+        "azimuth": 135,
+        "heightDelta": -25.10007977127732,
+        "elevationRadians": 1.3398699878453009,
+        "elevationMils": 1364.780362662767,
+        "elevationDegrees": 76.76889539978065,
+        "timeOfFlight": 19.646287954670562,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "map_02_korengal_reciprocal",
+      "mapName": "korengal",
+      "mortarRef": "G6-5",
+      "targetRef": "D3-5",
+      "note": "Reciprocal of map_01: equal distance, negated heightDelta, azimuth + 180 deg",
+      "mapMetadata": {
+        "map_size": 2048,
+        "height_scale": 300,
+        "grid_scale": 157.53846153846155,
+        "heightmap_resolution": 1025
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 1024,
+          "y": 866.4615384615386,
+          "z": 28.603623430815002
+        },
+        "target": {
+          "x": 551.3846153846155,
+          "y": 393.84615384615387,
+          "z": 53.70370320209232
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 24.98230540345435,
+        "targetZ": 144.44148593980458
+      },
+      "expected": {
+        "distance": 668.3790867092536,
+        "azimuth": 315,
+        "heightDelta": 25.10007977127732,
+        "elevationRadians": 1.3353801832076848,
+        "elevationMils": 1360.2070852125685,
+        "elevationDegrees": 76.51164854320699,
+        "timeOfFlight": 19.278349084351703,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "map_03_muttrah_city_2_urban",
+      "mapName": "muttrah_city_2",
+      "mortarRef": "D6-7",
+      "targetRef": "H9-3",
+      "note": "2km coastal/urban map with non-center keypads (7 and 3)",
+      "mapMetadata": {
+        "map_size": 2048,
+        "height_scale": 300,
+        "grid_scale": 157.53846153846155,
+        "heightmap_resolution": 1025
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 472.61538461538464,
+          "y": 787.6923076923077,
+          "z": 45.777065690089266
+        },
+        "target": {
+          "x": 1260.3076923076924,
+          "y": 1417.8461538461538,
+          "z": 45.777065690089266
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 32.546951965231095,
+        "targetZ": 0
+      },
+      "expected": {
+        "distance": 1008.7383414048056,
+        "azimuth": 128.65980825409008,
+        "heightDelta": 0,
+        "elevationRadians": 1.197962359225933,
+        "elevationMils": 1220.2344390965507,
+        "elevationDegrees": 68.63818719918098,
+        "timeOfFlight": 18.630989654445365,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "map_04_burning_sands_flat",
+      "mapName": "burning_sands",
+      "mortarRef": "C4-5",
+      "targetRef": "J9-5",
+      "note": "2km flat desert control map",
+      "mapMetadata": {
+        "map_size": 2048,
+        "height_scale": 300,
+        "grid_scale": 157.53846153846155,
+        "heightmap_resolution": 1025
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 393.84615384615387,
+          "y": 551.3846153846155,
+          "z": 172.38754484594926
+        },
+        "target": {
+          "x": 1496.6153846153845,
+          "y": 1339.076923076923,
+          "z": 127.7958342870222
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 132.19287042517138,
+        "targetZ": 132.7953399488868
+      },
+      "expected": {
+        "distance": 1355.1970882233306,
+        "azimuth": 125.53767779197437,
+        "heightDelta": -44.59171055892706,
+        "elevationRadians": 1.0184052435906477,
+        "elevationMils": 1037.339062964207,
+        "elevationDegrees": 58.350322291736646,
+        "timeOfFlight": 17.375434655458463,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "map_05_vadso_city_mid",
+      "mapName": "vadso_city",
+      "mortarRef": "E5-5",
+      "targetRef": "H8-5",
+      "note": "2km urban map mid-range engagement",
+      "mapMetadata": {
+        "map_size": 2048,
+        "height_scale": 300,
+        "grid_scale": 157.53846153846155,
+        "heightmap_resolution": 1025
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 708.9230769230769,
+          "y": 708.9230769230769,
+          "z": 0
+        },
+        "target": {
+          "x": 1181.5384615384617,
+          "y": 1181.5384615384617,
+          "z": 82.42279860393498
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 120.3766721156724,
+        "targetZ": 0
+      },
+      "expected": {
+        "distance": 668.3790867092537,
+        "azimuth": 135,
+        "heightDelta": 82.42279860393498,
+        "elevationRadians": 1.3297725836911025,
+        "elevationMils": 1354.4952312481282,
+        "elevationDegrees": 76.19035675770722,
+        "timeOfFlight": 18.838242060645968,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    },
+    {
+      "id": "map_06_vadso_city_out_of_range",
+      "mapName": "vadso_city",
+      "mortarRef": "A1-5",
+      "targetRef": "M13-5",
+      "note": "2km corner-to-corner out-of-range",
+      "mapMetadata": {
+        "map_size": 2048,
+        "height_scale": 300,
+        "grid_scale": 157.53846153846155,
+        "heightmap_resolution": 1025
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 78.76923076923077,
+          "y": 78.76923076923077,
+          "z": 0
+        },
+        "target": {
+          "x": 1969.2307692307693,
+          "y": 1969.2307692307693,
+          "z": 196.72653349784196
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 138.48672939117856,
+        "targetZ": 0
+      },
+      "expected": {
+        "distance": 2673.516346837014,
+        "azimuth": 135,
+        "heightDelta": 196.72653349784196,
+        "elevationRadians": null,
+        "elevationMils": null,
+        "elevationDegrees": null,
+        "timeOfFlight": null,
+        "valid": false,
+        "status": "UNREACHABLE",
+        "message": "TARGET UNREACHABLE - Reduce distance or elevation difference"
+      }
+    },
+    {
+      "id": "map_07_test_bootcamp_4km_meta",
+      "mapName": "test_bootcamp",
+      "mortarRef": "D6-5",
+      "targetRef": "F8-5",
+      "note": "513x513 map stored with map_size=4096 in metadata.json; note legacy test_integration.js skips Y-flip while live heightmap.js applies Y-flip",
+      "mapMetadata": {
+        "map_size": 4096,
+        "height_scale": 300,
+        "grid_scale": 315.0769230769231,
+        "heightmap_resolution": 513
+      },
+      "resolvedPositions": {
+        "mortar": {
+          "x": 1102.769230769231,
+          "y": 1732.9230769230771,
+          "z": 45.777065690089266
+        },
+        "target": {
+          "x": 1732.9230769230771,
+          "y": 2363.0769230769233,
+          "z": 45.777065690089266
+        }
+      },
+      "legacyNoFlipReference": {
+        "mortarZ": 37.504797788615555,
+        "targetZ": 36.36530098420691
+      },
+      "expected": {
+        "distance": 891.1721156123381,
+        "azimuth": 135,
+        "heightDelta": 0,
+        "elevationRadians": 1.2494273339980237,
+        "elevationMils": 1272.6562319354493,
+        "elevationDegrees": 71.58691304636903,
+        "timeOfFlight": 18.98118574893596,
+        "valid": true,
+        "status": "OK",
+        "message": "Firing solution valid"
+      }
+    }
+  ]
+}

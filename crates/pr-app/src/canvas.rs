@@ -1,0 +1,576 @@
+//! The map: placing and dragging pins, panning, zooming, and BF5 toolbars.
+
+use eframe::egui::{vec2, Align2, FontId, PointerButton, Pos2, Rect, Response, Sense, Ui};
+use pr_core::Vec2;
+
+use crate::app::CalcApp;
+use crate::fire::Shot;
+use crate::mission::MAX_TARGETS;
+use crate::theme;
+use crate::view::MapView;
+
+/// How close (points) the pointer must be to a pin to grab it.
+const GRAB_RADIUS_DESKTOP: f32 = 14.0;
+const GRAB_RADIUS_TOUCH: f32 = 22.0;
+
+/// What a plain click or tap on the map does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClickMode {
+    /// Taps do not move pins; dragging always pans the map.
+    Pan,
+    /// Plain click/tap sets the active target.
+    #[default]
+    Target,
+    /// Plain click/tap adds a new target (`T2`, `T3`, ...).
+    AddTarget,
+    /// Plain click/tap sets the launcher/shooter position.
+    Shooter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grab {
+    Map,
+    Shooter,
+    Target(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct CanvasState {
+    pub view: Option<MapView>,
+    pub rect: Option<Rect>,
+    pub mode: ClickMode,
+    /// When enabled, draws a fixed center crosshair for precision building drops.
+    pub crosshair: bool,
+    grab: Option<Grab>,
+}
+
+impl CanvasState {
+    /// A new map starts fitted to the window.
+    pub(crate) fn reset(&mut self) {
+        self.view = None;
+        self.grab = None;
+    }
+}
+
+fn on_map(spot: Vec2, size: f64) -> Vec2 {
+    Vec2::new(spot.x.clamp(0.0, size), spot.y.clamp(0.0, size))
+}
+
+impl CalcApp {
+    /// Desktop BF5 top map toolbar (sharp 0px monochrome tiles, white inversion when active).
+    pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
+        const H: f32 = 26.0;
+        let colours = theme::palette(self.settings.dark);
+        ui.horizontal_wrapped(|ui| {
+            let mode = &mut self.canvas.mode;
+            if ui
+                .add(theme::tile(
+                    *mode == ClickMode::Target,
+                    "TARGET",
+                    colours,
+                    vec2(62.0, H),
+                ))
+                .on_hover_text("Move active target")
+                .clicked()
+            {
+                *mode = ClickMode::Target;
+            }
+            if ui
+                .add(theme::tile(
+                    *mode == ClickMode::AddTarget,
+                    "+ TARGET",
+                    colours,
+                    vec2(72.0, H),
+                ))
+                .on_hover_text("Add target (Ctrl+click)")
+                .clicked()
+            {
+                *mode = ClickMode::AddTarget;
+            }
+            if ui
+                .add(theme::tile(
+                    *mode == ClickMode::Shooter,
+                    "SHOOTER",
+                    colours,
+                    vec2(68.0, H),
+                ))
+                .on_hover_text("Place shooter (Shift+click)")
+                .clicked()
+            {
+                *mode = ClickMode::Shooter;
+            }
+            if ui
+                .add(theme::tile(
+                    *mode == ClickMode::Pan,
+                    "PAN",
+                    colours,
+                    vec2(44.0, H),
+                ))
+                .on_hover_text("Lock pins while panning")
+                .clicked()
+            {
+                *mode = ClickMode::Pan;
+            }
+            if ui
+                .add(theme::tile(
+                    self.canvas.crosshair,
+                    "RETICLE",
+                    colours,
+                    vec2(66.0, H),
+                ))
+                .on_hover_text("Center-screen crosshair drop mode (R)")
+                .clicked()
+            {
+                self.canvas.crosshair = !self.canvas.crosshair;
+            }
+            if self.canvas.crosshair {
+                if ui
+                    .add(theme::action("DROP YOU", vec2(74.0, H)))
+                    .on_hover_text("Drop shooter at center reticle")
+                    .clicked()
+                {
+                    self.drop_launcher_at_center();
+                }
+                let t_label = format!("DROP T{}", self.mission.active + 1);
+                if ui
+                    .add(theme::action(&t_label, vec2(66.0, H)))
+                    .on_hover_text("Drop active target at center reticle")
+                    .clicked()
+                {
+                    self.drop_target_at_center();
+                }
+            }
+            ui.separator();
+            if ui
+                .add(theme::action("FIT", vec2(38.0, H)))
+                .on_hover_text("Whole map (F)")
+                .clicked()
+            {
+                self.canvas.view = None;
+            }
+            if ui
+                .add(theme::tile(self.settings.grid, "GRID", colours, vec2(48.0, H)))
+                .on_hover_text("Grid lines (G)")
+                .clicked()
+            {
+                self.settings.grid = !self.settings.grid;
+            }
+            if ui
+                .add(theme::tile(
+                    self.settings.grid_labels,
+                    "LABELS",
+                    colours,
+                    vec2(58.0, H),
+                ))
+                .on_hover_text("Viewport-edge A-M / 1-13 ticks (L)")
+                .clicked()
+            {
+                self.settings.grid_labels = !self.settings.grid_labels;
+            }
+            if ui
+                .add(theme::tile(self.settings.dod, "DOD", colours, vec2(44.0, H)))
+                .on_hover_text("Dome of Death restricted zones (D)")
+                .clicked()
+            {
+                self.settings.dod = !self.settings.dod;
+            }
+            if ui
+                .add(theme::tile(
+                    self.settings.emplacements,
+                    "STATIC",
+                    colours,
+                    vec2(56.0, H),
+                ))
+                .on_hover_text("Map-spawned static emplacements (E)")
+                .clicked()
+            {
+                self.settings.emplacements = !self.settings.emplacements;
+            }
+            if ui
+                .add(theme::tile(
+                    self.settings.contours,
+                    "CONTOURS",
+                    colours,
+                    vec2(78.0, H),
+                ))
+                .on_hover_text("Elevation contours (C)")
+                .clicked()
+            {
+                self.settings.contours = !self.settings.contours;
+            }
+            if ui
+                .add(theme::tile(
+                    self.settings.park_ring,
+                    "PARK RING",
+                    colours,
+                    vec2(82.0, H),
+                ))
+                .on_hover_text("Fire-From Ring: lock max elevation and drive to ring (P)")
+                .clicked()
+            {
+                self.settings.park_ring = !self.settings.park_ring;
+            }
+        });
+    }
+
+    /// One-thumb mobile Tap Mode bar (`>= 40 pt` touch targets, BF5 white inversion).
+    pub(crate) fn mobile_tap_bar(&mut self, ui: &mut Ui) {
+        const H: f32 = 40.0;
+        let colours = theme::palette(self.settings.dark);
+        ui.horizontal(|ui| {
+            if self.canvas.crosshair {
+                if ui
+                    .add(theme::tile(true, "LOCK", colours, vec2(52.0, H)))
+                    .clicked()
+                {
+                    self.canvas.crosshair = false;
+                }
+                if ui.add(theme::action("DROP YOU", vec2(88.0, H))).clicked() {
+                    self.drop_launcher_at_center();
+                }
+                let t_label = format!("DROP T{}", self.mission.active + 1);
+                if ui.add(theme::action(&t_label, vec2(80.0, H))).clicked() {
+                    self.drop_target_at_center();
+                }
+                if ui.add(theme::action("FIT", vec2(44.0, H))).clicked() {
+                    self.canvas.view = None;
+                }
+                return;
+            }
+            let mode = &mut self.canvas.mode;
+            if ui
+                .add(theme::tile(*mode == ClickMode::Pan, "PAN", colours, vec2(46.0, H)))
+                .clicked()
+            {
+                *mode = ClickMode::Pan;
+            }
+            if ui
+                .add(theme::tile(
+                    *mode == ClickMode::Shooter,
+                    "LAUNCHER",
+                    colours,
+                    vec2(82.0, H),
+                ))
+                .clicked()
+            {
+                *mode = ClickMode::Shooter;
+            }
+            let target_active = matches!(*mode, ClickMode::Target | ClickMode::AddTarget);
+            if ui
+                .add(theme::tile(target_active, "TARGET", colours, vec2(72.0, H)))
+                .clicked()
+            {
+                *mode = ClickMode::Target;
+            }
+            if ui
+                .add(theme::tile(false, "LOCK", colours, vec2(52.0, H)))
+                .clicked()
+            {
+                self.canvas.crosshair = true;
+            }
+            if ui.add(theme::action("FIT", vec2(40.0, H))).clicked() {
+                self.canvas.view = None;
+            }
+        });
+    }
+
+    pub(crate) fn map_canvas(&mut self, ui: &mut Ui, shots: &[Shot], narrow: bool) {
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.canvas.rect = Some(rect);
+        let Some(size) = self.map.as_ref().map(|m| m.info.size) else {
+            self.empty_canvas(ui, rect);
+            return;
+        };
+        let grab_radius = if narrow {
+            GRAB_RADIUS_TOUCH
+        } else {
+            GRAB_RADIUS_DESKTOP
+        };
+        let view = self
+            .canvas
+            .view
+            .unwrap_or_else(|| MapView::fit(size, rect));
+        // If a dropdown popup is open (or was just dismissed by this tap), consume
+        // the pointer interaction without placing/dragging pins or panning underneath.
+        let popup_active = self.popup_was_open || eframe::egui::Popup::is_any_open(ui.ctx());
+        let view = if popup_active {
+            self.canvas.grab = None;
+            view
+        } else {
+            let view = Self::zoom(ui, &response, rect, view, size);
+            let view = self.drag(ui, &response, rect, view, size, grab_radius);
+            self.clicks(ui, &response, rect, view, size, grab_radius);
+            view
+        };
+        self.canvas.view = Some(view);
+        self.paint_map(
+            ui,
+            rect,
+            view,
+            shots,
+            if popup_active {
+                None
+            } else {
+                response.hover_pos()
+            },
+        );
+    }
+
+    fn empty_canvas(&mut self, ui: &mut Ui, rect: Rect) {
+        let text = if self.loader.is_loading() {
+            format!(
+                "LOADING {}...",
+                self.settings
+                    .map
+                    .as_deref()
+                    .unwrap_or("MAP")
+                    .to_ascii_uppercase()
+            )
+        } else {
+            #[cfg(target_os = "android")]
+            {
+                let folder = self.provider.as_deref().map_or_else(
+                    || "Android/data/com.projectreality.mortarcalculator/files/packed_maps".to_owned(),
+                    pr_assets::MapProvider::describe,
+                );
+                format!(
+                    "NO MAP PACKS FOUND\n\nCopy .prmap files into:\n{folder}\n\nThen tap RELOAD MAPS."
+                )
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            {
+                let data_hint = crate::library::default_user_maps_dir()
+                    .map(|dir| format!("\nor in {}", dir.display()))
+                    .unwrap_or_default();
+                format!(
+                    "NO MAP PACKS FOUND\n\nPut .prmap files in \"packed_maps\" or \"maps\" next to the binary{data_hint},\n\
+                     or start with --maps <folder>."
+                )
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                "NO MAP PACKS AVAILABLE\n\nServe packed_maps/manifest.json and *.prmap alongside index.html.".to_owned()
+            }
+        };
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(15.0),
+            theme::palette(self.settings.dark).muted,
+        );
+        if !self.loader.is_loading() && self.provider.is_some() {
+            let btn_rect =
+                Rect::from_center_size(rect.center() + vec2(0.0, 92.0), vec2(148.0, 42.0));
+            if ui
+                .put(btn_rect, theme::action("RELOAD MAPS", vec2(148.0, 42.0)))
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.refresh_maps(&ctx);
+            }
+        }
+    }
+
+    fn zoom(ui: &Ui, response: &Response, rect: Rect, view: MapView, size: f64) -> MapView {
+        let (scroll, pinch, interact) = ui.input(|i| {
+            (
+                i.smooth_scroll_delta().y,
+                i.zoom_delta(),
+                i.pointer.interact_pos(),
+            )
+        });
+        let hover = response.hover_pos();
+        // Mouse wheel only zooms while hovering the map; touch pinch works without hover.
+        let wheel = if hover.is_some() { scroll } else { 0.0 };
+        let factor = f64::from((wheel / 240.0).exp() * pinch);
+        if (factor - 1.0).abs() < 1e-6 {
+            return view;
+        }
+        let anchor = hover.or(interact).unwrap_or_else(|| rect.center());
+        view.zoomed(rect, anchor, factor, size)
+    }
+
+    /// The pin under `at`; the selected target wins where pins overlap.
+    fn pin_at(&self, rect: Rect, view: MapView, at: Pos2, radius: f32) -> Option<Grab> {
+        let near = |spot: Vec2| view.to_screen(rect, spot).distance(at) <= radius;
+        let mission = &self.mission;
+        if mission.active_target().is_some_and(|t| near(t.at)) {
+            return Some(Grab::Target(mission.active));
+        }
+        if mission.launcher.is_some_and(near) {
+            return Some(Grab::Shooter);
+        }
+        mission
+            .targets
+            .iter()
+            .position(|t| near(t.at))
+            .map(Grab::Target)
+    }
+
+    fn drag(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        rect: Rect,
+        view: MapView,
+        size: f64,
+        grab_radius: f32,
+    ) -> MapView {
+        if response.drag_started_by(PointerButton::Primary) {
+            if self.canvas.crosshair || self.canvas.mode == ClickMode::Pan {
+                // In Pan or Crosshair-Lock mode, dragging never accidentally moves a pin.
+                self.canvas.grab = Some(Grab::Map);
+            } else {
+                let origin = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or(response.interact_pointer_pos());
+                self.canvas.grab =
+                    origin.map(|at| self.pin_at(rect, view, at, grab_radius).unwrap_or(Grab::Map));
+            }
+        }
+        let mut view = view;
+        if response.dragged() {
+            match (self.canvas.grab, response.interact_pointer_pos()) {
+                (Some(Grab::Map) | None, _) => view = view.panned(response.drag_delta(), size),
+                (Some(grab), Some(pointer)) => {
+                    self.move_pin(grab, on_map(view.to_world(rect, pointer), size));
+                }
+                (Some(_), None) => {}
+            }
+        }
+        if response.drag_stopped() {
+            self.canvas.grab = None;
+        }
+        view
+    }
+
+    /// Closest visible static emplacement pin under `at`.
+    pub(crate) fn emplacement_at(
+        &self,
+        rect: Rect,
+        view: MapView,
+        at: Pos2,
+        radius: f32,
+    ) -> Option<usize> {
+        if !self.settings.emplacements {
+            return None;
+        }
+        let map = self.map.as_ref()?;
+        let layer = self.active_dod_layer()?;
+        let size = map.info.size;
+        layer
+            .emplacements
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, emp)| {
+                let d = view.to_screen(rect, emp.map_xy(size)).distance(at);
+                (d <= radius).then_some((idx, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx)
+    }
+
+    pub(crate) fn hovered_emplacement_note(
+        &self,
+        rect: Rect,
+        view: MapView,
+        at: Pos2,
+    ) -> Option<String> {
+        let idx = self.emplacement_at(rect, view, at, GRAB_RADIUS_DESKTOP)?;
+        let emp = self.active_dod_layer()?.emplacements.get(idx)?;
+        let name = self
+            .weapons
+            .by_id(&emp.weapon_id)
+            .map_or(emp.weapon_id.as_str(), |w| w.name.as_str());
+        let cue = if self.mission.launcher.is_none()
+            || matches!(self.canvas.mode, ClickMode::Shooter | ClickMode::Pan)
+        {
+            "CLICK TO SNAP"
+        } else {
+            "SHIFT+CLICK SNAP"
+        };
+        Some(format!(
+            "{} ({:.0}°) · {cue}",
+            name.to_ascii_uppercase(),
+            emp.yaw_deg
+        ))
+    }
+
+    fn move_pin(&mut self, grab: Grab, spot: Vec2) {
+        match grab {
+            Grab::Shooter => {
+                self.mission.launcher = Some(spot);
+                self.snapped = None;
+            }
+            Grab::Target(index) => {
+                if let Some(target) = self.mission.targets.get_mut(index) {
+                    target.at = spot;
+                    self.mission.active = index;
+                }
+            }
+            Grab::Map => {}
+        }
+    }
+
+    fn clicks(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        rect: Rect,
+        view: MapView,
+        size: f64,
+        grab_radius: f32,
+    ) {
+        let Some(pointer) = response.interact_pointer_pos() else {
+            return;
+        };
+        if response.secondary_clicked() {
+            if let Some(Grab::Target(index)) = self.pin_at(rect, view, pointer, grab_radius) {
+                self.mission.remove(index);
+            }
+            return;
+        }
+        let spot = view.to_world(rect, pointer);
+        let inside = (0.0..=size).contains(&spot.x) && (0.0..=size).contains(&spot.y);
+        if !response.clicked() || !inside {
+            return;
+        }
+        let modifiers = ui.input(|i| i.modifiers);
+        if !self.canvas.crosshair && !modifiers.command {
+            let can_snap = modifiers.shift
+                || matches!(self.canvas.mode, ClickMode::Shooter | ClickMode::Pan)
+                || self.mission.launcher.is_none();
+            if can_snap {
+                if let Some(emp_idx) = self.emplacement_at(rect, view, pointer, grab_radius) {
+                    self.snap_to_emplacement(emp_idx);
+                    return;
+                }
+            }
+        }
+        if (self.canvas.crosshair || self.canvas.mode == ClickMode::Pan)
+            && !modifiers.shift
+            && !modifiers.command
+        {
+            if let Some(Grab::Target(index)) = self.pin_at(rect, view, pointer, grab_radius) {
+                self.mission.active = index;
+            }
+            return;
+        }
+        let shooter = modifiers.shift
+            || (self.canvas.mode == ClickMode::Shooter && !modifiers.command);
+        if shooter {
+            self.mission.launcher = Some(spot);
+            self.snapped = None;
+        } else if modifiers.command || self.canvas.mode == ClickMode::AddTarget {
+            if !self.mission.add_target(spot) {
+                self.message = Some(format!("At most {MAX_TARGETS} targets."));
+            }
+        } else if let Some(Grab::Target(index)) = self.pin_at(rect, view, pointer, grab_radius) {
+            self.mission.active = index;
+        } else {
+            self.mission.aim_at(spot);
+        }
+    }
+}

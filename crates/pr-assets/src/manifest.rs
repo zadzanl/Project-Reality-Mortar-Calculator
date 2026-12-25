@@ -1,0 +1,68 @@
+//! Lightweight JSON index (`packed_maps/manifest.json`) for static web hosts
+//! and offline PWA caching.
+
+use serde::{Deserialize, Serialize};
+
+pub const MANIFEST_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapManifestEntry {
+    /// Catalog map ID (matches `data/maps.toml` and `<id>.prmap`).
+    pub id: String,
+    /// Display title (e.g. `"Muttrah City 2"`).
+    pub name: String,
+    /// Map edge length in meters (e.g. `2048`).
+    pub size: u32,
+    /// Packed `.prmap` file size in bytes.
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapManifest {
+    pub version: u32,
+    pub maps: Vec<MapManifestEntry>,
+}
+
+impl MapManifest {
+    pub fn new(mut maps: Vec<MapManifestEntry>) -> Self {
+        maps.sort_by(|a, b| a.id.cmp(&b.id));
+        Self {
+            version: MANIFEST_VERSION,
+            maps,
+        }
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let mut manifest: Self =
+            serde_json::from_str(text).map_err(|e| format!("invalid map manifest: {e}"))?;
+        if manifest.version != MANIFEST_VERSION {
+            return Err(format!(
+                "unsupported map manifest version {}",
+                manifest.version
+            ));
+        }
+        manifest.maps.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(manifest)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("manifest serialize: {e}"))
+    }
+
+    pub fn map_ids(&self) -> Vec<String> {
+        self.maps.iter().map(|entry| entry.id.clone()).collect()
+    }
+}
+
+/// Format `fallujah_west` as `Fallujah West`.
+pub fn pretty_map_name(id: &str) -> String {
+    id.split('_')
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(letters).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

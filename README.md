@@ -1,165 +1,95 @@
-# Project Reality Mortar Calculator
+# PR Mortar Calculator
 
-Calculate accurate firing solutions for mortars in Project Reality: BF2. Takes into account height deltas automatically. Support Project Reality: BF2 v1.9 (March 2026)
+Ultra-lightweight, offline-first native indirect-fire calculator for **Project Reality: BF2** written in **Rust** (`egui` / `eframe` on `glow`). Ships from a single codebase for **Windows**, **Linux**, **macOS**, **Android (`arm64-v8a`)**, and **Local Web / iOS (Offline WASM PWA)**.
 
-**Now available for Android!** See [ANDROID.md](ANDROID.md) for building the mobile app.
+## Highlights
 
-![preview.png](calculator/preview.png)
+- **70 PR:BF2 v1.9.0.1 `.tweak`-verified weapons:** Deployable Mortars (`M252`, `2B14-1 Podnos`, `PP-87`, Insurgent), Man-Handled Grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`, etc.), Vehicle AGL/GMGs (`Mk 19`, `L134A1`, `BMP-2M AG-30`, Fennek, RIB), `UB-32-57` Rocket Technical, SACLOS ATGMs (`TOW`, `Kornet`, `MILAN`, `HJ-8`, `Konkurs`, `Shturm`, `Malyutka`, `HJ-73C`), and 28 map-spawned Static Emplacements (`ZiS-3`, `PaK 40`, `ZPU-4`, `ZU-23-2`, `8.8 cm FlaK 18`, `SPG-9`, `M167 VADS`, `Rh 202`, bunker MGs).
+- **Exact PR ballistics:** Closed-form linear drag (`k = drag / (32 * mass)`), calibrated range-sight advice, terrain obstruction & direct-LOS raycasts, vehicle chassis slope compensation, reverse-solved **Fire-From Ring (`PARK RING`)** parking contours, dispersion ellipse + splash ring, and 16-bit bilinear heightmap sampling (both legacy `14.86` and PR game-table `14.73` mortar gravity).
+- **82 maps / 727 layers (`64.6 KB` bundled):** Per-layer Dome of Death (DOD) polygons (`D`), layer weapon availability warnings, and **1,293** map-spawned static emplacement pins (`E`) with 1-click snapping, `HE/AP` (`FRAG/HEAT`) ammo switcher, and horizontal traverse cone warnings.
+- **4 Procedural In-Game Sights (`dial.rs`):** Mortar `BARREL ELEVATION` 6400-mil/degree drum + `DEFLECTION` tape, `+100m` ladder zeroing sight, FOV-scaled optic reticle hold-over, and UB-32 timed `Hold S → Hold W` + roll warning.
+- **84 PR 1.9 maps packed into 92.75 MB** (down from 351 MB): custom `.prmap` archive format (WebP minimap + lossless 2D-predictor deflate `u16` heightmap) with runtime contours and single-active-map memory management.
+- **Battlefield V–inspired Deploy-Map HUD & PRSPY Sync:** Cold smoked glass (`#080B0E`), `0px` corners, bundled SIL-OFL `Jost` + `Barlow Semi Condensed` typography, multi-target fire missions (`T1..T12`) with tactical tags + barrage / auto-sheaf, `28×` zoom + center-reticle placement (`R`), Spotter Correction pad, near-obstacle check, live multi-salvo `FIRED` countdown timer, 1-tap **PRSPY `LIVE`** server sync, desktop `--compact` overlay, and `< 720 pt` mobile bottom-sheet + touch Grid/Keypad picker.
 
-## Features
+## Verified `v2.0.0` Release Footprint
 
-- Visual map representation with satellite/overview imagery
-- Automatic elevation detection from heightmaps
-- Firing solutions in Mils and Degrees
-- Support for all 84 Project Reality maps (as of 20/11/2025)
-- Completely offline operation
-- **Android app** - Use on mobile devices without internet
+| Target | Artifact Size | Notes |
+| --- | --- | --- |
+| **Windows (`x86_64`)** | **2.90 MB** ZIP (`5.98 MB` `.exe`) | Single native binary; auto-discovers `packed_maps/` |
+| **Linux (`x86_64`)** | **3.58 MB** `.tar.gz` | Built on `ubuntu-22.04` (glibc 2.35+) |
+| **macOS (`arm64` / `x86_64`)** | **5.18 MB** / **5.45 MB** `.zip` | Native `.app` bundles |
+| **Web / iOS Offline PWA** | **1.48 MB** gzipped (`3.53 MB` raw) | Two-tier Service Worker caches each `.prmap` on demand |
+| **Android Lite APK (`arm64-v8a`)** | **5.33 MB** | Signed, 16 KB page aligned (`minSdk 24`, `targetSdk 35`) |
+| **Android Full Offline APK** | **98.09 MB** | All 84 `.prmap` files bundled uncompressed (down from 359 MB) |
+| **Release Map Pack (`pr-maps-pack.zip`)** | **92.77 MB** | Hosted separately under release tag `maps-v1.9.0.1` |
 
-## Platform Support
+## Workspace Layout
 
-- **Desktop/Web**: Windows, Linux, macOS (via Python + Flask)
-- **Android**: Version 6.0+ (API 23+) - See [ANDROID.md](ANDROID.md)
-- **iOS**: Not yet supported
-
-## Requirements
-
-- Project Reality: BF2
-- This repository cloned (shallow clone recommended)
-- Python dependencies installed
-    - Python 3.8 or newer
-    - Flask 2.3+ and Werkzeug 2.3+ (auto-installed on first run)
-- Modern web browser (Chrome, Firefox, Edge)
-
-## **IMPORTANT: Shallow Clone Highly Recommended**
-
-**DO NOT perform a full clone of this repository** - it's over 10GB due to (zipped) map files.
-
-Use shallow clone command instead:
-```bash
-git clone --depth 3 https://github.com/zadzanl/Project_Reality-Mortar-Calculator
+```text
+├── crates/
+│   ├── pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, terrain raycast
+│   ├── pr-assets/      # .prmap codec, manifest.json, MapProvider (Desktop / Memory / WASM fetch)
+│   ├── pr-app/         # Shared egui/eframe BF5 HUD (Desktop + Mobile + WASM)
+│   └── pr-android/     # Android NativeActivity cdylib (libpr_mortar.so) + AssetManager
+├── tools/
+│   ├── pack-maps/      # Maintainer CLI: extracted maps -> packed_maps/*.prmap + manifest.json
+│   └── extract-game-data/ # Maintainer script extracting weapons.toml & maps.toml from PR:BF2
+├── data/               # Calibrated PR:BF2 v1.9.0.1 weapons.toml, maps.toml & dod_layers.bin
+├── web/                # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
+├── android/            # Minimal Gradle 8.14 / AGP 8.9 wrapper (lite & full flavors, 16 KB aligned)
+└── docs/               # AUDIT.md, PRD.md, PLAN.md, GAME_DATA.md, golden_tests.json
 ```
 
-This fetch only the 3 latest commits.
+## Map Packs (Release-Hosted)
 
-Note: When performing whole history clone, some older commits in `raw_map_data/` may still contain large files that haven't been cleaned.
+To keep Git clones tiny (a few megabytes), `packed_maps/` is kept out of Git and distributed as `pr-maps-pack.zip` on the `maps-v1.9.0.1` GitHub Release.
 
-## Installation
+- **Users:** Download `pr-maps-pack.zip` from Releases and extract `packed_maps/` next to the binary or into your OS app-data directory:
+  - Windows: `%APPDATA%\pr-mortar\packed_maps\`
+  - Linux: `~/.local/share/pr-mortar/packed_maps/`
+  - macOS: `~/Library/Application Support/pr-mortar/packed_maps/`
+  - Android Lite APK: `Android/data/com.projectreality.mortarcalculator/files/packed_maps/`
+- **Maintainers (re-packing future PR map updates):**
+  ```sh
+  cargo run --release -p pack-maps -- --input <extracted_maps_dir> --out packed_maps
+  ```
 
-### Option 1: Download Portable Executable
+## Building from Source
 
-**No Python installation required!**
+### Desktop (Windows / Linux / macOS)
+```sh
+cargo build --release -p pr-app --bin pr-mortar
+./target/release/pr-mortar
+```
+Pass `--maps <DIR>` to override automatic `packed_maps/` discovery.
 
-1. Go to [Releases](https://github.com/zadzanl/Project_Reality-Mortar-Calculator/releases)
+### Local Web / iOS Offline PWA (WASM)
+Requires `rustup target add wasm32-unknown-unknown` and `trunk`:
+```sh
+cd web
+trunk build --release --public-url ./
+```
+Place `packed_maps/` inside `web/dist/packed_maps/` and serve `web/dist/` via any static HTTP server (e.g. `python3 -m http.server`). On iOS Safari, choose **Share → Add to Home Screen** for fullscreen offline play. For GitHub Pages on this repository, pass `--public-url /Project-Reality-Mortar-Calculator/` (configured automatically in `.github/workflows/build-native.yml`).
 
-2. Download for your platform:
-   - **Windows:** `PR-Mortar-Calculator-Windows.zip`
-   - **Linux:** `PR-Mortar-Calculator-Linux.tar.gz`
+### Android (`arm64-v8a`, 16 KB Aligned)
+Requires Android SDK (`platforms;android-35`, `build-tools;35.0.1`), NDK, JDK 17+, `rustup target add aarch64-linux-android`, and `cargo-ndk`:
+```sh
+RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release -p pr-android
 
-3. Extract and run:
-   - **Windows:** Double-click `PR-Mortar-Calculator.exe`
-   - **Linux:** `./PR-Mortar-Calculator/PR-Mortar-Calculator`
+cd android
+./gradlew --no-daemon assembleLiteRelease assembleFullRelease
+```
+To sign release APKs locally or in CI, export `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (or set `ANDROID_KEYSTORE_BASE64` + the three password/alias secrets in GitHub Actions).
 
-4. Browser opens automatically!
-
-### Option 2: Run from Source
-
-**For developers or advanced users:**
-
-### 1. Clone the repository:
-```bash
-git clone --depth 3 https://github.com/zadzanl/Project_Reality-Mortar-Calculator
-cd Project_Reality-Mortar-Calculator
+## Testing & Verification
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown -- -D warnings
 ```
 
-### 2. Install Python dependencies (optional - auto-installed):
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Run the calculator:
-```bash
-run.bat         # Windows
-./run.sh        # Linux/Mac
-```
-
-The calculator will open automatically at `http://localhost:8080` (if the port is unused).
-
-### Option 3: Android App
-
-**Build from source or use pre-built APK:**
-
-See detailed instructions in [ANDROID.md](ANDROID.md) for:
-- Building the Android APK locally or via GitHub Actions
-- Installing on your device
-- Requirements and troubleshooting
-
-Quick local build:
-```bash
-./build-android.sh       # Linux/Mac
-build-android.bat        # Windows
-```
-
-Or use GitHub Actions (in the Actions tab → Build Android APK workflow)
-
-The APK will be at: `android/app/build/outputs/apk/debug/pr-mortar-calc-debug.apk`
-
-## Usage
-
-1. Select a map from the dropdown menu
-2. Click "Load Map"
-3. Choose mortar position using shift + click
-4. Move target position pointer using
-5. Click "Calculate Firing Solution" (or not, as it should be done automatically)
-6. Read elevation in Mils (used in game) and Degrees (secondary)
-
-## Updating Map List
-
-### Steps:
-
-1. Collect map files from your PR:BF2 installation using [collect_maps.py](processor/collect_maps.py):
-   ```bash
-   python processor/collect_maps.py
-   ```
-
-2. Process the maps (convert heightmaps to JSON):
-   - Option A: Open and run `processor/process_maps.ipynb` in Jupyter Notebook
-   - Option B: Run via command line:
-     ```bash
-     jupyter nbconvert --to notebook --execute --inplace processor\process_maps.ipynb
-     ```
-
-3. Verify processing by checking `processor/collection_report.txt`
-
-4. Restart the calculator - new maps should be available (large map may show wrong grid scale)
-
-## Project Structure
-
-- `/calculator/` - Web application and Flask server
-- `/processed_maps/` - Heightmap data (JSON) and minimap images (PNG) for all maps
-- `/processor/` - Tools for processing new maps (heightmaps + minimaps)
-- `/raw_map_data/` - Original map files from game (server.zip + client.zip)
-- `run.bat` / `run.sh` - Launch scripts
-
-## Documentation
-
-- [calculator/README.md](calculator/README.md) - Frontend documentation
-- [processor/README.md](processor/README.md) - Map processing guide
-- [openspec/project.md](openspec/project.md) - Technical context
-
-## License
-
-MIT License - See [LICENSE](LICENSE) file
-
-## Credits
-
-- Previous mortar calculator projects:
-  - [BiNoops's Mortar Calculator](https://github.com/BiNoopsGITHUB/PRBF2-Mortar-Calculator)
-  - [Shemich's Mortar Calculator](https://github.com/Shemich/project-reality-mortar-calculator)
-  - [Other Project Reality mortar calculators on GitHub](https://github.com/search?q=project%20reality%20mortar&type=repositories)
-
-- Community:
-  - PRID and the Project Reality community for the motivation (how inaccurately we shoot the mortar), feedback, and tests
-  - All community members and developers who discussed and answered mortar mechanics and physics
-
-- Development
-  - GitHub Copilot for UI implementation assistance
+## Credits & Origin
+- Created by **Zaki Sutrisno** ([zadzanl/Project-Reality-Mortar-Calculator](https://github.com/zadzanl/Project-Reality-Mortar-Calculator)) and contributors; the v2.0 native Rust rewrite preserves all 27 v1.x mortar/grid/map parity vectors in `docs/golden_tests.json`.
+- Bundled `Jost` and `Barlow Semi Condensed` fonts are licensed under the SIL Open Font License 1.1.
+- Released under the [MIT License](LICENSE).

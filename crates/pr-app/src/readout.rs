@@ -1,0 +1,788 @@
+//! BF5 monochrome firing-solution telemetry: stark white hero numerals,
+//! cool-grey uppercase micro-labels, 1px hairlines, and crimson warnings.
+
+use eframe::egui::{
+    vec2, Align, Color32, Context, Frame, Grid, Label, Layout, Margin, RichText, Stroke, Ui,
+};
+use pr_core::{
+    calculate_azimuth, xy_to_grid, FiringSolution, ParkStatus, ParkingDelta, SightSetting,
+    SolutionError, SolutionWarning, Vec2, WeaponAvailability, WeaponCategory, WeaponProfile,
+};
+
+use crate::app::CalcApp;
+use crate::fire::{elevation_text, radio_call, tilt_hint, Shot};
+use crate::theme::{self, semibold_family, Palette};
+
+fn big_number(ui: &mut Ui, title: &str, value: String, other: String, colours: &Palette) {
+    ui.label(
+        RichText::new(title)
+            .family(semibold_family())
+            .size(10.5)
+            .color(colours.muted),
+    );
+    ui.label(
+        RichText::new(value.to_ascii_uppercase())
+            .monospace()
+            .size(32.0)
+            .color(colours.text),
+    );
+    ui.label(
+        RichText::new(other.to_ascii_uppercase())
+            .monospace()
+            .size(12.5)
+            .color(colours.muted),
+    );
+}
+
+fn headline(ui: &mut Ui, weapon: &WeaponProfile, solution: &FiringSolution, colours: &Palette) {
+    let (elevation, other) = elevation_text(weapon, solution);
+    let pitch_title = if weapon.is_guided() {
+        "LOS PITCH"
+    } else {
+        "ELEVATION"
+    };
+    ui.columns(2, |columns| {
+        big_number(
+            &mut columns[0],
+            "AZIMUTH",
+            format!("{:.1}°", solution.azimuth_deg),
+            format!("{:.0} MIL", solution.azimuth_mils),
+            colours,
+        );
+        big_number(&mut columns[1], pitch_title, elevation, other, colours);
+    });
+}
+
+/// Which range-sight picture gives the barrel the angle it needs.
+fn sight_advice(sight: SightSetting) -> String {
+    let marks = match (sight.lower, sight.upper) {
+        (Some(low), Some(high)) if low == high => format!("ON {low} M MARK"),
+        (Some(low), Some(high)) => format!("BETWEEN {low} AND {high} M"),
+        (Some(low), None) => format!("PAST {low} M MARK"),
+        (None, Some(high)) => format!("SHORT OF {high} M MARK"),
+        (None, None) => "NO MARKS".to_owned(),
+    };
+    format!("SIGHT {:.0} M  |  {marks}", sight.equivalent_range_m)
+}
+
+fn compact_error(error: &SolutionError) -> String {
+    match error {
+        SolutionError::OutOfRangeMin {
+            distance,
+            min_distance,
+        } => format!("TOO CLOSE · {distance:.0}M (MIN {min_distance:.0}M)"),
+        SolutionError::OutOfRangeMax {
+            distance,
+            height_delta,
+        } => format!("{distance:.0}M ({height_delta:+.0}M)"),
+        SolutionError::AngleTooHigh {
+            required_deg,
+            max_deg,
+        } => format!("{required_deg:.1}° > MAX {max_deg:.1}°"),
+        SolutionError::AngleTooLow {
+            required_deg,
+            min_deg,
+        } => format!("{required_deg:.1}° < MIN {min_deg:.1}°"),
+        SolutionError::InvalidCoordinate(msg) => msg.to_ascii_uppercase(),
+    }
+}
+
+fn blocked_banner(ui: &mut Ui, text: &str, colours: &Palette) {
+    Frame::NONE
+        .fill(colours.danger)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new(text)
+                    .family(semibold_family())
+                    .size(12.5)
+                    .color(colours.inverted_bg),
+            );
+        });
+}
+
+fn driver_cue_text(
+    locked_label: &str,
+    delta: &ParkingDelta,
+    follows_chassis: bool,
+) -> (String, Color32) {
+    const AMBER: Color32 = Color32::from_rgb(0xF5, 0xA6, 0x23);
+    let move_cmd = if delta.drive_forward_m > 10.0 {
+        format!("DRIVE FWD {:.0}M", delta.drive_forward_m)
+    } else if delta.drive_forward_m < -10.0 {
+        format!("REVERSE {:.0}M", -delta.drive_forward_m)
+    } else {
+        "ON RING · FIRE".to_owned()
+    };
+    let (suffix, color) = if delta.ring_status == ParkStatus::BlockedOrDod {
+        (" · BLOCKED/DOD".to_owned(), Color32::from_rgb(0xE8, 0x45, 0x45))
+    } else if follows_chassis && delta.roll_deg.abs() >= 3.0 {
+        (format!(" · ROLL {:+.1}°", delta.roll_deg), AMBER)
+    } else if delta.ring_status == ParkStatus::Sloped {
+        (" · SLOPED".to_owned(), AMBER)
+    } else if delta.drive_forward_m.abs() <= 10.0 {
+        (String::new(), Color32::from_rgb(0x4D, 0xB8, 0xFF))
+    } else {
+        (String::new(), Color32::from_rgb(0xF5, 0xF7, 0xFA))
+    };
+    (format!("{locked_label} · {move_cmd}{suffix}"), color)
+}
+
+fn details(
+    ui: &mut Ui,
+    weapon: &WeaponProfile,
+    shot: &Shot,
+    solution: &FiringSolution,
+    colours: &Palette,
+) {
+    let row = |ui: &mut Ui, name: &str, value: String| {
+        ui.label(
+            RichText::new(name)
+                .family(semibold_family())
+                .size(11.0)
+                .color(colours.muted),
+        );
+        ui.label(RichText::new(value).monospace().size(13.5).color(colours.text));
+        ui.end_row();
+    };
+    Grid::new("details")
+        .num_columns(2)
+        .spacing(vec2(14.0, 3.0))
+        .show(ui, |ui| {
+            row(ui, "DISTANCE", format!("{:.0} M", solution.distance));
+            row(ui, "TIME OF FLIGHT", format!("{:.1} S", solution.time_of_flight));
+            row(ui, "HEIGHT DELTA", format!("{:+.1} M", solution.height_delta));
+            if weapon.is_guided() {
+                row(ui, "MAX RANGE", format!("{:.0} M", weapon.guided_max_range()));
+            } else {
+                let peak = solution.trajectory.apex_height(solution.elevation_radians);
+                row(ui, "APEX", format!("{peak:.0} M"));
+                if solution.chassis_pitch_deg != 0.0 {
+                    let tilt = format!(
+                        "{:+.1}° (MOUNT {:.1}°)",
+                        solution.chassis_pitch_deg, solution.sight_elevation_degrees
+                    );
+                    row(ui, "VEHICLE TILT", tilt);
+                }
+                let spread = solution.dispersion;
+                let area = format!(
+                    "±{:.0} M LONG  ·  ±{:.0} M WIDE",
+                    spread.semi_major_m, spread.semi_minor_m
+                );
+                row(ui, "DISPERSION", area);
+            }
+            let (los_text, los_colour) = if weapon.is_guided() {
+                if let Some(hit) = solution.collision {
+                    (format!("BLOCKED AT {:.0} M", hit.distance_m), colours.danger)
+                } else {
+                    ("LOS CLEAR".to_owned(), colours.friendly)
+                }
+            } else if weapon.category == WeaponCategory::Emplacement {
+                if solution.collision.is_some() {
+                    ("TERRAIN BLOCKED".to_owned(), colours.danger)
+                } else if shot.los.exposed {
+                    ("LOS CLEAR · SNIPE".to_owned(), colours.friendly)
+                } else {
+                    ("INDIRECT OVER CREST".to_owned(), colours.text)
+                }
+            } else if shot.los.exposed {
+                ("EXPOSED LOS".to_owned(), colours.danger)
+            } else if solution.collision.is_none() {
+                ("DEFILADE (HIDDEN)".to_owned(), colours.friendly)
+            } else {
+                ("SHIELDED".to_owned(), colours.muted)
+            };
+            ui.label(
+                RichText::new("SIGHTLINE")
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.muted),
+            );
+            ui.label(
+                RichText::new(los_text)
+                    .family(semibold_family())
+                    .size(12.5)
+                    .color(los_colour),
+            );
+            ui.end_row();
+        });
+    for warning in &solution.warnings {
+        let SolutionWarning::ExtremeElevation { height_delta_m } = warning;
+        ui.label(
+            RichText::new(format!("EXTREME ELEVATION DELTA ({height_delta_m:+.0} M)"))
+                .family(semibold_family())
+                .size(11.5)
+                .color(colours.danger),
+        );
+    }
+}
+
+impl CalcApp {
+    pub(crate) fn grid_label(&self, spot: Vec2) -> String {
+        self.map
+            .as_ref()
+            .and_then(|m| xy_to_grid(spot.x, spot.y, m.info.size).ok())
+            .map_or_else(|| "OFF GRID".to_owned(), |g| g.to_string())
+    }
+
+    fn call_for_active(&self, shots: &[Shot]) -> Option<String> {
+        let target = self.mission.active_target()?;
+        let shot = shots.get(self.mission.active)?;
+        let grid = self.grid_label(target.at);
+        let label = match target.tag {
+            Some(tag) => format!("{} {grid}", tag.label()),
+            None => grid,
+        };
+        Some(radio_call(self.mission.active + 1, &label, self.weapon(), shot))
+    }
+
+    pub(crate) fn copy_call(&mut self, context: &Context) {
+        if let Some(call) = self.call_for_active(&self.shots()) {
+            self.message = Some(format!("Copied: {call}"));
+            context.copy_text(call);
+        }
+    }
+
+    /// Azimuth and elevation, plus anything that would spoil the shot.
+    fn solution_card(&self, ui: &mut Ui, shot: &Shot, full: bool) {
+        let colours = theme::palette(self.settings.dark);
+        let solution = match &shot.solution {
+            Ok(solution) => solution,
+            Err(error) => {
+                ui.label(
+                    RichText::new("NO SHOT")
+                        .monospace()
+                        .size(28.0)
+                        .color(colours.danger),
+                );
+                ui.label(RichText::new(error.to_string()).color(colours.muted));
+                if let Some(hint) = tilt_hint(shot) {
+                    ui.label(RichText::new(hint).color(colours.danger));
+                }
+                return;
+            }
+        };
+        if let Some(hit) = solution.collision {
+            let banner = if self.weapon().is_guided() {
+                format!(
+                    "LOS BLOCKED  |  RIDGE AT {:.0} M ({:.0} M ASL)",
+                    hit.distance_m, hit.ground_z
+                )
+            } else {
+                format!("BLOCKED  |  TERRAIN AT {:.0} M", hit.distance_m)
+            };
+            blocked_banner(ui, &banner, colours);
+            let weapon = self.weapon();
+            if solution.arc == pr_core::ArcMode::Low && weapon.arcs.contains(&pr_core::ArcMode::High)
+            {
+                ui.label(
+                    RichText::new("SWITCH TO HIGH (INDIRECT) ARC TO CLEAR OBSTACLE")
+                        .family(semibold_family())
+                        .size(11.0)
+                        .color(colours.muted),
+                );
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(obs) = shot.obstacle {
+            if !obs.clears {
+                blocked_banner(
+                    ui,
+                    &format!(
+                        "OBSTACLE BLOCKED  |  SHORT {:.1} M AT {:.0} M",
+                        -obs.clearance_m, obs.distance_m
+                    ),
+                    colours,
+                );
+                let weapon = self.weapon();
+                if solution.arc == pr_core::ArcMode::Low
+                    && weapon.arcs.contains(&pr_core::ArcMode::High)
+                {
+                    ui.label(
+                        RichText::new("SWITCH TO HIGH ARC OR STEP BACK FROM OBSTACLE")
+                            .family(semibold_family())
+                            .size(11.0)
+                            .color(colours.muted),
+                    );
+                }
+                ui.add_space(4.0);
+            } else {
+                Frame::NONE
+                    .fill(colours.idle_fill)
+                    .stroke(Stroke::new(1.0, colours.hairline))
+                    .inner_margin(Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "CLEARS {:.0}M OBSTACLE BY +{:.1} M",
+                                obs.obstacle_height_m, obs.clearance_m
+                            ))
+                            .monospace()
+                            .size(12.0)
+                            .color(colours.text),
+                        );
+                    });
+                ui.add_space(3.0);
+            }
+        }
+        headline(ui, self.weapon(), solution, colours);
+        if let Some(sight) = shot.sight {
+            let blocked = solution.collision.is_some();
+            let text = if blocked {
+                RichText::new(format!("{} (BLOCKED)", sight_advice(sight)))
+                    .monospace()
+                    .size(12.5)
+                    .color(colours.muted)
+            } else {
+                RichText::new(sight_advice(sight))
+                    .monospace()
+                    .size(13.5)
+                    .color(colours.text)
+            };
+            ui.add_space(2.0);
+            Frame::NONE
+                .fill(colours.idle_fill)
+                .stroke(Stroke::new(1.0, colours.hairline))
+                .inner_margin(Margin::symmetric(6, 3))
+                .show(ui, |ui| {
+                    ui.label(text);
+                });
+        }
+        if full {
+            ui.add_space(4.0);
+            details(ui, self.weapon(), shot, solution, colours);
+        }
+    }
+
+    /// Non-blocking BF5 warning banners when shooter/target sit in a DOD,
+    /// the target falls outside a snapped emplacement's traverse arc, or
+    /// the selected weapon is unavailable on the active map layer.
+    fn dod_warnings(&self, ui: &mut Ui) {
+        let colours = theme::palette(self.settings.dark);
+        if let Some(tr) = self.active_traverse().filter(|t| !t.within_arc) {
+            let dir = if tr.outside_deg < 0.0 { 'L' } else { 'R' };
+            blocked_banner(
+                ui,
+                &format!("OUT OF TRAVERSE (+{:.0}° {dir})", tr.outside_deg.abs()),
+                colours,
+            );
+            ui.add_space(3.0);
+        }
+        if let WeaponAvailability::Unavailable { reason, .. } = self.active_weapon_availability() {
+            blocked_banner(ui, &reason, colours);
+            ui.add_space(3.0);
+        }
+        if let Some(team) = self.launcher_dod() {
+            let label = self.dod_team_label(team);
+            blocked_banner(ui, &format!("IN {label}  |  NO MORTAR / BUILD"), colours);
+            ui.add_space(3.0);
+        }
+        if let Some(team) = self.active_target_dod() {
+            let label = self.dod_team_label(team);
+            blocked_banner(ui, &format!("TARGET IN {label}"), colours);
+            ui.add_space(3.0);
+        }
+    }
+
+    /// Live Fire-From Ring driver cue strip when `PARK RING` is enabled.
+    fn park_ring_banner(&self, ui: &mut Ui) {
+        if !self.settings.park_ring {
+            return;
+        }
+        let colours = theme::palette(self.settings.dark);
+        let weapon = self.weapon();
+        if weapon.is_guided() {
+            return;
+        }
+        let (text, accent) = if let Some(delta) = self.parking_delta() {
+            let locked = self
+                .park_ring_cache
+                .as_ref()
+                .map(|c| c.locked_label.clone())
+                .unwrap_or_else(|| self.park_ring_locked_angle().1);
+            let (line, col) = driver_cue_text(&locked, &delta, weapon.follows_chassis());
+            let fg = if !self.settings.dark && col == Color32::from_rgb(0xF5, 0xF7, 0xFA) {
+                colours.text
+            } else {
+                col
+            };
+            (line, fg)
+        } else if let Some(cached) = &self.park_ring_cache {
+            let slope_note = if weapon.follows_chassis() {
+                if cached.ring.include_terrain_slope {
+                    " · SLOPE"
+                } else {
+                    " · FLAT ROAD"
+                }
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "PARK RING · {}{slope_note} (~{:.0} M)",
+                    cached.locked_label, cached.ring.flat_range_m
+                ),
+                colours.friendly,
+            )
+        } else {
+            (
+                "PARK RING · PLACE TARGET T1 TO COMPUTE CONTOUR".to_owned(),
+                colours.muted,
+            )
+        };
+        Frame::NONE
+            .fill(colours.inset)
+            .stroke(Stroke::new(1.0, accent))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(text)
+                        .family(semibold_family())
+                        .size(12.0)
+                        .color(accent),
+                );
+            });
+        ui.add_space(4.0);
+    }
+
+    pub(crate) fn readout(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        let colours = theme::palette(self.settings.dark);
+        theme::section_header(ui, "FIRE SOLUTION", colours);
+        self.dod_warnings(ui);
+        self.park_ring_banner(ui);
+        let Some(shot) = shots.get(self.mission.active) else {
+            let hint = if self.mission.launcher.is_none() {
+                "Shift+click the map to place shooter."
+            } else {
+                "Click the map to designate a target."
+            };
+            ui.label(RichText::new(hint).color(colours.muted));
+            return;
+        };
+        self.solution_card(ui, shot, true);
+        self.sight_preview(ui, shot);
+        if shot.solution.is_ok() {
+            ui.add_space(4.0);
+            let now_s = ui.input(|i| i.time);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(theme::action("COPY CALL", vec2(92.0, 26.0)))
+                    .on_hover_text("Ctrl+C")
+                    .clicked()
+                {
+                    self.copy_call(ui.ctx());
+                }
+                if ui
+                    .add(theme::action("FIRED", vec2(66.0, 26.0)))
+                    .on_hover_text("Start live Time-of-Flight splash countdown")
+                    .clicked()
+                {
+                    self.fire_active_salvo(now_s, shots);
+                }
+            });
+        }
+        self.salvo_strip(ui, ui.input(|i| i.time));
+    }
+
+    pub(crate) fn salvo_strip(&mut self, ui: &mut Ui, now_s: f64) {
+        if self.salvos.active().is_empty() {
+            return;
+        }
+        let colours = theme::palette(self.settings.dark);
+        let mut clear = false;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for salvo in self.salvos.active() {
+                let rem = salvo.remaining_s(now_s);
+                let (bg, fg, text) = if rem <= 0.0 {
+                    (
+                        colours.inverted_bg,
+                        colours.inverted_fg,
+                        format!("{} SPLASH", salvo.label),
+                    )
+                } else if rem <= 5.0 {
+                    // Flash crimson/white cleanly at 2 Hz under 5 seconds.
+                    let pulse = ((rem * 4.0) as i32) % 2 == 0;
+                    let bg = if pulse {
+                        colours.danger
+                    } else {
+                        colours.inverted_bg
+                    };
+                    let fg = if pulse {
+                        colours.inverted_bg
+                    } else {
+                        colours.inverted_fg
+                    };
+                    (bg, fg, format!("{} IN {:.1}S", salvo.label, rem))
+                } else {
+                    (
+                        colours.idle_fill,
+                        colours.text,
+                        format!("{} {:.1}S", salvo.label, rem),
+                    )
+                };
+                Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, colours.hairline))
+                    .inner_margin(Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(text).monospace().size(12.0).color(fg));
+                    });
+            }
+            if ui.add(theme::action("×", vec2(22.0, 22.0))).clicked() {
+                clear = true;
+            }
+        });
+        if clear {
+            self.salvos.clear();
+        }
+    }
+
+    pub(crate) fn compact_hud(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        let count = self.mission.targets.len();
+        ui.horizontal(|ui| {
+            if ui.add(theme::action("<", vec2(26.0, 24.0))).clicked() {
+                self.mission.cycle(-1);
+            }
+            let title = self.mission.active_target().map_or_else(
+                || "NO TARGET".to_owned(),
+                |t| {
+                    let number = self.mission.active + 1;
+                    format!("T{number}/{count}  {}", self.grid_label(t.at))
+                },
+            );
+            ui.monospace(title);
+            if ui.add(theme::action(">", vec2(26.0, 24.0))).clicked() {
+                self.mission.cycle(1);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(theme::action("FULL VIEW", vec2(78.0, 24.0))).clicked() {
+                    self.set_compact(ui.ctx(), false);
+                }
+            });
+        });
+        ui.separator();
+        self.dod_warnings(ui);
+        match shots.get(self.mission.active) {
+            Some(shot) => self.solution_card(ui, shot, false),
+            None => {
+                ui.weak("Set shooter and target in full view.");
+            }
+        }
+    }
+
+    /// Permanent top live firing-solution bar for narrow (`< 720 pt`) screens.
+    pub(crate) fn mobile_readout_bar(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        let colours = theme::palette(self.settings.dark);
+        let launcher_dod = self.launcher_dod();
+        let target_dod = self.active_target_dod();
+        let traverse_out = self.active_traverse().is_some_and(|t| !t.within_arc);
+        let weapon_badge = match self.active_weapon_availability() {
+            WeaponAvailability::Available => None,
+            WeaponAvailability::Unavailable { short_badge, .. } => Some(short_badge),
+        };
+        if self.settings.park_ring {
+            if let (Some(delta), Some(you), Some(target)) = (
+                self.parking_delta(),
+                self.mission.launcher,
+                self.mission.active_target(),
+            ) {
+                let az = calculate_azimuth(you.x, you.y, target.at.x, target.at.y);
+                let locked = self
+                    .park_ring_cache
+                    .as_ref()
+                    .map(|c| c.locked_label.clone())
+                    .unwrap_or_else(|| self.park_ring_locked_angle().1);
+                let (cue, col) = driver_cue_text(&locked, &delta, self.weapon().follows_chassis());
+                let fg = if !self.settings.dark && col == Color32::from_rgb(0xF5, 0xF7, 0xFA) {
+                    colours.text
+                } else {
+                    col
+                };
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 34.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("{az:.1}°"))
+                                .monospace()
+                                .size(19.0)
+                                .color(colours.text),
+                        );
+                        ui.add(
+                            Label::new(
+                                RichText::new(cue)
+                                    .family(semibold_family())
+                                    .size(12.5)
+                                    .color(fg),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                self.salvo_strip(ui, ui.input(|i| i.time));
+                return;
+            }
+        }
+        let Some(shot) = shots.get(self.mission.active) else {
+            ui.horizontal(|ui| {
+                let badge = launcher_dod
+                    .map(|team| format!("IN {} DOD", team.short_label()))
+                    .or_else(|| weapon_badge.map(str::to_owned));
+                if let Some(text) = badge {
+                    Frame::NONE
+                        .fill(colours.danger)
+                        .inner_margin(Margin::symmetric(5, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(text)
+                                    .family(semibold_family())
+                                    .size(10.5)
+                                    .color(colours.inverted_bg),
+                            );
+                        });
+                }
+                let hint = if self.mission.launcher.is_none() {
+                    "TAP LAUNCHER, THEN TARGET"
+                } else {
+                    "TAP TARGET ON MAP OR KEYPAD"
+                };
+                ui.add(
+                    Label::new(
+                        RichText::new(hint)
+                            .family(semibold_family())
+                            .size(11.5)
+                            .color(colours.muted),
+                    )
+                    .truncate(),
+                );
+            });
+            return;
+        };
+
+        let mut copy_clicked = false;
+        let mut fired_clicked = false;
+        let now_s = ui.input(|i| i.time);
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 34.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                match &shot.solution {
+                    Ok(solution) => {
+                        let (elev_primary, elev_secondary) = elevation_text(self.weapon(), solution);
+                        let obs_blocked = shot.obstacle.is_some_and(|o| !o.clears);
+                        let dod_badge = if launcher_dod.is_some() {
+                            Some("IN DOD")
+                        } else if target_dod.is_some() {
+                            Some("TGT DOD")
+                        } else {
+                            None
+                        };
+                        let badge = if traverse_out {
+                            Some("TRAVERSE")
+                        } else if solution.collision.is_some() {
+                            Some("BLOCKED")
+                        } else if obs_blocked {
+                            Some("OBS")
+                        } else {
+                            dod_badge.or(weapon_badge)
+                        };
+                        ui.label(
+                            RichText::new(format!("{:.1}°", solution.azimuth_deg))
+                                .monospace()
+                                .size(19.0)
+                                .color(colours.text),
+                        );
+                        ui.label(
+                            RichText::new(elev_primary.to_ascii_uppercase())
+                                .monospace()
+                                .size(19.0)
+                                .color(colours.text),
+                        );
+                        if badge.is_none() {
+                            ui.label(
+                                RichText::new(elev_secondary.to_ascii_uppercase())
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(colours.muted),
+                            );
+                        }
+                        ui.label(
+                            RichText::new(format!("{:.0}M", solution.distance))
+                                .monospace()
+                                .size(12.0)
+                                .color(colours.muted),
+                        );
+                        if let Some(label) = badge {
+                            Frame::NONE
+                                .fill(colours.danger)
+                                .inner_margin(Margin::symmetric(4, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(label)
+                                            .family(semibold_family())
+                                            .size(10.5)
+                                            .color(colours.inverted_bg),
+                                    );
+                                });
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(theme::action("COPY", vec2(44.0, 34.0))).clicked() {
+                                copy_clicked = true;
+                            }
+                            if ui.add(theme::action("FIRED", vec2(46.0, 34.0))).clicked() {
+                                fired_clicked = true;
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        ui.label(
+                            RichText::new("NO SHOT")
+                                .monospace()
+                                .size(18.0)
+                                .color(colours.danger),
+                        );
+                        let badge = if launcher_dod.is_some() {
+                            Some("IN DOD")
+                        } else if target_dod.is_some() {
+                            Some("TGT DOD")
+                        } else {
+                            weapon_badge
+                        };
+                        if let Some(label) = badge {
+                            Frame::NONE
+                                .fill(colours.danger)
+                                .inner_margin(Margin::symmetric(4, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(label)
+                                            .family(semibold_family())
+                                            .size(10.5)
+                                            .color(colours.inverted_bg),
+                                    );
+                                });
+                        }
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("· {}", compact_error(error)))
+                                    .monospace()
+                                    .size(13.0)
+                                    .color(colours.muted),
+                            )
+                            .truncate(),
+                        );
+                    }
+                }
+            },
+        );
+        if copy_clicked {
+            self.copy_call(ui.ctx());
+        }
+        if fired_clicked {
+            self.fire_active_salvo(now_s, shots);
+        }
+        self.salvo_strip(ui, now_s);
+    }
+}

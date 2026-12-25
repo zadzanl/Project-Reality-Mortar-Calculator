@@ -1,0 +1,11 @@
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "./"
+# Deterministic filenames (`pr-mortar.js`, `pr-mortar_bg.wasm`) so
+# `sw.js` can precache the exact app shell cleanly across static hosts and Pages.
+filehash = false
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080

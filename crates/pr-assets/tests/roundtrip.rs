@@ -1,0 +1,386 @@
+//! The `.prmap` file must give back exactly what was packed, and refuse junk.
+
+use pr_assets::{MapPack, PackError};
+
+fn sample(resolution: usize) -> MapPack {
+    // Rolling terrain with a cliff, so deltas go both ways and wrap.
+    let heights = (0..resolution * resolution)
+        .map(|i| {
+            let (x, y) = (i % resolution, i / resolution);
+            if x > resolution / 2 {
+                65535 - (y as u16)
+            } else {
+                (x * 7 + y * 3) as u16
+            }
+        })
+        .collect();
+    MapPack {
+        resolution,
+        heights,
+        minimap: b"RIFF....WEBP".to_vec(),
+    }
+}
+
+#[test]
+fn packing_is_lossless_and_shrinks_terrain() {
+    let pack = sample(129);
+    let bytes = pack.encode();
+    assert_eq!(MapPack::decode(&bytes).unwrap(), pack);
+    assert!(bytes.len() < 129 * 129 * 2 / 10, "{} bytes", bytes.len());
+}
+
+#[test]
+fn small_bumps_either_way_do_not_cost_a_second_byte_plane() {
+    // Flat ground with a little noise: differences are tiny but have both signs.
+    let resolution = 129;
+    let mut seed = 1u32;
+    let heights = (0..resolution * resolution)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            1000 + ((seed >> 16) % 3) as u16
+        })
+        .collect();
+    let pack = MapPack {
+        resolution,
+        heights,
+        minimap: Vec::new(),
+    };
+    let bytes = pack.encode();
+    assert_eq!(MapPack::decode(&bytes).unwrap(), pack);
+    // The noise itself is worth about 6200 bytes.
+    assert!(bytes.len() < 7000, "{} bytes", bytes.len());
+}
+
+#[test]
+fn the_largest_possible_jumps_survive() {
+    let pack = MapPack {
+        resolution: 3,
+        heights: vec![0, 32768, 65535, 32767, 1, 65534, 32769, 0, 65535],
+        minimap: Vec::new(),
+    };
+    assert_eq!(MapPack::decode(&pack.encode()).unwrap(), pack);
+}
+
+#[test]
+fn junk_and_cut_off_files_are_errors() {
+    assert!(matches!(MapPack::decode(b"PNG something"), Err(PackError::NotAPack)));
+    let bytes = sample(33).encode();
+    for cut in [10, 20, bytes.len() - 3] {
+        assert!(MapPack::decode(&bytes[..cut]).is_err(), "cut at {cut}");
+    }
+    // A header that claims a different size than the data holds.
+    let mut lying = bytes.clone();
+    lying[8] = 65;
+    assert!(matches!(MapPack::decode(&lying), Err(PackError::Corrupt(_))));
+}
+
+#[test]
+fn memory_and_dir_providers_list_and_load_packs() {
+    use std::sync::mpsc::channel;
+    use pr_assets::{candidate_map_dirs, DirMapProvider, MapProvider, MemoryMapProvider};
+
+    let bytes = sample(17).encode();
+    let mut mem = MemoryMapProvider::default();
+    mem.insert("korengal", bytes.clone());
+    mem.insert("adak", bytes.clone());
+    assert_eq!(mem.list_maps(), vec!["adak", "korengal"]);
+
+    let (tx, rx) = channel();
+    mem.load_pack("adak", Box::new(move |res| { let _ = tx.send(res); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), bytes);
+
+    // Explicit override must be the sole candidate directory.
+    let custom = std::path::Path::new("custom_maps_dir");
+    assert_eq!(candidate_map_dirs(Some(custom)), vec![custom.to_path_buf()]);
+    // Default discovery must include CWD packed_maps and OS app-data roots.
+    let defaults = candidate_map_dirs(None);
+    assert!(defaults.iter().any(|p| p.ends_with("packed_maps")));
+    assert!(defaults.len() >= 4, "{defaults:?}");
+
+    // DirMapProvider lists sorted .prmap stems and loads off-thread.
+    let folder = std::env::temp_dir().join(format!("pr-assets-provider-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("muttrah_city_2.prmap"), &bytes).unwrap();
+    std::fs::write(folder.join("notes.txt"), b"ignore").unwrap();
+
+    let dir_provider = DirMapProvider::new(folder.clone());
+    assert_eq!(dir_provider.list_maps(), vec!["muttrah_city_2"]);
+    let (tx2, rx2) = channel();
+    dir_provider.load_pack("muttrah_city_2", Box::new(move |res| { let _ = tx2.send(res); }));
+    assert_eq!(rx2.recv().unwrap().unwrap(), bytes);
+
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn manifest_roundtrips_and_sorts_entries() {
+    use pr_assets::{pretty_map_name, MapManifest, MapManifestEntry};
+
+    assert_eq!(pretty_map_name("muttrah_city_2"), "Muttrah City 2");
+    let manifest = MapManifest::new(vec![
+        MapManifestEntry {
+            id: "muttrah_city_2".into(),
+            name: "Muttrah City 2".into(),
+            size: 2048,
+            bytes: 1_234_567,
+        },
+        MapManifestEntry {
+            id: "al_basrah_2".into(),
+            name: "Al Basrah 2".into(),
+            size: 2048,
+            bytes: 987_654,
+        },
+    ]);
+    assert_eq!(manifest.map_ids(), vec!["al_basrah_2", "muttrah_city_2"]);
+    let json = manifest.to_json_pretty().unwrap();
+    assert_eq!(MapManifest::from_json(&json).unwrap(), manifest);
+    assert!(MapManifest::from_json(r#"{"version": 99, "maps": []}"#).is_err());
+}
+
+#[test]
+fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
+    use pr_assets::{decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog};
+    use pr_core::{bf2_to_map, signed_area2, triangulate_polygon, DodTeam, MapCatalog};
+
+    let catalog = load_default_dod_catalog().expect("bundled dod catalog");
+    assert!(catalog.maps.len() >= 80, "{} maps", catalog.maps.len());
+
+    let encoded = encode_dod_catalog(&catalog).expect("encode");
+    assert!(encoded.len() < 150 * 1024, "too large: {} bytes", encoded.len());
+    assert_eq!(decode_dod_catalog(&encoded).expect("decode"), catalog);
+
+    // Verify Adak gpm_cq/64 (Std) is default, and gpm_cq/128 (Lrg) has Blue DOD North G1 + Red DOD East L7.
+    let adak_std = catalog.layer("adak", None).expect("adak default layer");
+    assert_eq!(adak_std.id, "gpm_cq/64");
+    assert_eq!(adak_std.label, "AAS 64 (Std)");
+
+    let adak_128 = catalog
+        .layer("adak", Some("gpm_cq/128"))
+        .expect("adak gpm_cq/128");
+    assert_eq!(adak_128.id, "gpm_cq/128");
+    assert_eq!(adak_128.label, "AAS 128 (Lrg)");
+    assert_eq!(adak_128.team1.as_deref(), Some("ch"));
+    assert_eq!(adak_128.team2.as_deref(), Some("usa"));
+
+    let us_main = bf2_to_map(67.532, 1769.240, 4096.0);
+    let ch_main = bf2_to_map(1576.905, -131.317, 4096.0);
+    let airport = bf2_to_map(-557.074, 344.005, 4096.0);
+    assert_eq!(adak_128.contains(us_main, 4096.0), Some(DodTeam::Team2));
+    assert_eq!(adak_128.contains(ch_main, 4096.0), Some(DodTeam::Team1));
+    assert_eq!(adak_128.contains(airport, 4096.0), None);
+
+    // Every single extracted DOD polygon across all 80 maps must triangulate cleanly.
+    let map_catalog = MapCatalog::load_default().expect("maps.toml");
+    let mut checked = 0usize;
+    for (map_id, layers) in &catalog.maps {
+        let size = map_catalog.get(map_id).expect(map_id).size;
+        for layer in layers {
+            for zone in &layer.zones {
+                let pts = zone.map_points(size);
+                let tris = triangulate_polygon(&pts);
+                assert!(!tris.is_empty(), "{map_id} {} produced 0 triangles", layer.id);
+                let mut tri_area = 0.0;
+                for &[a, b, c] in &tris {
+                    assert!(a < pts.len() && b < pts.len() && c < pts.len());
+                    let (pa, pb, pc) = (pts[a], pts[b], pts[c]);
+                    tri_area +=
+                        0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)).abs();
+                }
+                let poly_area = 0.5 * signed_area2(&pts).abs();
+                if poly_area > 10.0 {
+                    let rel_err = (tri_area - poly_area).abs() / poly_area;
+                    assert!(
+                        rel_err < 0.05,
+                        "{map_id} {} area mismatch: tri={tri_area:.1} vs poly={poly_area:.1} (err={rel_err:.3})",
+                        layer.id
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 1000, "only checked {checked} zones");
+
+    // Verify per-layer asset availability rules against diverse PR:BF2 v1.9.0.1 layers.
+    use pr_core::{MortarStatus, WeaponAvailability, WeaponsConfig};
+    let weapons = WeaponsConfig::load_default().expect("weapons.toml");
+    let w = |id: &str| weapons.by_id(id).expect(id);
+
+    // 1. < 2 km map: mortars disabled by map size, but Rocket Technical still spawned on INS.
+    let fallujah_ins = catalog
+        .layer("fallujah_west", Some("gpm_insurgency/64"))
+        .expect("fallujah ins");
+    assert_eq!(fallujah_ins.assets.mortars, MortarStatus::DisabledByMapSize);
+    assert!(matches!(
+        fallujah_ins.check_weapon(w("mortar_m252")),
+        WeaponAvailability::Unavailable { short_badge: "NO MORTAR", .. }
+    ));
+    assert!(fallujah_ins.is_weapon_available(w("rocket_technical_ub_32_57_mm")));
+    assert!(fallujah_ins.is_weapon_available(w("aavp_7a1_mk_19")));
+
+    // 2. 4 km AAS vs Skirmish on Adak.
+    assert!(adak_128.is_weapon_available(w("mortar_m252")));
+    assert!(adak_128.is_weapon_available(w("mortar_pp87")));
+    assert!(!adak_128.is_weapon_available(w("mortar_2b14")));
+    let adak_skirmish = catalog
+        .layer("adak", Some("gpm_skirmish/64"))
+        .expect("adak skirmish");
+    assert_eq!(
+        adak_skirmish.assets.mortars,
+        MortarStatus::DisabledByLayerConfig
+    );
+    assert!(!adak_skirmish.is_weapon_available(w("mortar_m252")));
+
+    // 2b. Lashkar Valley defaults to INS 64 (Std) (GER vs Taliban) with 2x Fennek 40 mm GMG.
+    let lashkar_std = catalog.layer("lashkar_valley", None).expect("lashkar default");
+    assert_eq!(lashkar_std.id, "gpm_insurgency/64");
+    assert_eq!(lashkar_std.label, "INS 64 (Std)");
+    assert_eq!(lashkar_std.team1.as_deref(), Some("taliban"));
+    assert_eq!(lashkar_std.team2.as_deref(), Some("ger"));
+    assert!(lashkar_std.is_weapon_available(w("fennek_40_mm_gmg")));
+    assert_eq!(
+        lashkar_std
+            .assets
+            .vehicles
+            .iter()
+            .find(|v| v.weapon_id == "fennek_40_mm_gmg")
+            .map(|v| v.count),
+        Some(2)
+    );
+
+    // 3. 2 km Insurgency on Al Basrah: Insurgent mortars OK, BLUFOR M252 blocked, UB-32 + GMG spawned.
+    let basrah_ins = catalog
+        .layer("albasrah_2", Some("gpm_insurgency/64"))
+        .expect("albasrah ins");
+    assert_eq!(basrah_ins.assets.mortars, MortarStatus::Available);
+    assert!(basrah_ins.is_weapon_available(w("mortar_insurgent")));
+    assert!(!basrah_ins.is_weapon_available(w("mortar_m252")));
+    assert!(basrah_ins.is_weapon_available(w("rocket_technical_ub_32_57_mm")));
+    assert!(basrah_ins.is_weapon_available(w("land_rover_gmg_l134a1")));
+
+    // 4. WW2 layers: Brecourt Assault has no mortars, while Omaha Beach has pre-placed static M252s for Team 1.
+    let brecourt = catalog
+        .layer("brecourt_assault", Some("gpm_cq/64"))
+        .expect("brecourt");
+    assert_eq!(brecourt.assets.mortars, MortarStatus::DisabledByLayerConfig);
+    assert!(!brecourt.is_weapon_available(w("mortar_m252")));
+    let omaha = catalog
+        .layer("omaha_beach", Some("gpm_cq/64"))
+        .expect("omaha");
+    assert_eq!(omaha.assets.mortars, MortarStatus::Available);
+    assert!(omaha.is_weapon_available(w("mortar_m252")));
+
+    // 5. Vehicle Warfare (Kashan): no mortars and no infantry grenadiers.
+    let kashan_vw = catalog
+        .layer("kashan_desert", Some("gpm_vehicles/64"))
+        .expect("kashan vw");
+    assert_eq!(kashan_vw.assets.mortars, MortarStatus::DisabledByLayerConfig);
+    assert!(kashan_vw.assets.no_infantry_kits);
+    assert!(!kashan_vw.is_weapon_available(w("gl_m16a4")));
+}
+
+#[test]
+fn exhaustive_84_map_layer_and_weapon_sanity_check() {
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{
+        range_envelope, solve_firing_solution, MapCatalog, SolveOptions, Vec3, WeaponCategory,
+        WeaponsConfig, PR_GAME_GRAVITY,
+    };
+
+    let maps = MapCatalog::load_default().expect("maps.toml");
+    let weapons = WeaponsConfig::load_default().expect("weapons.toml");
+    let dod = load_default_dod_catalog().expect("dod_layers.bin");
+
+    // 1. Every map in maps.toml is covered in dod_layers.bin except GunGame-only maps.
+    for map_id in maps.maps.keys() {
+        if dod.layers_for(map_id).is_empty() {
+            assert!(
+                matches!(map_id.as_str(), "deagle5" | "shipment"),
+                "unexpected map missing from dod_layers.bin: {map_id}"
+            );
+        }
+    }
+
+    // 2. Every layer's team factions, mortars, and spawned vehicles reference valid weapons.toml IDs.
+    let mut layer_count = 0usize;
+    for (map_id, layers) in &dod.maps {
+        assert!(maps.get(map_id).is_some(), "unknown map in dod_layers: {map_id}");
+        for layer in layers {
+            layer_count += 1;
+            assert!(
+                layer.team1.is_some() && layer.team2.is_some(),
+                "{map_id} {} missing faction(s): {:?} vs {:?}",
+                layer.id,
+                layer.team1,
+                layer.team2
+            );
+            for mortar_id in [&layer.assets.team1_mortar, &layer.assets.team2_mortar]
+                .into_iter()
+                .flatten()
+            {
+                let profile = weapons
+                    .by_id(mortar_id)
+                    .unwrap_or_else(|| panic!("{map_id} {}: unknown mortar {mortar_id}", layer.id));
+                assert_eq!(profile.category, WeaponCategory::Mortar);
+            }
+            for spawn in &layer.assets.vehicles {
+                let profile = weapons.by_id(&spawn.weapon_id).unwrap_or_else(|| {
+                    panic!("{map_id} {}: unknown vehicle {}", layer.id, spawn.weapon_id)
+                });
+                assert!(matches!(
+                    profile.category,
+                    WeaponCategory::Vehicle | WeaponCategory::Rocket
+                ));
+                assert!(spawn.count >= 1);
+            }
+        }
+    }
+    assert!(layer_count >= 700, "expected 700+ layers, got {layer_count}");
+
+    // 3. Every single weapon produces a valid solution on its default arc AND every listed arc is reachable.
+    for weapon in &weapons.weapons {
+        let (near, far) = range_envelope(weapon, PR_GAME_GRAVITY)
+            .unwrap_or_else(|| panic!("{}: empty range envelope", weapon.id));
+        assert!(far > near + 10.0, "{}: invalid envelope ({near}, {far})", weapon.id);
+
+        let mid = 0.5 * (near + far);
+        let default_sol = solve_firing_solution(
+            weapon,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(mid, 0.0, 0.0),
+            SolveOptions {
+                arc: weapon.default_arc(),
+                base_gravity: PR_GAME_GRAVITY,
+                ..Default::default()
+            },
+        );
+        assert!(
+            default_sol.is_ok(),
+            "{} failed default arc {:?} at mid-range {mid:.0} m: {default_sol:?}",
+            weapon.id,
+            weapon.default_arc()
+        );
+
+        for &arc in &weapon.arcs {
+            let reachable = (1..=20).any(|step| {
+                let d = near + (far - near) * f64::from(step) / 21.0;
+                solve_firing_solution(
+                    weapon,
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(d, 0.0, 0.0),
+                    SolveOptions {
+                        arc,
+                        base_gravity: PR_GAME_GRAVITY,
+                        ..Default::default()
+                    },
+                )
+                .is_ok()
+            });
+            assert!(
+                reachable,
+                "{} lists impossible arc {arc:?} (elev [{}, {}])",
+                weapon.id, weapon.min_elev_deg, weapon.max_elev_deg
+            );
+        }
+    }
+}

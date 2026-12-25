@@ -1,22 +1,24 @@
-# Node modules
-node_modules/
+# Rust build outputs
+target/
 
-# Android build outputs
-android/app/build/
+# Web / Trunk build output
+web/dist/
+
+# Android build outputs and compiled native libraries
 android/.gradle/
 android/build/
 android/local.properties
-android/capacitor-cordova-android-plugins/build/
+android/app/build/
+android/app/src/main/jniLibs/
 
-# www directory (generated from calculator files)
-www/
+# Generated compact map packs, local release zip, and raw game archives
+packed_maps/
+pr-maps-pack.zip
+raw_map_data/*.zip
 
-# Zipped map files
-raw_map_data/*
-
-# IDE files
+# IDE & OS
 .idea/
 .vscode/
 *.iml
 .DS_Store
-__pycache__
+__pycache__/

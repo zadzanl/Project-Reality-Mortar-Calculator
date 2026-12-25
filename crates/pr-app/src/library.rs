@@ -1,0 +1,148 @@
+//! Decoding `.prmap` archives and loading one asynchronously via [`MapProvider`].
+
+use std::collections::HashSet;
+use std::io::Cursor;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
+
+use eframe::egui::{ColorImage, Context};
+#[cfg(not(target_arch = "wasm32"))]
+use pr_assets::{discover_maps_dir, user_maps_dir, DirMapProvider};
+use pr_assets::{MapPack, MapProvider};
+use pr_core::{Heightmap, MapCatalog, MapInfo};
+
+use crate::contours::contour_image;
+
+/// Contour overlays are never larger than this on a side, so that their
+/// one-pixel lines survive being shrunk to fit the window.
+const MAX_CONTOUR_PIXELS: usize = 1024;
+
+pub struct LoadedMap {
+    pub name: String,
+    pub info: MapInfo,
+    pub ground: Heightmap,
+    pub minimap: ColorImage,
+    pub contours: ColorImage,
+}
+
+/// Auto-discover a desktop map directory (`--maps`, exe dir, macOS `.app`
+/// `Contents/Resources`, CWD, or OS app-data directory).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn find_maps_dir(explicit: Option<&Path>) -> Option<PathBuf> {
+    discover_maps_dir(explicit)
+}
+
+/// Default per-user app-data folder for dropping `.prmap` packs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_user_maps_dir() -> Option<PathBuf> {
+    user_maps_dir()
+}
+
+/// Maps the game catalog knows that are also provided by `provider`, in catalog order.
+pub fn available_maps(provider: &dyn MapProvider, catalog: &MapCatalog) -> Vec<String> {
+    let present: HashSet<String> = provider.list_maps().into_iter().collect();
+    catalog
+        .maps
+        .keys()
+        .filter(|name| present.contains(*name))
+        .cloned()
+        .collect()
+}
+
+fn decode_webp(bytes: &[u8]) -> Result<ColorImage, String> {
+    let fail = |error: image_webp::DecodingError| format!("map image: {error}");
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(fail)?;
+    let (width, height) = decoder.dimensions();
+    let size = [width as usize, height as usize];
+    let length = decoder.output_buffer_size().ok_or("map image is too large")?;
+    let mut pixels = vec![0; length];
+    decoder.read_image(&mut pixels).map_err(fail)?;
+    Ok(if decoder.has_alpha() {
+        ColorImage::from_rgba_unmultiplied(size, &pixels)
+    } else {
+        ColorImage::from_rgb(size, &pixels)
+    })
+}
+
+/// Whether the terrain picture is mostly dark, so overlays need light lines.
+fn mostly_dark(image: &ColorImage) -> bool {
+    // A prime step visits every column of the picture in turn.
+    let sampled = image.pixels().iter().step_by(61);
+    let (total, count) = sampled.fold((0_u64, 0_u64), |(total, count), p| {
+        let tenths = 3 * u64::from(p.r()) + 6 * u64::from(p.g()) + u64::from(p.b());
+        (total + tenths, count + 1)
+    });
+    total < count * 10 * 110
+}
+
+/// Pure, platform-agnostic decode of raw `.prmap` bytes into textures + terrain.
+pub fn decode_loaded_map(name: &str, info: &MapInfo, bytes: &[u8]) -> Result<LoadedMap, String> {
+    let label = |error: &dyn std::fmt::Display| format!("{name}.prmap: {error}");
+    let pack = MapPack::decode(bytes).map_err(|e| label(&e))?;
+    let minimap = decode_webp(&pack.minimap).map_err(|e| label(&e))?;
+    let ground = Heightmap::new(pack.resolution, info.size, info.height_scale, pack.heights)
+        .map_err(|e| label(&e))?
+        .with_water_level(info.water_level);
+    let pixels = minimap.width().min(MAX_CONTOUR_PIXELS);
+    let contours = contour_image(&ground, pixels, mostly_dark(&minimap));
+    Ok(LoadedMap {
+        name: name.to_owned(),
+        info: info.clone(),
+        ground,
+        minimap,
+        contours,
+    })
+}
+
+/// Synchronous desktop helper for tests and scripts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_map(folder: &Path, name: &str, info: &MapInfo) -> Result<LoadedMap, String> {
+    let bytes = DirMapProvider::new(folder.to_path_buf()).read_pack_sync(name)?;
+    decode_loaded_map(name, info, &bytes)
+}
+
+/// Loads one map at a time through a [`MapProvider`]; a newer request wins.
+#[derive(Default)]
+pub struct Loader {
+    pending: Option<Receiver<Result<LoadedMap, String>>>,
+}
+
+impl Loader {
+    pub fn start(
+        &mut self,
+        context: &Context,
+        provider: &Arc<dyn MapProvider>,
+        name: String,
+        info: MapInfo,
+    ) {
+        let (sender, receiver) = channel();
+        let context = context.clone();
+        let map_name = name.clone();
+        provider.load_pack(
+            &name,
+            Box::new(move |raw| {
+                let decoded = raw.and_then(|bytes| decode_loaded_map(&map_name, &info, &bytes));
+                // Nobody is listening if another map was picked meanwhile.
+                let _ = sender.send(decoded);
+                context.request_repaint();
+            }),
+        );
+        self.pending = Some(receiver);
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn poll(&mut self) -> Option<Result<LoadedMap, String>> {
+        let outcome = match self.pending.as_ref()?.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("the map loader stopped".to_owned()),
+        };
+        self.pending = None;
+        Some(outcome)
+    }
+}

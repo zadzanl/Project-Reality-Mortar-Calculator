@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pr-core",
+    "crates/pr-assets",
+    "crates/pr-app",
+    "crates/pr-android",
+    "tools/pack-maps",
+]
+default-members = [
+    "crates/pr-core",
+    "crates/pr-assets",
+    "crates/pr-app",
+    "tools/pack-maps",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+
+# Keep debug/test builds fast and light; apply full size optimizations only in release.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# WASM keeps custom sections until `wasm-bindgen` inspects them; `wasm-opt -Oz` strips after.
+[profile.wasm-release]
+inherits = "release"
+strip = false
+
+# Size matters less than speed where images are coded and decoded.
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.libwebp-sys]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3

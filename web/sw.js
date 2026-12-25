@@ -1,0 +1,90 @@
+// Two-tier Offline Service Worker for PR Mortar Calculator:
+// - Tier 1 (SHELL_CACHE): precaches the app shell (.html, .js, .wasm, icons,
+//   webmanifest) and caches packed_maps/manifest.json on demand.
+// - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
+//   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
+
+const SHELL_CACHE = "pr-mortar-shell-v3";
+const MAPS_CACHE = "pr-mortar-maps-v1";
+
+const SHELL_ASSETS = [
+  "./",
+  "./index.html",
+  "./pr-mortar.js",
+  "./pr-mortar_bg.wasm",
+  "./manifest.webmanifest",
+  "./favicon.ico",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./apple-touch-icon.png",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== SHELL_CACHE && key !== MAPS_CACHE)
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Tier 2: .prmap archives — cache-first on demand, persisted across shell updates.
+  if (url.pathname.endsWith(".prmap")) {
+    event.respondWith(
+      caches.open(MAPS_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response.ok) {
+          cache.put(request, response.clone());
+        }
+        return response;
+      })
+    );
+    return;
+  }
+
+  // Tier 1: App shell + manifest.json — network-first so updates stay paired
+  // (.js + .wasm), falling back immediately to cache when offline.
+  event.respondWith(
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      try {
+        const response = await fetch(request);
+        if (response.ok) {
+          cache.put(request, response.clone());
+        }
+        return response;
+      } catch (_) {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        if (request.mode === "navigate") {
+          const fallback = await cache.match("./index.html");
+          if (fallback) return fallback;
+        }
+        return new Response("Offline and not cached", { status: 503 });
+      }
+    })
+  );
+});
