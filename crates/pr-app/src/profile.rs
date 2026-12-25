@@ -1,14 +1,27 @@
 //! BF5 smoked-glass elevation cross-section along the line of fire.
 
 use eframe::egui::{
-    pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
-    Ui, Vec2,
+    pos2, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 use pr_core::{DirectLosCheck, FiringSolution, ObstacleCheck, TrajectoryPoint, WeaponCategory};
 
 use crate::app::CalcApp;
+use crate::contours::terrain_rgb;
 use crate::fire::Shot;
 use crate::theme::{self, Palette};
+
+struct ProfileView<'a> {
+    solution: &'a FiringSolution,
+    obstacle: Option<ObstacleCheck>,
+    los: Option<DirectLosCheck>,
+    category: WeaponCategory,
+    elev_bounds: (f64, f64),
+    water_level: Option<f64>,
+    hover_pos: Option<Pos2>,
+    dark: bool,
+    colours: &'a Palette,
+}
 
 /// Maps distance along the shot and height to the strip.
 struct Scale {
@@ -45,13 +58,32 @@ impl Scale {
     }
 }
 
-fn ground_fill(scale: &Scale, profile: &[TrajectoryPoint], colour: Color32) -> Mesh {
+fn terrain_color(z: f64, elev_bounds: (f64, f64)) -> Option<Color32> {
+    let span = elev_bounds.1 - elev_bounds.0;
+    if !span.is_finite() || span < 1e-3 {
+        return None;
+    }
+    let t = ((z - elev_bounds.0) / span) as f32;
+    let [r, g, b] = terrain_rgb(t);
+    Some(Color32::from_rgb(r, g, b))
+}
+
+fn ground_fill(
+    scale: &Scale,
+    profile: &[TrajectoryPoint],
+    elev_bounds: (f64, f64),
+    fallback: Color32,
+) -> Mesh {
     let mut mesh = Mesh::default();
     let floor = scale.rect.bottom();
     for (index, point) in profile.iter().enumerate() {
         let top = scale.at(point.distance_m, point.ground_z);
-        mesh.colored_vertex(top, colour);
-        mesh.colored_vertex(pos2(top.x, floor), colour);
+        let (top_col, bottom_col) = match terrain_color(point.ground_z, elev_bounds) {
+            Some(base) => (base.gamma_multiply(0.45), base.gamma_multiply(0.16)),
+            None => (fallback.gamma_multiply(0.24), fallback.gamma_multiply(0.10)),
+        };
+        mesh.colored_vertex(top, top_col);
+        mesh.colored_vertex(pos2(top.x, floor), bottom_col);
         if index > 0 {
             let last = index as u32 * 2 + 1;
             mesh.add_triangle(last - 3, last - 2, last - 1);
@@ -59,6 +91,33 @@ fn ground_fill(scale: &Scale, profile: &[TrajectoryPoint], colour: Color32) -> M
         }
     }
     mesh
+}
+
+fn sample_at_distance(profile: &[TrajectoryPoint], dist_m: f64) -> Option<TrajectoryPoint> {
+    if profile.is_empty() {
+        return None;
+    }
+    if profile.len() == 1 || dist_m <= profile[0].distance_m {
+        return Some(profile[0]);
+    }
+    let last = *profile.last()?;
+    if dist_m >= last.distance_m {
+        return Some(last);
+    }
+    let hi = profile.partition_point(|p| p.distance_m < dist_m);
+    let lo = hi.saturating_sub(1);
+    let a = profile[lo];
+    let b = profile[hi];
+    let span = b.distance_m - a.distance_m;
+    if !span.is_finite() || span <= 1e-9 {
+        return Some(a);
+    }
+    let t = ((dist_m - a.distance_m) / span).clamp(0.0, 1.0);
+    Some(TrajectoryPoint {
+        distance_m: a.distance_m + (b.distance_m - a.distance_m) * t,
+        ground_z: a.ground_z + (b.ground_z - a.ground_z) * t,
+        arc_z: a.arc_z + (b.arc_z - a.arc_z) * t,
+    })
 }
 
 fn diamond(centre: Pos2, r: f32) -> Vec<Pos2> {
@@ -71,7 +130,7 @@ fn diamond(centre: Pos2, r: f32) -> Vec<Pos2> {
 }
 
 fn label(painter: &Painter, at: Pos2, anchor: Align2, text: String, colour: Color32) {
-    painter.text(at, anchor, text, FontId::monospace(11.5), colour);
+    painter.text(at, anchor, text, FontId::monospace(11.0), colour);
 }
 
 fn dashed_line(painter: &Painter, from: Pos2, to: Pos2, dash: f32, gap: f32, stroke: Stroke) {
@@ -90,30 +149,98 @@ fn dashed_line(painter: &Painter, from: Pos2, to: Pos2, dash: f32, gap: f32, str
     }
 }
 
-fn draw(
-    painter: &Painter,
-    rect: Rect,
-    solution: &FiringSolution,
-    obstacle: Option<ObstacleCheck>,
-    los: Option<DirectLosCheck>,
-    category: WeaponCategory,
-    colours: &Palette,
-) {
+fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
+    const HEADER_H: f32 = 16.0;
+    const AXIS_LEFT_W: f32 = 42.0;
+    const AXIS_BOTTOM_H: f32 = 14.0;
+    let solution = view.solution;
+    let obstacle = view.obstacle;
+    let los = view.los;
+    let category = view.category;
+    let colours = view.colours;
     let guided = category == WeaponCategory::Atgm;
     let emplacement = category == WeaponCategory::Emplacement;
     let profile = &solution.profile;
-    let scale = Scale::around(rect, profile, (!guided).then_some(los).flatten());
+    // Reserve header, Y-axis, and X-axis strips so labels never collide with the plot.
+    let plot_left = (rect.left() + AXIS_LEFT_W).min(rect.right());
+    let plot_top = (rect.top() + HEADER_H).min(rect.bottom());
+    let plot_bottom = (rect.bottom() - AXIS_BOTTOM_H).max(plot_top);
+    let plot_rect = Rect::from_min_max(pos2(plot_left, plot_top), pos2(rect.right(), plot_bottom));
+    if plot_rect.width() < 2.0 || plot_rect.height() < 2.0 {
+        return;
+    }
+    let scale = Scale::around(plot_rect, profile, (!guided).then_some(los).flatten());
 
-    // Subtle horizontal altitude gridlines.
+    // Subtle horizontal altitude gridlines and Y-axis altitude labels.
     let grid_stroke = Stroke::new(1.0, colours.hairline.gamma_multiply(0.55));
-    for fraction in [0.25_f32, 0.5, 0.75] {
-        let y = rect.bottom() - rect.height() * fraction;
-        painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], grid_stroke);
+    let axis_font = FontId::monospace(10.0);
+    for fraction in [0.0_f32, 0.5, 1.0] {
+        let y = plot_rect.bottom() - plot_rect.height() * fraction;
+        painter.line_segment([pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)], grid_stroke);
+        let z = scale.low + (scale.high - scale.low) * f64::from(fraction);
+        let anchor = if fraction == 0.0 {
+            Align2::RIGHT_BOTTOM
+        } else if fraction == 1.0 {
+            Align2::RIGHT_TOP
+        } else {
+            Align2::RIGHT_CENTER
+        };
+        painter.text(
+            pos2(plot_rect.left() - 4.0, y),
+            anchor,
+            format!("{z:.0}m"),
+            axis_font.clone(),
+            colours.muted,
+        );
     }
 
-    // Muted translucent terrain silhouette (`rgba(255,255,255,0.10)` in dark mode).
-    let soil = colours.text.gamma_multiply(0.10);
-    painter.add(ground_fill(&scale, profile, soil));
+    // X-axis distance ticks & labels (3 ticks narrow, 5 ticks wide).
+    let x_fractions: &[f32] = if plot_rect.width() < 380.0 {
+        &[0.0, 0.5, 1.0]
+    } else {
+        &[0.0, 0.25, 0.5, 0.75, 1.0]
+    };
+    for &fraction in x_fractions {
+        let x = plot_rect.left() + plot_rect.width() * fraction;
+        painter.line_segment(
+            [pos2(x, plot_rect.bottom()), pos2(x, plot_rect.bottom() + 3.0)],
+            Stroke::new(1.0, colours.muted.gamma_multiply(0.6)),
+        );
+        let dist = scale.distance * f64::from(fraction);
+        let anchor = if fraction == 0.0 {
+            Align2::LEFT_TOP
+        } else if fraction == 1.0 {
+            Align2::RIGHT_TOP
+        } else {
+            Align2::CENTER_TOP
+        };
+        painter.text(
+            pos2(x, plot_rect.bottom() + 3.0),
+            anchor,
+            format!("{dist:.0}m"),
+            axis_font.clone(),
+            colours.muted,
+        );
+    }
+
+    // Optional water-level reference line (dedicated water blue, distinct from friendly).
+    if let Some(water) = view.water_level {
+        if water >= scale.low && water <= scale.high {
+            let y = scale.at(0.0, water).y;
+            let water_col = if view.dark {
+                Color32::from_rgb(56, 152, 255).gamma_multiply(0.45)
+            } else {
+                Color32::from_rgb(24, 112, 210).gamma_multiply(0.45)
+            };
+            painter.line_segment(
+                [pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)],
+                Stroke::new(1.0, water_col),
+            );
+        }
+    }
+
+    // Hypsometric 2D terrain cross-section matching the map contour ramp.
+    painter.add(ground_fill(&scale, profile, view.elev_bounds, colours.text));
     let line = |height: fn(&TrajectoryPoint) -> f64| -> Vec<Pos2> {
         profile
             .iter()
@@ -122,7 +249,29 @@ fn draw(
     };
     let ground = line(|p| p.ground_z);
     let arc = line(|p| p.arc_z);
-    painter.add(Shape::line(ground.clone(), Stroke::new(1.0, colours.muted)));
+    if terrain_color(view.elev_bounds.0, view.elev_bounds).is_some() {
+        for pair in profile.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            let mid_z = 0.5 * (a.ground_z + b.ground_z);
+            let seg_col = terrain_color(mid_z, view.elev_bounds).unwrap_or(colours.muted);
+            let stroke_col = if view.dark {
+                seg_col
+            } else {
+                Color32::from_rgb(
+                    (f32::from(seg_col.r()) * 0.72).round() as u8,
+                    (f32::from(seg_col.g()) * 0.72).round() as u8,
+                    (f32::from(seg_col.b()) * 0.72).round() as u8,
+                )
+            };
+            painter.line_segment(
+                [scale.at(a.distance_m, a.ground_z), scale.at(b.distance_m, b.ground_z)],
+                Stroke::new(1.5, stroke_col),
+            );
+        }
+    } else {
+        painter.add(Shape::line(ground.clone(), Stroke::new(1.5, colours.muted)));
+    }
 
     // Subtle straight dashed direct-LOS sightline (reverse-slope defilade check
     // for ballistic weapons; guided ATGMs draw the LOS beam as the primary line).
@@ -211,6 +360,18 @@ fn draw(
         for arm in [Vec2::new(6.0, 6.0), Vec2::new(6.0, -6.0)] {
             painter.line_segment([centre - arm, centre + arm], stroke);
         }
+        let (tag_pos, anchor) = if centre.x > plot_rect.right() - 64.0 {
+            (centre + Vec2::new(-8.0, -6.0), Align2::RIGHT_BOTTOM)
+        } else {
+            (centre + Vec2::new(8.0, -6.0), Align2::LEFT_BOTTOM)
+        };
+        painter.text(
+            tag_pos,
+            anchor,
+            format!("HIT {:.0}M", hit.distance_m),
+            FontId::monospace(10.0),
+            colours.danger,
+        );
     }
 
     let shooter_z = profile.first().map_or(0.0, |p| p.arc_z);
@@ -278,11 +439,53 @@ fn draw(
         ),
         colours.muted,
     );
+
+    // Interactive hover crosshair & clamped readout pill.
+    if let Some(pointer) = view.hover_pos.filter(|p| plot_rect.contains(*p)) {
+        let frac = ((pointer.x - plot_rect.left()) / plot_rect.width()).clamp(0.0, 1.0);
+        let dist_m = scale.distance * f64::from(frac);
+        if let Some(sample) = sample_at_distance(profile, dist_m) {
+            let x = scale.at(sample.distance_m, sample.ground_z).x;
+            painter.line_segment(
+                [pos2(x, plot_rect.top()), pos2(x, plot_rect.bottom())],
+                Stroke::new(1.0, colours.text.gamma_multiply(0.35)),
+            );
+            let g_pos = scale.at(sample.distance_m, sample.ground_z);
+            let a_pos = scale.at(sample.distance_m, sample.arc_z);
+            let g_col = terrain_color(sample.ground_z, view.elev_bounds).unwrap_or(colours.muted);
+            painter.circle_filled(g_pos, 3.0, g_col);
+            painter.circle_filled(a_pos, 3.0, colours.vector);
+
+            let readout = format!(
+                "{:.0}m · GND {:.0}m · ARC {:.0}m",
+                sample.distance_m, sample.ground_z, sample.arc_z
+            );
+            let galley = painter.layout_no_wrap(readout, FontId::monospace(10.5), colours.text);
+            let pad = Vec2::new(6.0, 3.0);
+            let pill_size = galley.size() + pad * 2.0;
+            let mut pill_x = x + 8.0;
+            if pill_x + pill_size.x > plot_rect.right() {
+                pill_x = x - 8.0 - pill_size.x;
+            }
+            pill_x = pill_x.clamp(plot_rect.left(), (plot_rect.right() - pill_size.x).max(plot_rect.left()));
+            let pill_y = (plot_rect.top() + 2.0)
+                .clamp(plot_rect.top(), (plot_rect.bottom() - pill_size.y).max(plot_rect.top()));
+            let pill_rect = Rect::from_min_size(pos2(pill_x, pill_y), pill_size);
+            painter.rect(
+                pill_rect,
+                CornerRadius::ZERO,
+                colours.popup_bg,
+                Stroke::new(1.0, colours.popup_border),
+                StrokeKind::Inside,
+            );
+            painter.galley(pill_rect.min + pad, galley, colours.text);
+        }
+    }
 }
 
 impl CalcApp {
     pub(crate) fn side_view(&self, ui: &mut Ui, shots: &[Shot]) {
-        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let painter = ui.painter_at(rect);
         let colours = theme::palette(self.settings.dark);
         painter.rect_filled(rect, 0.0, colours.inset);
@@ -296,15 +499,20 @@ impl CalcApp {
         let solution = active_shot.and_then(|shot| shot.solution.as_ref().ok());
         match solution {
             Some(solution) if solution.profile.len() >= 2 => {
-                draw(
-                    &painter,
-                    rect.shrink(8.0),
+                let elev_bounds = self.map.as_ref().map_or((0.0, 0.0), |m| m.elev_bounds);
+                let water_level = self.map.as_ref().and_then(|m| m.ground.water_level);
+                let view = ProfileView {
                     solution,
-                    active_shot.and_then(|s| s.obstacle),
-                    active_shot.map(|s| s.los),
-                    self.weapon().category,
+                    obstacle: active_shot.and_then(|s| s.obstacle),
+                    los: active_shot.map(|s| s.los),
+                    category: self.weapon().category,
+                    elev_bounds,
+                    water_level,
+                    hover_pos: response.hover_pos(),
+                    dark: self.settings.dark,
                     colours,
-                );
+                };
+                draw(&painter, rect.shrink(8.0), &view);
             }
             _ => {
                 painter.text(
@@ -316,5 +524,41 @@ impl CalcApp {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_at_distance_interpolates_and_clamps_safely() {
+        assert_eq!(sample_at_distance(&[], 10.0), None);
+        let single = [TrajectoryPoint {
+            distance_m: 5.0,
+            ground_z: 12.0,
+            arc_z: 20.0,
+        }];
+        assert_eq!(sample_at_distance(&single, 0.0), Some(single[0]));
+        assert_eq!(sample_at_distance(&single, 100.0), Some(single[0]));
+
+        let pts = [
+            TrajectoryPoint {
+                distance_m: 0.0,
+                ground_z: 10.0,
+                arc_z: 10.0,
+            },
+            TrajectoryPoint {
+                distance_m: 100.0,
+                ground_z: 50.0,
+                arc_z: 90.0,
+            },
+        ];
+        assert_eq!(sample_at_distance(&pts, -5.0), Some(pts[0]));
+        assert_eq!(sample_at_distance(&pts, 200.0), Some(pts[1]));
+        let mid = sample_at_distance(&pts, 50.0).expect("mid");
+        assert!((mid.distance_m - 50.0).abs() < 1e-6);
+        assert!((mid.ground_z - 30.0).abs() < 1e-6);
+        assert!((mid.arc_z - 50.0).abs() < 1e-6);
     }
 }
