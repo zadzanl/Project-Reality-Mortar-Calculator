@@ -120,8 +120,9 @@ fn game_heights(game: &Path, map: &str) -> Result<Option<Vec<u16>>> {
     let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?))?;
     let name = zip
         .file_names()
+        .filter_map(std::result::Result::ok)
         .find(|name| name.eq_ignore_ascii_case("heightmapprimary.raw"))
-        .map(str::to_owned)
+        .map(std::borrow::Cow::into_owned)
         .ok_or("level has no heightmapprimary.raw")?;
     let mut raw = Vec::new();
     zip.by_name(&name)?.read_to_end(&mut raw)?;

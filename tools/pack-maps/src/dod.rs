@@ -168,7 +168,7 @@ fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
         let mut zip = ZipArchive::new(BufReader::new(File::open(&path)?))?;
         for idx in 0..zip.len() {
             let mut file = zip.by_index(idx)?;
-            if !file.name().to_ascii_lowercase().ends_with(".tweak") {
+            if !file.name()?.to_ascii_lowercase().ends_with(".tweak") {
                 continue;
             }
             let mut raw = Vec::new();
@@ -207,7 +207,7 @@ fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
         let mut zip = ZipArchive::new(BufReader::new(File::open(&path)?))?;
         for idx in 0..zip.len() {
             let mut file = zip.by_index(idx)?;
-            let entry_lower = file.name().to_ascii_lowercase();
+            let entry_lower = file.name()?.to_ascii_lowercase();
             if !entry_lower.ends_with(".tweak") {
                 continue;
             }
@@ -1144,7 +1144,8 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         let mut archive = ZipArchive::new(BufReader::new(File::open(&server_zip)?))?;
         let names: HashMap<String, String> = (0..archive.len())
             .filter_map(|i| {
-                let name = archive.by_index(i).ok()?.name().to_owned();
+                let file = archive.by_index(i).ok()?;
+                let name = file.name().ok()?.into_owned();
                 Some((name.to_ascii_lowercase(), name))
             })
             .collect();
