@@ -106,6 +106,9 @@ impl Trajectory {
 
     fn vacuum_angle(&self, distance: f64, height: f64, arc: ArcMode) -> Option<f64> {
         let (g, v2) = (self.gravity, self.velocity * self.velocity);
+        if !(g.is_finite() && g > 0.0 && v2.is_finite() && v2 > 0.0 && distance.is_finite() && distance > 0.0 && height.is_finite()) {
+            return None;
+        }
         let discriminant = v2 * v2 - g * (g * distance * distance + 2.0 * v2 * height);
         if discriminant < 0.0 {
             return None;
@@ -121,6 +124,9 @@ impl Trajectory {
     /// Horizontal distance at which the falling shell passes `height`.
     pub fn range_to_height(&self, angle: f64, height: f64) -> Option<f64> {
         let (g, k) = (self.gravity, self.drag);
+        if !(g.is_finite() && g > 0.0 && self.velocity.is_finite() && self.velocity > 0.0 && k.is_finite() && k >= 0.0 && angle.is_finite() && height.is_finite()) {
+            return None;
+        }
         let (vx, vy) = (self.velocity * angle.cos(), self.velocity * angle.sin());
         // Position after `t` seconds.
         let at = |t: f64| {
@@ -140,8 +146,13 @@ impl Trajectory {
             return None;
         }
         let (mut early, mut late) = (apex_time, apex_time + 1.0);
+        let mut guard = 0u32;
         while at(late).1 > height {
             late *= 2.0;
+            guard += 1;
+            if !late.is_finite() || guard > 64 {
+                return None;
+            }
         }
         for _ in 0..BISECTIONS {
             let middle = 0.5 * (early + late);

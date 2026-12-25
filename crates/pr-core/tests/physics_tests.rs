@@ -69,6 +69,12 @@ fn bundled_data_is_consistent() {
     assert!(!technical.factions.iter().any(|f| f == "us" || f == "idf"));
     for (name, map) in &catalog.maps {
         assert!(map.size > 0.0 && map.resolution > 1, "{name}");
+        for faction in &map.factions {
+            assert!(
+                armory.factions.contains_key(faction),
+                "{name} lists unknown faction {faction}"
+            );
+        }
         for id in &map.vehicle_weapons {
             assert!(armory.by_id(id).is_some(), "{name} lists unknown weapon {id}");
         }
@@ -927,4 +933,110 @@ fn horizontal_traverse_cone_wrap_around_and_limits() {
 
     // 360° mount (`-180..+180`) is always inside arc.
     assert!(is_within_traverse(0.0, 180.0, -180.0, 180.0));
+}
+
+#[test]
+fn park_ring_detects_thin_ridge_on_4km_map_and_low_angle_hmg_zero() {
+    use pr_core::{compute_fire_from_ring, FireFromOptions, ParkStatus};
+
+    // S1-001: 4 km map with a 1-cell tall wall near the midpoint of a ~2000 m shot.
+    // A 256-step cap (~7.8–15.6 m) could step right over a 4 m ridge.
+    let res = 1025usize;
+    let map_size = 4096.0;
+    let height_scale = 200.0;
+    let mut data = vec![0u16; res * res];
+    // Fill a thin vertical wall along x = 512 (world x = 2048 m, 1 cell wide).
+    for row in 0..res {
+        data[row * res + 512] = 65535;
+    }
+    let hm = Heightmap::new(res, map_size, height_scale, data).unwrap();
+    let dshk = weapon("static_dshk");
+    // S1-002: static_dshk zeroed at 300 m must report flat_range_m near 300 m, not ~1000+ m from a 0.5° floor.
+    let ring = compute_fire_from_ring(
+        &hm,
+        Vec2::new(2600.0, 2048.0),
+        &dshk,
+        FireFromOptions {
+            locked_elev_deg: 0.1,
+            rays: 8,
+            muzzle_above_ground_m: 1.5,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("dshk ring");
+    assert!(
+        ring.flat_range_m > 50.0 && ring.flat_range_m < 600.0,
+        "expected low-angle HMG flat_range_m under 600 m, got {}",
+        ring.flat_range_m
+    );
+
+    // Also test a wall between target and western mortar firing position on 4 km map.
+    let mortar = weapon("mortar_m252");
+    let low_wall_ring = compute_fire_from_ring(
+        &hm,
+        Vec2::new(2100.0, 2048.0),
+        &mortar,
+        FireFromOptions {
+            locked_elev_deg: 46.0,
+            rays: 36,
+            muzzle_above_ground_m: 1.0,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("mortar ring");
+    // Bearing 270° (West) crosses the 200 m tall wall at x = 2048 m near the target.
+    let west = low_wall_ring
+        .samples
+        .iter()
+        .find(|s| (s.bearing_deg - 270.0).abs() < 1e-6)
+        .expect("west sample");
+    assert_eq!(west.status, ParkStatus::BlockedOrDod);
+}
+
+#[test]
+fn core_guards_reject_nan_non_positive_gravity_and_resolution_overflow() {
+    use pr_core::Trajectory;
+
+    let bad_traj = Trajectory {
+        velocity: 100.0,
+        gravity: 0.0,
+        drag: 0.0,
+    };
+    assert_eq!(bad_traj.range_to_height(0.5, 0.0), None);
+    assert_eq!(bad_traj.angle_to(100.0, 0.0, ArcMode::Low), None);
+
+    let mortar = weapon("mortar_m252");
+    let nan_res = solve_firing_solution(
+        &mortar,
+        Vec3::new(f64::NAN, 0.0, 0.0),
+        Vec3::new(500.0, 0.0, 0.0),
+        SolveOptions::default(),
+    );
+    assert!(matches!(nan_res, Err(SolutionError::InvalidCoordinate(_))));
+
+    let zero_g_res = solve_firing_solution(
+        &mortar,
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(500.0, 0.0, 0.0),
+        SolveOptions {
+            base_gravity: 0.0,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(zero_g_res, Err(SolutionError::InvalidCoordinate(_))));
+
+    assert!(matches!(
+        Heightmap::new(usize::MAX, 1024.0, 100.0, vec![]),
+        Err(SolutionError::InvalidCoordinate(_))
+    ));
+    let hm = Heightmap::new(2, 100.0, 50.0, vec![0, 0, 0, 0])
+        .unwrap()
+        .with_water_level(Some(12.5));
+    assert_eq!(hm.elevation_at(f64::NAN, 10.0), 12.5);
 }
