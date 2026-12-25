@@ -150,7 +150,10 @@ impl CalcApp {
             return;
         };
         match self.keypad.target {
-            PickerTarget::Launcher => self.mission.launcher = Some(spot),
+            PickerTarget::Launcher => {
+                self.mission.launcher = Some(spot);
+                self.snapped = None;
+            }
             PickerTarget::Target => self.mission.aim_at(spot),
         }
         self.message = None;

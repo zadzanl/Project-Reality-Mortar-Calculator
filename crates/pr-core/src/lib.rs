@@ -12,18 +12,20 @@ pub mod weapons;
 
 pub use ballistics::{
     calculate_azimuth, calculate_distance, check_direct_los, check_near_obstacle,
-    check_terrain_clearance, compute_dispersion, compute_fire_from_ring, default_locked_elev_deg,
-    degrees_to_mils, mils_to_degrees, parking_delta_for_shooter, radians_to_degrees,
-    radians_to_mils, range_envelope, sight_setting, solve_firing_solution, solve_pod_timed,
+    check_terrain_clearance, check_traverse, compute_dispersion, compute_fire_from_ring,
+    default_locked_elev_deg, degrees_to_mils, is_within_traverse, mils_to_degrees,
+    parking_delta_for_shooter, radians_to_degrees, radians_to_mils, range_envelope,
+    shortest_angle_diff_deg, sight_setting, solve_firing_solution, solve_pod_timed,
     solve_with_terrain, solve_zero_aim, terrain_range_envelope, zero_locked_elev_deg, ArcMode,
     DirectLosCheck, DispersionEllipse, FireFromOptions, FireFromRing, FireFromSample,
     FiringSolution, NearObstacle, ObstacleCheck, ParkStatus, ParkingDelta, PodTimedCue,
     SightSetting, SolutionError, SolutionWarning, SolveOptions, TerrainCollision, TrajectoryPoint,
-    ZeroAimSolution,
+    TraverseCheck, ZeroAimSolution,
 };
 pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
-    DodLayer, DodTeam, DodZone, LayerAssets, LayerVehicleSpawn, MortarStatus, WeaponAvailability,
+    DodLayer, DodTeam, DodZone, LayerAssets, LayerEmplacement, LayerVehicleSpawn, MortarStatus,
+    WeaponAvailability,
 };
 pub use grid::{
     grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, pr_keypad_scale, xy_to_grid,

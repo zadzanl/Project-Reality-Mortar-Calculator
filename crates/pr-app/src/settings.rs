@@ -26,6 +26,8 @@ pub struct Settings {
     pub grid_labels: bool,
     /// Render main-base Dome of Death (DOD) boundaries for the selected layer.
     pub dod: bool,
+    /// Render map-spawned static emplacement pins for the selected layer (`E`).
+    pub emplacements: bool,
     pub contours: bool,
     pub contour_opacity: f32,
     pub rings: bool,
@@ -60,6 +62,7 @@ impl Default for Settings {
             grid: true,
             grid_labels: false,
             dod: true,
+            emplacements: true,
             contours: false,
             contour_opacity: 0.8,
             rings: true,

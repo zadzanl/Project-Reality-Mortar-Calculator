@@ -16,16 +16,21 @@ const HALF_WHEELBASE_M: f64 = 2.5;
 /// Default height of the muzzle above the ground under the shooter (m).
 ///
 /// Mortars keep ground-to-ground height to match PR's range table and the
-/// legacy calculator; low-angle infantry and vehicle weapons need real muzzle
+/// legacy calculator; static emplacements honor their `.tweak`-extracted
+/// mount height; low-angle infantry and vehicle weapons need real muzzle
 /// height so gentle terrain swells near the shooter do not falsely trip the
 /// terrain-obstruction check.
-pub fn muzzle_height_m(category: WeaponCategory) -> f64 {
-    match category {
+pub fn muzzle_height_m(weapon: &WeaponProfile) -> f64 {
+    if let Some(h) = weapon.muzzle_height_m {
+        return h;
+    }
+    match weapon.category {
         WeaponCategory::Mortar => 0.0,
         WeaponCategory::Grenadier => 1.5,
         WeaponCategory::Vehicle => 2.2,
         WeaponCategory::Rocket => 2.0,
         WeaponCategory::Atgm => 1.8,
+        WeaponCategory::Emplacement => 1.2,
     }
 }
 
@@ -107,7 +112,7 @@ impl Setup<'_> {
         launcher_offset_m: f64,
         target: &Target,
     ) -> Shot {
-        let muzzle_above_ground = muzzle_height_m(self.weapon.category) + launcher_offset_m;
+        let muzzle_above_ground = muzzle_height_m(self.weapon) + launcher_offset_m;
         let stands_at = ground.elevation_at(launcher.x, launcher.y) + muzzle_above_ground;
         let ground_m = ground.elevation_at(target.at.x, target.at.y);
         let from = Vec3::new(launcher.x, launcher.y, stands_at);
@@ -136,7 +141,7 @@ impl Setup<'_> {
             .zip(self.near_obstacle)
             .and_then(|(sol, obs)| check_near_obstacle(sol, muzzle_above_ground, obs));
         let launcher_eye =
-            muzzle_height_m(self.weapon.category).max(LAUNCHER_LOS_MIN_M) + launcher_offset_m;
+            muzzle_height_m(self.weapon).max(LAUNCHER_LOS_MIN_M) + launcher_offset_m;
         let target_eye = TARGET_LOS_HEIGHT_M + target.offset_m;
         let los = check_direct_los(ground, launcher, launcher_eye, target.at, target_eye);
         let pod = (self.weapon.sight_mode == SightMode::PodTimed)
@@ -215,6 +220,12 @@ pub fn radio_call(number: usize, grid: &str, weapon: &WeaponProfile, shot: &Shot
         call += &format!(" | {prefix} at {:.0} m", hit.distance_m);
     } else if weapon.is_guided() {
         call += " | LOS CLEAR";
+    } else if weapon.category == WeaponCategory::Emplacement {
+        call += if shot.los.exposed {
+            " | LOS CLEAR"
+        } else {
+            " | INDIRECT"
+        };
     }
     if let Some(obs) = shot.obstacle.filter(|o| !o.clears) {
         call += &format!(" | OBSTACLE at {:.0} m", obs.distance_m);

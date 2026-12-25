@@ -9,7 +9,8 @@ use eframe::egui::{
 };
 use pr_core::{
     calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, triangulate_polygon,
-    xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus, Vec2, GRID_COLUMNS,
+    xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus, Vec2, WeaponsConfig,
+    GRID_COLUMNS,
 };
 
 use crate::app::{ActiveMap, CachedEnvelope, CalcApp};
@@ -62,6 +63,76 @@ fn diamond(centre: Pos2, radius: f32) -> Vec<Pos2> {
     .into_iter()
     .map(|(x, y)| centre + Offset::new(x, y))
     .collect()
+}
+
+pub(crate) fn short_emplacement_tag(weapon_id: &str) -> &'static str {
+    match weapon_id {
+        "static_zis3_he" | "static_zis3_ap" => "ZIS-3",
+        "static_pak40_he" | "static_pak40_ap" => "PAK 40",
+        "static_pak36_he" | "static_pak36_ap" => "PAK 36",
+        "static_m1937_he" | "static_m1937_ap" => "M1937",
+        "static_us_m1_he" | "static_us_m1_ap" => "M5 AT",
+        "static_flak18_he" | "static_flak18_ap" => "FLAK 18",
+        "static_spg9_frag" | "static_spg9_heat" => "SPG-9",
+        "static_zpu4" => "ZPU-4",
+        "static_zu232" | "static_zu232_mounted" => "ZU-23",
+        "static_flakvierling38" => "FLAK 4X",
+        "static_flak38" => "FLAK 38",
+        "static_m1939_37mm" => "37MM",
+        "static_m167_vads" => "VADS",
+        "static_rh202" => "RH 202",
+        "static_m51_quad50" => "QUAD .50",
+        "static_dshk" => "DSHK",
+        "static_type85_hmg" => "HMG",
+        "static_mg42_bunker" => "MG 42",
+        "static_m1919_bunker" => "M1919",
+        "static_gpmg_bunker" => "MG",
+        "atgm_tow" => "TOW",
+        "atgm_milan" => "MILAN",
+        "atgm_hj8" => "HJ-8",
+        "mortar_m252" => "M252",
+        _ => "GUN",
+    }
+}
+
+struct SectorStyle {
+    radius_px: f32,
+    color: Color32,
+    fill_alpha: u8,
+    edge_alpha: u8,
+    edge_width: f32,
+}
+
+fn draw_traverse_sector(
+    painter: &Painter,
+    origin: Pos2,
+    facing_deg: f64,
+    yaw_min_deg: f64,
+    yaw_max_deg: f64,
+    style: SectorStyle,
+) {
+    let span = (yaw_max_deg - yaw_min_deg).clamp(1.0, 359.0);
+    let steps = ((span / 5.0).ceil() as usize).clamp(8, 72);
+    let mut arc_pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let az = (facing_deg + yaw_min_deg + span * (i as f64 / steps as f64)).to_radians();
+        let (s, c) = az.sin_cos();
+        arc_pts.push(origin + Offset::new((s * f64::from(style.radius_px)) as f32, (-c * f64::from(style.radius_px)) as f32));
+    }
+    let fill = faded(style.color, style.fill_alpha);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(origin, fill);
+    for &p in &arc_pts {
+        mesh.colored_vertex(p, fill);
+    }
+    for i in 0..steps {
+        mesh.add_triangle(0, (i + 1) as u32, (i + 2) as u32);
+    }
+    painter.add(Shape::mesh(mesh));
+    let edge = Stroke::new(style.edge_width, faded(style.color, style.edge_alpha));
+    painter.line_segment([origin, arc_pts[0]], edge);
+    painter.line_segment([origin, *arc_pts.last().unwrap()], edge);
+    painter.add(Shape::line(arc_pts, Stroke::new(1.0, faded(style.color, style.edge_alpha))));
 }
 
 impl Sheet<'_> {
@@ -486,8 +557,139 @@ impl Sheet<'_> {
         }
     }
 
+    /// Map-spawned static emplacements with team-colored square BF5 markers,
+    /// directional barrel facing ticks, subtle limited-traverse wedges, and
+    /// full range + horizontal traverse sector on the snapped gun.
+    fn emplacements(
+        &self,
+        layer: &DodLayer,
+        weapons: &WeaponsConfig,
+        snapped_idx: Option<usize>,
+        snapped_range_m: Option<f64>,
+    ) {
+        if layer.emplacements.is_empty() {
+            return;
+        }
+        let size = self.map.info.size;
+        let whole = Rect::from_min_max(
+            self.at(Vec2::new(0.0, 0.0)),
+            self.at(Vec2::new(size, size)),
+        );
+        let map_clip = whole.intersect(self.rect);
+        let sector_painter = if map_clip.is_positive() {
+            self.painter.with_clip_rect(map_clip)
+        } else {
+            self.painter.clone()
+        };
+        let show_tags = self.view.zoom >= 0.35;
+        for (idx, emp) in layer.emplacements.iter().enumerate() {
+            let is_snapped = snapped_idx == Some(idx);
+            let origin = self.at(emp.map_xy(size));
+            if !is_snapped && !self.rect.expand(36.0).contains(origin) {
+                continue;
+            }
+            let colour = match emp.team {
+                2 => DARK.friendly,
+                1 => DARK.danger,
+                _ => DARK.text,
+            };
+            let weapon = weapons.by_id(&emp.weapon_id);
+            let facing = f64::from(emp.yaw_deg);
+
+            if let Some(w) = weapon {
+                if let (Some(ymin), Some(ymax)) = (w.yaw_min_deg, w.yaw_max_deg) {
+                    if w.has_limited_traverse() {
+                        if is_snapped {
+                            let r_m = snapped_range_m.unwrap_or(1500.0);
+                            let r_px = self.view.length(r_m).max(40.0);
+                            draw_traverse_sector(
+                                &sector_painter,
+                                origin,
+                                facing,
+                                ymin,
+                                ymax,
+                                SectorStyle {
+                                    radius_px: r_px,
+                                    color: colour,
+                                    fill_alpha: 22,
+                                    edge_alpha: 200,
+                                    edge_width: 1.5,
+                                },
+                            );
+                        } else {
+                            draw_traverse_sector(
+                                &sector_painter,
+                                origin,
+                                facing,
+                                ymin,
+                                ymax,
+                                SectorStyle {
+                                    radius_px: 22.0,
+                                    color: colour,
+                                    fill_alpha: 18,
+                                    edge_alpha: 115,
+                                    edge_width: 1.0,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Directional barrel facing tick.
+            let (s, c) = facing.to_radians().sin_cos();
+            let barrel_len = if is_snapped { 15.0 } else { 11.0 };
+            let tip = origin + Offset::new((s * barrel_len) as f32, (-c * barrel_len) as f32);
+            self.painter
+                .line_segment([origin, tip], Stroke::new(3.5, DARK.inverted_fg));
+            self.painter
+                .line_segment([origin, tip], Stroke::new(1.5, colour));
+
+            // Razor-sharp square BF5 turret base pin.
+            let half = if is_snapped { 4.5 } else { 3.5 };
+            let box_rect = Rect::from_center_size(origin, Offset::splat(half * 2.0));
+            self.painter.rect_filled(box_rect, 0.0, colour);
+            self.painter.rect_stroke(
+                box_rect,
+                0.0,
+                Stroke::new(1.25, DARK.inverted_fg),
+                StrokeKind::Outside,
+            );
+            if is_snapped {
+                let outer = box_rect.expand(4.0);
+                self.painter.rect_stroke(
+                    outer,
+                    0.0,
+                    Stroke::new(1.25, DARK.text),
+                    StrokeKind::Outside,
+                );
+            }
+
+            if show_tags || is_snapped {
+                let tag = short_emplacement_tag(&emp.weapon_id).to_owned();
+                let anchor_pos = origin + Offset::new(0.0, half + 8.0);
+                let style = if is_snapped {
+                    TagStyle {
+                        fg: DARK.inverted_fg,
+                        bg: DARK.text,
+                        border: DARK.text,
+                    }
+                } else {
+                    TagStyle::glass(colour, faded(colour, 130))
+                };
+                self.tag(
+                    anchor_pos,
+                    Align2::CENTER_TOP,
+                    tag,
+                    style,
+                    FontId::new(9.5, semibold_family()),
+                );
+            }
+        }
+    }
+
     /// Grid, height and, once placed, distance and bearing.
-    fn under_pointer(&self, pointer: Pos2, shooter: Option<Vec2>) {
+    fn under_pointer(&self, pointer: Pos2, shooter: Option<Vec2>, hover_note: Option<&str>) {
         let spot = self.view.to_world(self.rect, pointer);
         let size = self.map.info.size;
         if !(0.0..=size).contains(&spot.x) || !(0.0..=size).contains(&spot.y) {
@@ -501,6 +703,9 @@ impl Sheet<'_> {
             let distance = calculate_distance(from.x, from.y, spot.x, spot.y);
             let azimuth = calculate_azimuth(from.x, from.y, spot.x, spot.y);
             text += &format!("  |  {distance:.0} M  {azimuth:.0}°");
+        }
+        if let Some(note) = hover_note {
+            text += &format!("  |  {note}");
         }
         let corner = self.rect.left_bottom() + Offset::new(8.0, -8.0);
         self.tag(
@@ -567,12 +772,19 @@ impl CalcApp {
         if self.settings.grid {
             sheet.grid(self.settings.grid_labels);
         }
+        if self.settings.emplacements {
+            if let Some(layer) = self.active_dod_layer() {
+                let snapped_range = self.envelope_cache.as_ref().map(|e| e.far_flat);
+                sheet.emplacements(layer, &self.weapons, self.snapped_index(), snapped_range);
+            }
+        }
         self.paint_fire(&sheet, shots);
         if self.canvas.crosshair {
             sheet.center_reticle();
         }
         if let Some(pointer) = pointer {
-            sheet.under_pointer(pointer, self.mission.launcher);
+            let hover_note = self.hovered_emplacement_note(rect, view, pointer);
+            sheet.under_pointer(pointer, self.mission.launcher, hover_note.as_deref());
         }
         sheet.scale_bar();
         sheet.painter.rect_stroke(

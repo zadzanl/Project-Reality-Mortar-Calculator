@@ -382,21 +382,105 @@ pub fn range_envelope(weapon: &WeaponProfile, base_gravity: f64) -> Option<(f64,
         let far = weapon.guided_max_range();
         return (far > 10.0).then_some((10.0, far));
     }
-    const STEPS: u32 = 600;
     let trajectory = weapon.trajectory(base_gravity);
-    let low = weapon.min_elev_deg.max(0.1);
-    let span = weapon.max_elev_deg.min(89.9) - low;
-    (0..=STEPS)
-        .filter_map(|step| {
-            let angle = (low + span * f64::from(step) / f64::from(STEPS)).to_radians();
-            let range = trajectory.range_to_height(angle, 0.0)?;
+    let low = weapon.min_elev_deg.max(0.05);
+    let high = weapon.max_elev_deg.min(89.9);
+    if high <= low {
+        return None;
+    }
+    // Dense sub-scan at shallow angles (0.05°..10°) captures high-velocity TTL-capped
+    // guns (ZPU-4, ZU-23-2, ZiS-3, PaK 40) to sub-metre precision alongside high arcs.
+    let split = high.min(10.0);
+    let mut envelope: Option<(f64, f64)> = None;
+    let mut probe = |deg: f64| {
+        let angle = deg.to_radians();
+        if let Some(range) = trajectory.range_to_height(angle, 0.0) {
             let alive = weapon.ttl_s <= 0.0 || trajectory.time_to(angle, range) <= weapon.ttl_s;
-            alive.then_some(range)
-        })
-        .fold(None, |envelope, range| {
-            let (near, far) = envelope.unwrap_or((range, range));
-            Some((near.min(range), far.max(range)))
-        })
+            if alive {
+                let (near, far) = envelope.unwrap_or((range, range));
+                envelope = Some((near.min(range), far.max(range)));
+            }
+        }
+    };
+    const SHALLOW_STEPS: u32 = 250;
+    const MAIN_STEPS: u32 = 400;
+    if split > low {
+        for step in 0..=SHALLOW_STEPS {
+            probe(low + (split - low) * f64::from(step) / f64::from(SHALLOW_STEPS));
+        }
+    }
+    if high > split {
+        for step in 0..=MAIN_STEPS {
+            probe(split + (high - split) * f64::from(step) / f64::from(MAIN_STEPS));
+        }
+    }
+    envelope
+}
+
+/// Shortest signed angular difference from `from_deg` to `to_deg` in `[-180°, +180°]`
+/// (positive = clockwise / right, negative = counter-clockwise / left).
+pub fn shortest_angle_diff_deg(from_deg: f64, to_deg: f64) -> f64 {
+    ((to_deg - from_deg + 540.0).rem_euclid(360.0)) - 180.0
+}
+
+/// Horizontal traverse arc check for a fixed-facing static emplacement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraverseCheck {
+    /// True when the target azimuth lies within `[yaw_min_deg, yaw_max_deg]`.
+    pub within_arc: bool,
+    /// Signed target bearing relative to emplacement center facing (`[-180°, +180°]`).
+    pub relative_deg: f64,
+    /// Signed overshoot past the nearest traverse stop (`0.0` when inside arc;
+    /// positive = past Right stop, negative = past Left stop).
+    pub outside_deg: f64,
+}
+
+/// Check whether `target_azimuth_deg` falls within an emplacement's horizontal
+/// swivel arc `[yaw_min_deg, yaw_max_deg]` around `emplacement_yaw_deg`.
+pub fn check_traverse(
+    emplacement_yaw_deg: f64,
+    target_azimuth_deg: f64,
+    yaw_min_deg: f64,
+    yaw_max_deg: f64,
+) -> TraverseCheck {
+    let relative_deg = shortest_angle_diff_deg(emplacement_yaw_deg, target_azimuth_deg);
+    if (yaw_max_deg - yaw_min_deg) >= 359.0 {
+        return TraverseCheck {
+            within_arc: true,
+            relative_deg,
+            outside_deg: 0.0,
+        };
+    }
+    if relative_deg >= yaw_min_deg && relative_deg <= yaw_max_deg {
+        return TraverseCheck {
+            within_arc: true,
+            relative_deg,
+            outside_deg: 0.0,
+        };
+    }
+    // Pick the nearest mechanical stop (handling wrap-around across ±180° cleanly).
+    let past_right = (relative_deg - yaw_max_deg).rem_euclid(360.0);
+    let past_left = (yaw_min_deg - relative_deg).rem_euclid(360.0);
+    let outside_deg = if past_right <= past_left {
+        past_right
+    } else {
+        -past_left
+    };
+    TraverseCheck {
+        within_arc: false,
+        relative_deg,
+        outside_deg,
+    }
+}
+
+/// Convenience predicate returning whether `target_azimuth_deg` is inside the gun's swivel limits.
+pub fn is_within_traverse(
+    emplacement_yaw_deg: f64,
+    target_azimuth_deg: f64,
+    yaw_min_deg: f64,
+    yaw_max_deg: f64,
+) -> bool {
+    check_traverse(emplacement_yaw_deg, target_azimuth_deg, yaw_min_deg, yaw_max_deg).within_arc
 }
 
 /// Result of a straight line-of-sight raycast between launcher and target
@@ -1055,16 +1139,14 @@ pub fn default_locked_elev_deg(weapon: &WeaponProfile, base_gravity: f64) -> f64
         return 0.0;
     }
     let traj = weapon.trajectory(base_gravity);
-    let low = weapon.min_elev_deg.max(0.5);
+    let low = weapon.min_elev_deg.max(0.05);
     let high = weapon.max_elev_deg.min(45.0);
     if high <= low {
         return weapon.max_elev_deg.clamp(0.5, 45.0);
     }
-    const STEPS: u32 = 240;
     let mut best_deg = high;
     let mut best_range = 0.0_f64;
-    for step in 0..=STEPS {
-        let deg = low + (high - low) * f64::from(step) / f64::from(STEPS);
+    let mut probe = |deg: f64| {
         let rad = deg.to_radians();
         if let Some(range) = traj.range_to_height(rad, 0.0) {
             let alive = weapon.ttl_s <= 0.0 || traj.time_to(rad, range) <= weapon.ttl_s;
@@ -1072,6 +1154,15 @@ pub fn default_locked_elev_deg(weapon: &WeaponProfile, base_gravity: f64) -> f64
                 best_range = range;
                 best_deg = deg;
             }
+        }
+    };
+    let split = high.min(10.0);
+    for step in 0..=200 {
+        probe(low + (split - low) * f64::from(step) / 200.0);
+    }
+    if high > split {
+        for step in 0..=200 {
+            probe(split + (high - split) * f64::from(step) / 200.0);
         }
     }
     best_deg

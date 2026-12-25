@@ -83,6 +83,51 @@ ATGMS = [
     ("atgm_hj73c", "HJ-73C (PLA IFV)", "hj73c", ()),
 ]
 
+# Map-spawned static emplacements verified across all 84 PR:BF2 v1.9.0.1 maps
+# (docs/EMPLACEMENTS_AUDIT.md). Ballistics, elevation limits, and traverse arcs
+# are extracted directly from the root `.con`/`.tweak` trees in `game.db`.
+# (id, display name, root template, projectile match, spawned template aliases, ads_fov_deg)
+STATIC_EMPLACEMENTS = [
+    # Field guns, anti-tank guns & recoilless rifles (HE/FRAG + AP/HEAT pairs)
+    ("static_zis3_he", "ZiS-3 76 mm (HE)", "zis3", "tnk_76_he", ("zis3", "zis3_sp"), 10.6),
+    ("static_zis3_ap", "ZiS-3 76 mm (AP)", "zis3", "tnk_76_ap", ("zis3", "zis3_sp"), 10.6),
+    ("static_pak40_he", "7.5 cm PaK 40 (HE)", "pak40", "tnk_ww2_75_he", ("pak40",), 13.1),
+    ("static_pak40_ap", "7.5 cm PaK 40 (AP)", "pak40", "tnk_ww2_75_ap", ("pak40",), 13.1),
+    ("static_pak36_he", "3.7 cm PaK 36 (HE)", "pak36", "ifv_37x249_he", ("pak36",), 19.2),
+    ("static_pak36_ap", "3.7 cm PaK 36 (AP)", "pak36", "ifv_37x249_ap", ("pak36",), 19.2),
+    ("static_m1937_he", "45 mm M1937 (HE)", "45mm_m1937", "tnk_ww2_45_he", ("45mm_m1937",), 15.5),
+    ("static_m1937_ap", "45 mm M1937 (AP)", "45mm_m1937", "tnk_ww2_45_ap", ("45mm_m1937",), 15.5),
+    ("static_us_m1_he", "76 mm M5 AT (HE)", "us_m1", "tnk_ww2_76_he", ("us_m1",), 13.0),
+    ("static_us_m1_ap", "76 mm M5 AT (AP)", "us_m1", "tnk_ww2_76_ap", ("us_m1",), 13.0),
+    ("static_flak18_he", "8.8 cm FlaK 18 (HE)", "88mm_flak_18_s", "aaa_ww2_88x571_he_g", ("88mm_flak_18_s", "88mm_flak_18_u"), 24.5),
+    ("static_flak18_ap", "8.8 cm FlaK 18 (AP)", "88mm_flak_18_s", "aaa_ww2_88x571_ap_g", ("88mm_flak_18_s", "88mm_flak_18_u"), 24.5),
+    ("static_spg9_frag", "SPG-9 73 mm (FRAG)", "deployable_spg9_sp", "spg-9_og-9_hef", ("deployable_spg9_sp",), 9.9),
+    ("static_spg9_heat", "SPG-9 73 mm (HEAT)", "deployable_spg9_sp", "spg-9_pg-9_heat", ("deployable_spg9_sp",), 9.9),
+    # Anti-aircraft & quad autocannons
+    ("static_zpu4", "ZPU-4 Quad 14.5 mm", "zpu4", "aaa_57cal_g", ("zpu4", "zpu4_atc"), 24.5),
+    ("static_zu232", "ZU-23-2 Twin 23 mm", "zu232", "aaa_23x152_g", ("zu232",), 24.5),
+    ("static_zu232_mounted", "ZU-23-2 Mounted (±140°)", "zu232_mounted", "aaa_23x152_g", ("zu232_mounted",), 24.5),
+    ("static_flakvierling38", "2 cm Flakvierling 38 Quad", "2cm_flakvierling_38", "aaa_20x138", ("2cm_flakvierling_38",), 38.0),
+    ("static_flak38", "2 cm FlaK 38", "2cm_flak38", "aaa_20x138", ("2cm_flak38",), 38.0),
+    ("static_m1939_37mm", "37 mm M1939 (61-K)", "37mm_m1939", "aaa_ww2_37x252_he_g", ("37mm_m1939",), 38.0),
+    ("static_m167_vads", "M167 VADS 20 mm", "aa_m167", "aaa_20x102_r", ("aa_m167",), 38.0),
+    ("static_rh202", "Rh 202 20 mm AA", "aaa_rh202", "aaa_20x139_g", ("aaa_rh202", "aaa_rh202_atc"), 25.5),
+    ("static_m51_quad50", "M51 Quad .50 cal", "us_m51", "50cal_r", ("us_m51",), 38.0),
+    # Static HMGs & bunker machine guns
+    ("static_dshk", "DShK 12.7 mm Tripod", "deployable_dshk_sp", "50cal_g", ("deployable_dshk_sp",), 38.0),
+    ("static_type85_hmg", "Type 85 12.7 mm (±50°)", "fixed_50cal_tripod_ch", "50cal_g", ("fixed_50cal_tripod_ch",), 38.0),
+    ("static_mg42_bunker", "MG 42 Bunker (±50°)", "deployable_mg42_sp", "", ("deployable_mg42_sp", "ww2ger_bipod", "mg34_bipod"), 38.0),
+    ("static_m1919_bunker", "M1919A6 Bunker (±50°)", "deployable_m1919a6_sp", "", ("deployable_m1919a6_sp", "ww2usa_bipod"), 38.0),
+    (
+        "static_gpmg_bunker",
+        "Static GPMG/HMG (±50°)",
+        "ru_bipod",
+        "",
+        ("us_bipod", "gb_bipod", "ru_bipod", "ger_bipod", "mec_bipod", "insrg_bipod", "ch_bipod", "pl_bipod", "bipod_gpmg_pkm"),
+        38.0,
+    ),
+]
+
 
 class Game:
     def __init__(self, root: Path):
@@ -777,6 +822,144 @@ def atgms(game: Game, source: str, levels: dict) -> list[dict]:
     return result
 
 
+def emplacement_geometry(gun: bf2.Template, ancestors: tuple) -> tuple[float, float, tuple[float, float] | None, float]:
+    """Return (min_elev_deg, max_elev_deg, yaw_limits, muzzle_height_m) from mount .tweak tree."""
+
+    def vec3(value: str | None) -> tuple[float, float, float]:
+        parts = (value or "").split("/")
+        out = []
+        for idx in range(3):
+            try:
+                out.append(float(parts[idx]))
+            except (IndexError, ValueError):
+                out.append(0.0)
+        return (out[0], out[1], out[2])
+
+    pitch_offset = sum(vec3(inst.get("setrotation"))[1] for _, inst in ancestors)
+    p_low = 0.0
+    p_high = 0.0
+    yaw_unlimited = False
+    yaw_ranges: list[tuple[float, float]] = []
+    muzzle_y = 0.0
+
+    for tpl, inst in ancestors:
+        muzzle_y += vec3(inst.get("setposition"))[1]
+        in_pitch = (tpl.props.get("setinputtopitch") or "").lower()
+        in_yaw = (tpl.props.get("setinputtoyaw") or "").lower()
+        min_v = tpl.props.get("setminrotation")
+        max_v = tpl.props.get("setmaxrotation")
+
+        if in_pitch and in_pitch != "pinone" and min_v and max_v:
+            # Skip unresolved script vars like v_fcsMin and dummy fixed angles (min == max).
+            try:
+                lo_raw = float(min_v.split("/")[1])
+                hi_raw = float(max_v.split("/")[1])
+            except (IndexError, ValueError):
+                lo_raw = hi_raw = 0.0
+            if abs(hi_raw - lo_raw) > 0.1:
+                p_low += lo_raw
+                p_high += hi_raw
+
+        if in_yaw and in_yaw != "pinone":
+            if min_v and max_v:
+                try:
+                    ylo = float(min_v.split("/")[0])
+                    yhi = float(max_v.split("/")[0])
+                except (IndexError, ValueError):
+                    ylo = yhi = 0.0
+                if abs(yhi - ylo) > 0.1:
+                    yaw_ranges.append((ylo, yhi))
+                else:
+                    yaw_unlimited = True
+            else:
+                yaw_unlimited = True
+
+    min_elev = round(-(pitch_offset + p_high), 2)
+    max_elev = round(-(pitch_offset + p_low), 2)
+    # 2cm Flakvierling 38 flips pitch axis sign in its mesh (raw -63..+10 -> -10..+63).
+    if min_elev < -40.0 and max_elev < 20.0:
+        min_elev, max_elev = -max_elev, -min_elev
+    # Clamp rare unbounded mount pitch like zpu4 (-12..92 -> -12..88).
+    max_elev = min(max_elev, 88.0)
+
+    yaw_limits: tuple[float, float] | None = None
+    if not yaw_unlimited and yaw_ranges:
+        ylo = round(sum(r[0] for r in yaw_ranges), 1)
+        yhi = round(sum(r[1] for r in yaw_ranges), 1)
+        if (yhi - ylo) < 359.0:
+            yaw_limits = (ylo, yhi)
+
+    muzzle_height = round(max(1.1, min(2.5, muzzle_y)), 2)
+    return min_elev, max_elev, yaw_limits, muzzle_height
+
+
+def static_emplacements(game: Game, levels: dict) -> list[dict]:
+    """Extract verified map-spawned static emplacements directly from PR .tweak archives."""
+    factions_by_tpl: dict[str, set[str]] = collections.defaultdict(set)
+    for map_name, level in levels.items():
+        if map_name.startswith("test_"):
+            continue
+        for faction, tpl in level["spawns"]:
+            factions_by_tpl[tpl].add(faction)
+
+    result = []
+    for ident, name, root, proj_match, aliases, ads_fov in STATIC_EMPLACEMENTS:
+        if root not in game.db.templates:
+            raise SystemExit(f"missing static emplacement template: {root}")
+        chosen = None
+        for gun, ancestors in game.db.walk(root):
+            if gun.kind.lower() != "genericfirearm":
+                continue
+            proj = projectile_of(game, gun)
+            if proj is None or proj.name in ("blankprojectile", "horn_projectile"):
+                continue
+            if gun.number("velocity", 0.0) <= 0.0:
+                continue
+            if proj_match:
+                if proj.name != proj_match:
+                    continue
+            chosen = (gun, proj, ancestors)
+            break
+        if chosen is None:
+            raise SystemExit(f"no firearm matching {proj_match!r} under {root}")
+
+        gun, proj, ancestors = chosen
+        stats = ballistics(game, gun, proj)
+        min_elev, max_elev, yaw_limits, muzzle_h = emplacement_geometry(gun, ancestors)
+        has_iron_fcs = gun.props.get("hasironfcs") == "1"
+        factions: set[str] = set()
+        for alias in aliases:
+            factions |= factions_by_tpl.get(alias, set())
+
+        entry: dict = {
+            "id": ident,
+            "name": name,
+            "category": "emplacement",
+            **stats,
+            "min_elev_deg": min_elev,
+            "max_elev_deg": max_elev,
+            "yaw_min_deg": yaw_limits[0] if yaw_limits else None,
+            "yaw_max_deg": yaw_limits[1] if yaw_limits else None,
+            "muzzle_height_m": muzzle_h,
+            "arcs": usable_arcs(stats, min_elev, max_elev),
+            "sight_mode": "ladder_zero" if has_iron_fcs else "optic_reticle",
+            "ads_fov_deg": ads_fov,
+            "factions": sorted(factions),
+            "assets": list(aliases),
+        }
+        if has_iron_fcs:
+            entry.update(
+                {
+                    "zero_min_m": 100,
+                    "zero_max_m": 1500,
+                    "zero_step_m": 100,
+                    "zero_default_m": 300,
+                }
+            )
+        result.append(entry)
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, default=Path(r"C:\Program Files (x86)\Project Reality\Project Reality BF2"))
@@ -787,7 +970,13 @@ def main() -> None:
     source = game.python_config()
     levels = read_levels(game)
     vehicle_entries = vehicle_weapons(game, levels)
-    weapons = mortars(game, source) + vehicle_entries + grenade_launchers(game) + atgms(game, source, levels)
+    weapons = (
+        mortars(game, source)
+        + vehicle_entries
+        + grenade_launchers(game)
+        + atgms(game, source, levels)
+        + static_emplacements(game, levels)
+    )
     write_weapons(game, weapons, faction_names(source))
     write_maps(game, levels, vehicle_entries)
     print(f"PR {game.version}: {len(weapons)} weapons, {len(levels)} maps")

@@ -33,6 +33,8 @@ vnnva = "North Vietnamese Army"
 vnusa = "US Army Forces (Vietnam)"
 vnusmc = "USMC Forces (Vietnam)"
 ww2ger = "Wehrmacht (WW2)"
+ww2ger41 = "Wehrmacht (WW2)"
+ww2rusearly = "Red Army 1940"
 ww2usa = "US Army Forces (WW2)"
 
 [[weapons]]
@@ -861,3 +863,565 @@ sight_mode = "optic_reticle"
 ads_fov_deg = 14.0
 factions = ["ch"]
 assets = ["ch_ifv_type86", "ch_ifv_type86_bf2", "ch_ifv_wz551b", "ch_ifv_zbl08"]
+
+[[weapons]]
+id = "static_zis3_he"
+name = "ZiS-3 76 mm (HE)"
+category = "emplacement"
+velocity = 680.0
+gravity_modifier = 0.675
+drag = 0.179688
+ttl_s = 10.0
+splash_m = 24.0
+dispersion_deg = 0.03
+min_elev_deg = -10.0
+max_elev_deg = 37.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 10.6
+factions = ["arf", "chechen90", "chinsurgent", "fsa", "mec", "meinsurgent", "ru", "saf", "vnnva", "ww2rusearly", "ww2usa"]
+assets = ["zis3", "zis3_sp"]
+
+[[weapons]]
+id = "static_zis3_ap"
+name = "ZiS-3 76 mm (AP)"
+category = "emplacement"
+velocity = 662.0
+gravity_modifier = 0.675
+drag = 0.179688
+ttl_s = 10.0
+splash_m = 6.0
+dispersion_deg = 0.03
+min_elev_deg = -10.0
+max_elev_deg = 37.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 10.6
+factions = ["arf", "chechen90", "chinsurgent", "fsa", "mec", "meinsurgent", "ru", "saf", "vnnva", "ww2rusearly", "ww2usa"]
+assets = ["zis3", "zis3_sp"]
+
+[[weapons]]
+id = "static_pak40_he"
+name = "7.5 cm PaK 40 (HE)"
+category = "emplacement"
+velocity = 550.0
+gravity_modifier = 0.675
+drag = 0.125
+ttl_s = 10.0
+splash_m = 24.0
+dispersion_deg = 0.03
+min_elev_deg = -2.5
+max_elev_deg = 24.5
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 13.1
+factions = ["ww2ger", "ww2ger41"]
+assets = ["pak40"]
+
+[[weapons]]
+id = "static_pak40_ap"
+name = "7.5 cm PaK 40 (AP)"
+category = "emplacement"
+velocity = 792.0
+gravity_modifier = 0.675
+drag = 0.125
+ttl_s = 10.0
+splash_m = 6.0
+dispersion_deg = 0.03
+min_elev_deg = -2.5
+max_elev_deg = 24.5
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 13.1
+factions = ["ww2ger", "ww2ger41"]
+assets = ["pak40"]
+
+[[weapons]]
+id = "static_pak36_he"
+name = "3.7 cm PaK 36 (HE)"
+category = "emplacement"
+velocity = 450.0
+gravity_modifier = 0.675
+drag = 0.132812
+ttl_s = 4.0
+splash_m = 10.0
+dispersion_deg = 0.03
+min_elev_deg = -5.0
+max_elev_deg = 25.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 19.2
+factions = ["ww2ger", "ww2ger41"]
+assets = ["pak36"]
+
+[[weapons]]
+id = "static_pak36_ap"
+name = "3.7 cm PaK 36 (AP)"
+category = "emplacement"
+velocity = 745.0
+gravity_modifier = 0.675
+drag = 0.132812
+ttl_s = 4.0
+splash_m = 1.0
+dispersion_deg = 0.03
+min_elev_deg = -5.0
+max_elev_deg = 25.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 19.2
+factions = ["ww2ger", "ww2ger41"]
+assets = ["pak36"]
+
+[[weapons]]
+id = "static_m1937_he"
+name = "45 mm M1937 (HE)"
+category = "emplacement"
+velocity = 335.0
+gravity_modifier = 0.675
+drag = 0.132812
+ttl_s = 4.0
+splash_m = 24.0
+dispersion_deg = 0.03
+min_elev_deg = -5.0
+max_elev_deg = 10.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 15.5
+factions = ["ww2rusearly"]
+assets = ["45mm_m1937"]
+
+[[weapons]]
+id = "static_m1937_ap"
+name = "45 mm M1937 (AP)"
+category = "emplacement"
+velocity = 760.0
+gravity_modifier = 0.675
+drag = 0.132812
+ttl_s = 4.0
+splash_m = 6.0
+dispersion_deg = 0.03
+min_elev_deg = -5.0
+max_elev_deg = 10.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 15.5
+factions = ["ww2rusearly"]
+assets = ["45mm_m1937"]
+
+[[weapons]]
+id = "static_us_m1_he"
+name = "76 mm M5 AT (HE)"
+category = "emplacement"
+velocity = 820.0
+gravity_modifier = 0.675
+drag = 0.179688
+ttl_s = 10.0
+splash_m = 26.0
+dispersion_deg = 0.03
+min_elev_deg = -10.0
+max_elev_deg = 37.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 13.0
+factions = ["ww2usa"]
+assets = ["us_m1"]
+
+[[weapons]]
+id = "static_us_m1_ap"
+name = "76 mm M5 AT (AP)"
+category = "emplacement"
+velocity = 790.0
+gravity_modifier = 0.675
+drag = 0.179688
+ttl_s = 10.0
+splash_m = 6.0
+dispersion_deg = 0.03
+min_elev_deg = -10.0
+max_elev_deg = 37.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 13.0
+factions = ["ww2usa"]
+assets = ["us_m1"]
+
+[[weapons]]
+id = "static_flak18_he"
+name = "8.8 cm FlaK 18 (HE)"
+category = "emplacement"
+velocity = 820.0
+gravity_modifier = 0.675
+drag = 0.179688
+ttl_s = 10.0
+splash_m = 13.2
+dispersion_deg = 0.03
+min_elev_deg = -3.0
+max_elev_deg = 85.0
+muzzle_height_m = 1.7
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 24.5
+factions = ["ww2ger", "ww2ger41"]
+assets = ["88mm_flak_18_s", "88mm_flak_18_u"]
+
+[[weapons]]
+id = "static_flak18_ap"
+name = "8.8 cm FlaK 18 (AP)"
+category = "emplacement"
+velocity = 790.0
+gravity_modifier = 0.675
+drag = 0.179688
+ttl_s = 10.0
+splash_m = 15.0
+dispersion_deg = 0.03
+min_elev_deg = -3.0
+max_elev_deg = 85.0
+muzzle_height_m = 1.7
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 24.5
+factions = ["ww2ger", "ww2ger41"]
+assets = ["88mm_flak_18_s", "88mm_flak_18_u"]
+
+[[weapons]]
+id = "static_spg9_frag"
+name = "SPG-9 73 mm (FRAG)"
+category = "emplacement"
+velocity = 316.0
+gravity_modifier = 1.55
+drag = 0.0
+ttl_s = 7.5
+splash_m = 24.0
+dispersion_deg = 0.1
+min_elev_deg = -3.0
+max_elev_deg = 25.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 9.9
+factions = ["arf"]
+assets = ["deployable_spg9_sp"]
+
+[[weapons]]
+id = "static_spg9_heat"
+name = "SPG-9 73 mm (HEAT)"
+category = "emplacement"
+velocity = 435.0
+gravity_modifier = 1.55
+drag = 0.0
+ttl_s = 7.5
+splash_m = 16.0
+dispersion_deg = 0.1
+min_elev_deg = -3.0
+max_elev_deg = 25.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 9.9
+factions = ["arf"]
+assets = ["deployable_spg9_sp"]
+
+[[weapons]]
+id = "static_zpu4"
+name = "ZPU-4 Quad 14.5 mm"
+category = "emplacement"
+velocity = 1000.0
+gravity_modifier = 0.95
+drag = 0.3125
+ttl_s = 4.0
+splash_m = 4.0
+dispersion_deg = 0.25
+min_elev_deg = -12.0
+max_elev_deg = 88.0
+muzzle_height_m = 1.25
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 24.5
+factions = ["arf", "ch", "chinsurgent", "fsa", "hamas", "mec", "meinsurgent", "pl", "ru", "saf", "taliban", "vnnva"]
+assets = ["zpu4", "zpu4_atc"]
+
+[[weapons]]
+id = "static_zu232"
+name = "ZU-23-2 Twin 23 mm"
+category = "emplacement"
+velocity = 970.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 7.0
+dispersion_deg = 0.3
+min_elev_deg = -3.0
+max_elev_deg = 50.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 24.5
+factions = ["arf", "fr", "fsa", "mec", "meinsurgent", "ru", "saf", "taliban", "vnnva"]
+assets = ["zu232"]
+
+[[weapons]]
+id = "static_zu232_mounted"
+name = "ZU-23-2 Mounted (\u00b1140\u00b0)"
+category = "emplacement"
+velocity = 970.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 7.0
+dispersion_deg = 0.3
+min_elev_deg = -10.0
+max_elev_deg = 50.0
+yaw_min_deg = -140.0
+yaw_max_deg = 140.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 24.5
+factions = ["fsa", "saf"]
+assets = ["zu232_mounted"]
+
+[[weapons]]
+id = "static_flakvierling38"
+name = "2 cm Flakvierling 38 Quad"
+category = "emplacement"
+velocity = 900.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 6.0
+dispersion_deg = 0.25
+min_elev_deg = -10.0
+max_elev_deg = 63.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["ww2ger", "ww2ger41", "ww2usa"]
+assets = ["2cm_flakvierling_38"]
+
+[[weapons]]
+id = "static_flak38"
+name = "2 cm FlaK 38"
+category = "emplacement"
+velocity = 900.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 6.0
+dispersion_deg = 0.25
+min_elev_deg = -5.0
+max_elev_deg = 85.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["ww2ger"]
+assets = ["2cm_flak38"]
+
+[[weapons]]
+id = "static_m1939_37mm"
+name = "37 mm M1939 (61-K)"
+category = "emplacement"
+velocity = 880.0
+gravity_modifier = 0.675
+drag = 0.132812
+ttl_s = 4.0
+splash_m = 3.0
+dispersion_deg = 0.0
+min_elev_deg = -5.0
+max_elev_deg = 75.0
+muzzle_height_m = 1.15
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["ww2rusearly"]
+assets = ["37mm_m1939"]
+
+[[weapons]]
+id = "static_m167_vads"
+name = "M167 VADS 20 mm"
+category = "emplacement"
+velocity = 1050.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 6.0
+dispersion_deg = 0.2
+min_elev_deg = -17.0
+max_elev_deg = 40.0
+muzzle_height_m = 1.7
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["cf", "idf", "ru", "ru90", "us", "usa", "vnusmc"]
+assets = ["aa_m167"]
+
+[[weapons]]
+id = "static_rh202"
+name = "Rh 202 20 mm AA"
+category = "emplacement"
+velocity = 1050.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 6.0
+dispersion_deg = 0.1
+min_elev_deg = -5.0
+max_elev_deg = 83.5
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 25.5
+factions = ["ger"]
+assets = ["aaa_rh202", "aaa_rh202_atc"]
+
+[[weapons]]
+id = "static_m51_quad50"
+name = "M51 Quad .50 cal"
+category = "emplacement"
+velocity = 800.0
+gravity_modifier = 0.66667
+drag = 0.3125
+ttl_s = 4.0
+splash_m = 3.0
+dispersion_deg = 0.024
+min_elev_deg = -20.0
+max_elev_deg = 75.0
+muzzle_height_m = 1.17
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["ww2rusearly", "ww2usa"]
+assets = ["us_m51"]
+
+[[weapons]]
+id = "static_dshk"
+name = "DShK 12.7 mm Tripod"
+category = "emplacement"
+velocity = 860.0
+gravity_modifier = 0.66667
+drag = 0.3125
+ttl_s = 4.0
+splash_m = 3.0
+dispersion_deg = 0.048
+min_elev_deg = -34.5
+max_elev_deg = 70.5
+muzzle_height_m = 1.11
+arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+factions = ["arf"]
+assets = ["deployable_dshk_sp"]
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
+
+[[weapons]]
+id = "static_type85_hmg"
+name = "Type 85 12.7 mm (\u00b150\u00b0)"
+category = "emplacement"
+velocity = 840.0
+gravity_modifier = 0.66667
+drag = 0.3125
+ttl_s = 4.0
+splash_m = 3.0
+dispersion_deg = 0.036
+min_elev_deg = -10.0
+max_elev_deg = 10.0
+yaw_min_deg = -50.0
+yaw_max_deg = 50.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+factions = ["ch"]
+assets = ["fixed_50cal_tripod_ch"]
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
+
+[[weapons]]
+id = "static_mg42_bunker"
+name = "MG 42 Bunker (\u00b150\u00b0)"
+category = "emplacement"
+velocity = 755.0
+gravity_modifier = 1.0
+drag = 0.447813
+ttl_s = 6.0
+splash_m = 3.0
+dispersion_deg = 0.039
+min_elev_deg = -20.0
+max_elev_deg = 20.0
+yaw_min_deg = -50.0
+yaw_max_deg = 50.0
+muzzle_height_m = 1.42
+arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+factions = ["ww2ger", "ww2ger41"]
+assets = ["deployable_mg42_sp", "ww2ger_bipod", "mg34_bipod"]
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
+
+[[weapons]]
+id = "static_m1919_bunker"
+name = "M1919A6 Bunker (\u00b150\u00b0)"
+category = "emplacement"
+velocity = 850.0
+gravity_modifier = 1.0
+drag = 0.447813
+ttl_s = 6.0
+splash_m = 3.0
+dispersion_deg = 0.036
+min_elev_deg = -20.0
+max_elev_deg = 20.0
+yaw_min_deg = -50.0
+yaw_max_deg = 50.0
+muzzle_height_m = 1.38
+arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+factions = ["ww2usa"]
+assets = ["deployable_m1919a6_sp", "ww2usa_bipod"]
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300
+
+[[weapons]]
+id = "static_gpmg_bunker"
+name = "Static GPMG/HMG (\u00b150\u00b0)"
+category = "emplacement"
+velocity = 825.0
+gravity_modifier = 1.0
+drag = 0.447813
+ttl_s = 6.0
+splash_m = 3.0
+dispersion_deg = 0.036
+min_elev_deg = -20.0
+max_elev_deg = 20.0
+yaw_min_deg = -50.0
+yaw_max_deg = 50.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "ladder_zero"
+ads_fov_deg = 38.0
+factions = ["arf", "cf", "ch", "chinsurgent", "fsa", "gb", "ger", "mec", "pl", "ru", "saf", "taliban", "us", "usa", "vnnva", "vnusmc"]
+assets = ["us_bipod", "gb_bipod", "ru_bipod", "ger_bipod", "mec_bipod", "insrg_bipod", "ch_bipod", "pl_bipod", "bipod_gpmg_pkm"]
+zero_min_m = 100
+zero_max_m = 1500
+zero_step_m = 100
+zero_default_m = 300

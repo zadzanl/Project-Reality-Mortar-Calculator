@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use pr_core::{
     calculate_azimuth, xy_to_grid, FiringSolution, ParkStatus, ParkingDelta, SightSetting,
-    SolutionError, SolutionWarning, Vec2, WeaponAvailability, WeaponProfile,
+    SolutionError, SolutionWarning, Vec2, WeaponAvailability, WeaponCategory, WeaponProfile,
 };
 
 use crate::app::CalcApp;
@@ -178,6 +178,14 @@ fn details(
                 } else {
                     ("LOS CLEAR".to_owned(), colours.friendly)
                 }
+            } else if weapon.category == WeaponCategory::Emplacement {
+                if solution.collision.is_some() {
+                    ("TERRAIN BLOCKED".to_owned(), colours.danger)
+                } else if shot.los.exposed {
+                    ("LOS CLEAR · SNIPE".to_owned(), colours.friendly)
+                } else {
+                    ("INDIRECT OVER CREST".to_owned(), colours.text)
+                }
             } else if shot.los.exposed {
                 ("EXPOSED LOS".to_owned(), colours.danger)
             } else if solution.collision.is_none() {
@@ -347,10 +355,20 @@ impl CalcApp {
         }
     }
 
-    /// Non-blocking BF5 warning banners when shooter/target sit in a DOD or
+    /// Non-blocking BF5 warning banners when shooter/target sit in a DOD,
+    /// the target falls outside a snapped emplacement's traverse arc, or
     /// the selected weapon is unavailable on the active map layer.
     fn dod_warnings(&self, ui: &mut Ui) {
         let colours = theme::palette(self.settings.dark);
+        if let Some(tr) = self.active_traverse().filter(|t| !t.within_arc) {
+            let dir = if tr.outside_deg < 0.0 { 'L' } else { 'R' };
+            blocked_banner(
+                ui,
+                &format!("OUT OF TRAVERSE (+{:.0}° {dir})", tr.outside_deg.abs()),
+                colours,
+            );
+            ui.add_space(3.0);
+        }
         if let WeaponAvailability::Unavailable { reason, .. } = self.active_weapon_availability() {
             blocked_banner(ui, &reason, colours);
             ui.add_space(3.0);
@@ -560,6 +578,7 @@ impl CalcApp {
         let colours = theme::palette(self.settings.dark);
         let launcher_dod = self.launcher_dod();
         let target_dod = self.active_target_dod();
+        let traverse_out = self.active_traverse().is_some_and(|t| !t.within_arc);
         let weapon_badge = match self.active_weapon_availability() {
             WeaponAvailability::Available => None,
             WeaponAvailability::Unavailable { short_badge, .. } => Some(short_badge),
@@ -661,7 +680,9 @@ impl CalcApp {
                         } else {
                             None
                         };
-                        let badge = if solution.collision.is_some() {
+                        let badge = if traverse_out {
+                            Some("TRAVERSE")
+                        } else if solution.collision.is_some() {
                             Some("BLOCKED")
                         } else if obs_blocked {
                             Some("OBS")

@@ -21,8 +21,8 @@ use std::path::Path;
 
 use pr_assets::encode_dod_catalog;
 use pr_core::{
-    DodCatalog, DodLayer, DodTeam, DodZone, LayerAssets, LayerVehicleSpawn, MapCatalog,
-    MortarStatus, WeaponCategory, WeaponsConfig,
+    DodCatalog, DodLayer, DodTeam, DodZone, LayerAssets, LayerEmplacement, LayerVehicleSpawn,
+    MapCatalog, MortarStatus, WeaponCategory, WeaponsConfig,
 };
 use zip::ZipArchive;
 
@@ -324,6 +324,66 @@ fn read_zip_text(archive: &mut ZipArchive<BufReader<File>>, name: &str) -> Optio
     Some(buf.into_iter().map(char::from).collect())
 }
 
+/// Read `GamePlayObjects.con` and recursively inline any `run`/`include` `.con`
+/// scripts referenced within the same `server.zip`.
+fn read_gpo_expanded(
+    archive: &mut ZipArchive<BufReader<File>>,
+    names: &HashMap<String, String>,
+    exact_path: &str,
+    depth: usize,
+) -> Option<String> {
+    let text = read_zip_text(archive, exact_path)?;
+    if depth >= 3 {
+        return Some(text);
+    }
+    let dir = exact_path
+        .rsplit_once('/')
+        .map(|(d, _)| d.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut out = String::with_capacity(text.len());
+    for raw in text.lines() {
+        out.push_str(raw);
+        out.push('\n');
+        let trimmed = raw.trim();
+        let mut parts = trimmed.split_whitespace();
+        let Some(kw) = parts.next() else {
+            continue;
+        };
+        if !(kw.eq_ignore_ascii_case("run") || kw.eq_ignore_ascii_case("include")) {
+            continue;
+        }
+        let Some(target_raw) = parts.next() else {
+            continue;
+        };
+        let target = target_raw
+            .trim_matches('"')
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !target.ends_with(".con") {
+            continue;
+        }
+        let rel_key = if dir.is_empty() {
+            target.clone()
+        } else {
+            format!("{dir}/{target}")
+        };
+        let resolved = names
+            .get(&rel_key)
+            .or_else(|| names.get(target.trim_start_matches('/')))
+            .cloned();
+        if let Some(child_exact) = resolved {
+            if !child_exact.eq_ignore_ascii_case(exact_path) {
+                if let Some(child_text) = read_gpo_expanded(archive, names, &child_exact, depth + 1)
+                {
+                    out.push_str(&child_text);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Evaluate `init.con` (+ nested `init*.con` includes) to recover `(team1, team2)` factions.
 fn layer_factions(
     archive: &mut ZipArchive<BufReader<File>>,
@@ -541,6 +601,226 @@ fn static_mortar_weapon_id(tpl: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn parse_vec3_slash(raw: &str) -> Option<[f32; 3]> {
+    let mut parts = raw.trim().split('/');
+    let x = parts.next()?.trim().parse::<f32>().ok()?;
+    let y = parts.next()?.trim().parse::<f32>().ok()?;
+    let z = parts.next()?.trim().parse::<f32>().ok()?;
+    Some([x, y, z])
+}
+
+/// Map BF2 spawner template names -> `(primary_weapon_id, optional_alt_ammo_weapon_id)`.
+fn build_emplacement_asset_map(weapons: &WeaponsConfig) -> HashMap<String, (String, Option<String>)> {
+    let mut map: HashMap<String, (String, Option<String>)> = HashMap::new();
+    for weapon in &weapons.weapons {
+        if weapon.category != WeaponCategory::Emplacement {
+            continue;
+        }
+        for asset in &weapon.assets {
+            let key = asset.to_ascii_lowercase();
+            map.entry(key)
+                .and_modify(|(_, alt)| {
+                    if alt.is_none() {
+                        *alt = Some(weapon.id.clone());
+                    }
+                })
+                .or_insert_with(|| (weapon.id.clone(), None));
+        }
+    }
+    // Player-usable static ATGMs & stationary M252 mortar (bot-only fixed_mortar* excluded).
+    for (tpl, weapon_id) in [
+        ("ats_tow", "atgm_tow"),
+        ("ats_tow_ndl", "atgm_tow"),
+        ("mec_ats_milan", "atgm_milan"),
+        ("mec_ats_milan_ndl", "atgm_milan"),
+        ("ats_hj8", "atgm_hj8"),
+        ("ats_hj8_ndl", "atgm_hj8"),
+        ("stationary_m252", "mortar_m252"),
+        ("deployable_mortar_m252_sp", "mortar_m252"),
+    ] {
+        map.entry(tpl.to_owned())
+            .or_insert_with(|| (weapon_id.to_owned(), None));
+    }
+    map
+}
+
+#[derive(Default)]
+struct RawInstance {
+    template: String,
+    pos: Option<[f32; 3]>,
+    rot: Option<[f32; 3]>,
+    cp_id: Option<i32>,
+    team: Option<u8>,
+}
+
+/// Extract exact map-spawned static emplacement pins (`weapon_id`, `alt_weapon_id`,
+/// `team`, BF2 `(x, y, z)`, compass `yaw_deg`) from a layer's `GamePlayObjects.con`.
+fn parse_emplacements(
+    text: &str,
+    emplacement_map: &HashMap<String, (String, Option<String>)>,
+    half_map: f32,
+) -> Vec<LayerEmplacement> {
+    enum ActiveTpl {
+        ControlPoint(String),
+        ObjectSpawner(String),
+        Other,
+    }
+
+    let mut active_tpl = ActiveTpl::Other;
+    let mut cp_id_by_name: HashMap<String, i32> = HashMap::new();
+    let mut cp_team_by_name: HashMap<String, u8> = HashMap::new();
+    let mut spawners: HashMap<String, [Option<String>; 2]> = HashMap::new();
+    let mut instances: Vec<RawInstance> = Vec::new();
+    let mut cur_inst: Option<RawInstance> = None;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() < 6 {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("rem ") {
+            continue;
+        }
+
+        if let Some(rest) = lower
+            .strip_prefix("objecttemplate.create ")
+            .or_else(|| lower.strip_prefix("objecttemplate.activesafe "))
+        {
+            let mut parts = rest.split_whitespace();
+            if let (Some(kind), Some(name)) = (parts.next(), parts.next()) {
+                active_tpl = match kind {
+                    "controlpoint" => ActiveTpl::ControlPoint(name.to_owned()),
+                    "objectspawner" => ActiveTpl::ObjectSpawner(name.to_owned()),
+                    _ => ActiveTpl::Other,
+                };
+            }
+            continue;
+        }
+
+        match &active_tpl {
+            ActiveTpl::ControlPoint(cp_name) => {
+                if let Some(v) = lower.strip_prefix("objecttemplate.controlpointid ") {
+                    if let Ok(id) = v.trim().parse::<i32>() {
+                        cp_id_by_name.insert(cp_name.clone(), id);
+                    }
+                } else if let Some(v) = lower.strip_prefix("objecttemplate.team ") {
+                    if let Ok(team) = v.trim().parse::<u8>() {
+                        cp_team_by_name.insert(cp_name.clone(), team);
+                    }
+                }
+            }
+            ActiveTpl::ObjectSpawner(sp_name) => {
+                if let Some(rest) = lower.strip_prefix("objecttemplate.setobjecttemplate ") {
+                    let mut parts = rest.split_whitespace();
+                    if let (Some(t_str), Some(tpl)) = (parts.next(), parts.next()) {
+                        if let Ok(t) = t_str.parse::<usize>() {
+                            if t == 1 || t == 2 {
+                                let base = tpl.strip_suffix("_bf2").unwrap_or(tpl).to_owned();
+                                spawners.entry(sp_name.clone()).or_default()[t - 1] = Some(base);
+                            }
+                        }
+                    }
+                }
+            }
+            ActiveTpl::Other => {}
+        }
+
+        if let Some(rest) = lower.strip_prefix("object.create ") {
+            if let Some(inst) = cur_inst.take() {
+                instances.push(inst);
+            }
+            if let Some(tpl) = rest.split_whitespace().next() {
+                cur_inst = Some(RawInstance {
+                    template: tpl.to_owned(),
+                    ..RawInstance::default()
+                });
+            }
+        } else if let Some(inst) = cur_inst.as_mut() {
+            if let Some(rest) = lower.strip_prefix("object.absoluteposition ") {
+                inst.pos = parse_vec3_slash(rest);
+            } else if let Some(rest) = lower.strip_prefix("object.rotation ") {
+                inst.rot = parse_vec3_slash(rest);
+            } else if let Some(rest) = lower.strip_prefix("object.setcontrolpointid ") {
+                inst.cp_id = rest.trim().parse::<i32>().ok();
+            } else if let Some(rest) = lower.strip_prefix("object.team ") {
+                inst.team = rest.trim().parse::<u8>().ok();
+            }
+        }
+    }
+    if let Some(inst) = cur_inst {
+        instances.push(inst);
+    }
+
+    let mut cp_team_by_id: HashMap<i32, u8> = HashMap::new();
+    for (name, id) in cp_id_by_name {
+        let team = cp_team_by_name.get(&name).copied().unwrap_or(0);
+        cp_team_by_id.insert(id, team);
+    }
+
+    let mut out = Vec::new();
+    for inst in instances {
+        let Some([x, y, z]) = inst.pos else {
+            continue;
+        };
+        if x.abs() > half_map || z.abs() > half_map {
+            continue;
+        }
+        let cp_team = inst
+            .cp_id
+            .and_then(|id| cp_team_by_id.get(&id).copied())
+            .filter(|&t| t <= 2);
+
+        let resolved: Option<(u8, &(String, Option<String>))> =
+            if let Some([tpl1, tpl2]) = spawners.get(&inst.template) {
+                let team = inst.team.or(cp_team).unwrap_or(match (tpl1, tpl2) {
+                    (Some(_), None) => 1,
+                    (None, Some(_)) => 2,
+                    _ => 0,
+                });
+                let picked = match team {
+                    1 => tpl1.as_deref().and_then(|t| emplacement_map.get(t)),
+                    2 => tpl2.as_deref().and_then(|t| emplacement_map.get(t)),
+                    _ => tpl1
+                        .as_deref()
+                        .and_then(|t| emplacement_map.get(t))
+                        .or_else(|| tpl2.as_deref().and_then(|t| emplacement_map.get(t))),
+                };
+                picked.map(|pair| (team, pair))
+            } else {
+                let base = inst.template.strip_suffix("_bf2").unwrap_or(&inst.template);
+                emplacement_map
+                    .get(base)
+                    .map(|pair| (inst.team.or(cp_team).unwrap_or(0), pair))
+            };
+
+        let Some((team, (weapon_id, alt_weapon_id))) = resolved else {
+            continue;
+        };
+        let yaw = inst.rot.map_or(0.0, |r| r[0].rem_euclid(360.0));
+        let yaw = round1(yaw);
+        let yaw = if yaw >= 360.0 { 0.0 } else { yaw };
+        out.push(LayerEmplacement {
+            weapon_id: weapon_id.clone(),
+            alt_weapon_id: alt_weapon_id.clone(),
+            team,
+            bf2_x: round1(x),
+            bf2_y: round1(y),
+            bf2_z: round1(z),
+            yaw_deg: yaw,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        a.weapon_id
+            .cmp(&b.weapon_id)
+            .then_with(|| a.team.cmp(&b.team))
+            .then_with(|| a.bf2_x.total_cmp(&b.bf2_x))
+            .then_with(|| a.bf2_z.total_cmp(&b.bf2_z))
+    });
+    out
 }
 
 /// Inspect `ObjectTemplate.setObjectTemplate <team> <template>` inside `GamePlayObjects.con`.
@@ -837,6 +1117,7 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
     );
     let supply_carriers = discover_supply_carriers(&mod_dir)?;
     let weapons_cfg = WeaponsConfig::load_default()?;
+    let emplacement_asset_map = build_emplacement_asset_map(&weapons_cfg);
     let mut vehicle_asset_map: HashMap<String, String> = HashMap::new();
     for weapon in &weapons_cfg.weapons {
         if matches!(
@@ -850,7 +1131,8 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
     }
 
     let mut maps: BTreeMap<String, Vec<DodLayer>> = BTreeMap::new();
-    let (mut total_layers, mut total_zones, mut total_verts) = (0usize, 0usize, 0usize);
+    let (mut total_layers, mut total_zones, mut total_verts, mut total_emplacements) =
+        (0usize, 0usize, 0usize, 0usize);
 
     for (map_id, info) in &catalog.maps {
         let level_dir = levels_dir.join(map_id);
@@ -894,10 +1176,11 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         let half_map = (info.size * 0.5) as f32;
         let mut layers = Vec::new();
         for (mode, size, exact_path) in gpo_entries {
-            let Some(gpo_text) = read_zip_text(&mut archive, &exact_path) else {
+            let Some(gpo_text) = read_gpo_expanded(&mut archive, &names, &exact_path, 0) else {
                 continue;
             };
             let zones = parse_dod_zones(&gpo_text, half_map);
+            let emplacements = parse_emplacements(&gpo_text, &emplacement_asset_map, half_map);
             let spawners = parse_spawners(&gpo_text, &vehicle_asset_map, &supply_carriers);
             let size_str = size.to_string();
             let (team1, team2) = layer_factions(&mut archive, &names, &mode, &size_str);
@@ -915,12 +1198,14 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
             total_layers += 1;
             total_zones += zones.len();
             total_verts += zones.iter().map(|z| z.bf2_points.len()).sum::<usize>();
+            total_emplacements += emplacements.len();
             layers.push(DodLayer {
                 id: format!("{mode}/{size}"),
                 label,
                 team1,
                 team2,
                 zones,
+                emplacements,
                 assets,
             });
         }
@@ -937,13 +1222,14 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
     }
     fs::write(out_path, &encoded)?;
     println!(
-        "extracted PR {} layers -> {}: {} maps, {} layers, {} DOD zones, {} verts, {} supply carriers ({} B raw JSON -> {} B / {:.1} KB compressed)",
+        "extracted PR {} layers -> {}: {} maps, {} layers, {} DOD zones ({} verts), {} static emplacements, {} supply carriers ({} B raw JSON -> {} B / {:.1} KB compressed)",
         dod_catalog.game_version,
         out_path.display(),
         dod_catalog.maps.len(),
         total_layers,
         total_zones,
         total_verts,
+        total_emplacements,
         supply_carriers.len(),
         raw_json.len(),
         encoded.len(),
@@ -957,16 +1243,13 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         ("adak", "gpm_cq/128"),
         ("adak", "gpm_skirmish/64"),
         ("lashkar_valley", "gpm_insurgency/64"),
-        ("lashkar_valley", "gpm_insurgency/128"),
-        ("fallujah_west", "gpm_cq/64"),
-        ("fallujah_west", "gpm_insurgency/64"),
-        ("albasrah_2", "gpm_insurgency/64"),
-        ("brecourt_assault", "gpm_cq/64"),
+        ("assault_on_grozny", "gpm_cq/64"),
+        ("kafar_halab", "gpm_cq/64"),
+        ("albasrah_2", "gpm_coop/128"),
         ("omaha_beach", "gpm_cq/64"),
-        ("kashan_desert", "gpm_cq/64"),
-        ("kashan_desert", "gpm_vehicles/64"),
-        ("muttrah_city_2", "gpm_cq/64"),
-        ("ramiel", "gpm_insurgency/64"),
+        ("fields_of_kassel", "gpm_cq/64"),
+        ("op_barracuda", "gpm_cq/64"),
+        ("ramiel", "gpm_coop/128"),
     ] {
         if let Some(layer) = dod_catalog.layer(map_id, Some(layer_id)) {
             if layer.id == layer_id {
@@ -976,18 +1259,30 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
                     .iter()
                     .map(|v| format!("{}({})x{}", v.weapon_id, v.team.short_label(), v.count))
                     .collect();
+                let mut emp_counts: BTreeMap<&str, usize> = BTreeMap::new();
+                for e in &layer.emplacements {
+                    *emp_counts.entry(e.weapon_id.as_str()).or_insert(0) += 1;
+                }
+                let emps: Vec<String> = emp_counts
+                    .into_iter()
+                    .map(|(w, c)| format!("{w}x{c}"))
+                    .collect();
                 println!(
-                    "  {map_id:18} {:18} | {:?} vs {:?} | mortars={:?} ({:?}) t1={:?} t2={:?} | dods={} | veh=[{}]",
+                    "  {map_id:18} {:18} | {:?} vs {:?} | mortars={:?} | dods={} | veh=[{}] | static=[{}]",
                     layer.id,
                     layer.team1,
                     layer.team2,
                     layer.assets.mortars,
-                    layer.assets.mortar_note,
-                    layer.assets.team1_mortar,
-                    layer.assets.team2_mortar,
                     layer.zones.len(),
                     vehs.join(", "),
+                    emps.join(", "),
                 );
+                for e in layer.emplacements.iter().take(3) {
+                    println!(
+                        "      pin: {} alt={:?} team={} pos=({:.1},{:.1},{:.1}) yaw={:.1}°",
+                        e.weapon_id, e.alt_weapon_id, e.team, e.bf2_x, e.bf2_y, e.bf2_z, e.yaw_deg
+                    );
+                }
             }
         }
     }

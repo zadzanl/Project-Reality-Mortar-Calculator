@@ -947,3 +947,173 @@ fn park_ring_toggles_with_hotkey_p_and_renders_driver_cue_on_desktop_and_mobile(
     );
     assert!(!app.park_ring_enabled());
 }
+
+#[test]
+fn static_emplacements_real_map_pins_snap_ammo_toggle_traverse_and_hotkey_e() {
+    use pr_assets::load_default_dod_catalog;
+    use pr_app::canvas::ClickMode;
+
+    // 1. Sanity-check real extracted PR:BF2 v1.9.0.1 spawner coordinates, teams, and compass yaws.
+    let dod = load_default_dod_catalog().expect("dod catalog");
+
+    let grozny = dod
+        .layer("assault_on_grozny", Some("gpm_cq/64"))
+        .expect("grozny aas64");
+    let zis3 = grozny
+        .emplacements
+        .iter()
+        .find(|e| e.weapon_id == "static_zis3_he")
+        .expect("grozny ZiS-3");
+    assert_eq!(zis3.alt_weapon_id.as_deref(), Some("static_zis3_ap"));
+    assert_eq!(zis3.team, 1);
+    assert!((zis3.bf2_x - (-43.0)).abs() < 0.2);
+    assert!((zis3.bf2_z - 188.7).abs() < 0.2);
+    assert!((zis3.yaw_deg - 305.5).abs() < 0.2);
+
+    let kafar128 = dod
+        .layer("kafar_halab", Some("gpm_cq/128"))
+        .expect("kafar aas128");
+    let zu_idx = kafar128
+        .emplacements
+        .iter()
+        .position(|e| e.weapon_id == "static_zu232_mounted")
+        .expect("kafar mounted zu232");
+    let zu = &kafar128.emplacements[zu_idx];
+    assert!(zu.yaw_deg >= 0.0 && zu.yaw_deg < 360.0);
+
+    let omaha = dod
+        .layer("omaha_beach", Some("gpm_cq/64"))
+        .expect("omaha aas64");
+    assert!(omaha.emplacements.iter().any(|e| e.weapon_id == "mortar_m252"));
+    assert!(omaha.emplacements.iter().any(|e| e.weapon_id == "static_pak40_he"));
+
+    // 2. Load Kafar Halab AAS 128 in CalcApp and test 1-click snapping onto `zu232_mounted`.
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("kafar_halab")
+        .expect("kafar_halab")
+        .clone();
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![0; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "kafar_halab".to_owned(),
+            info: info.clone(),
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+    app.select_layer("gpm_cq/128");
+    assert!(app.emplacements_enabled());
+
+    // Initial render so canvas rect & view are established.
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0));
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(desktop),
+            ..Default::default()
+        },
+    );
+
+    // 1-click directly on the `zu232_mounted` emplacement pin on the map canvas!
+    let pin_world = zu.map_xy(info.size);
+    let pin_screen = app
+        .view()
+        .expect("view")
+        .to_screen(app.canvas_rect().expect("canvas"), pin_world);
+    app.set_click_mode(ClickMode::Pan);
+    for pressed in [true, false] {
+        run(
+            &mut app,
+            &context,
+            RawInput {
+                screen_rect: Some(desktop),
+                events: vec![
+                    Event::PointerMoved(pin_screen),
+                    Event::PointerButton {
+                        pos: pin_screen,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    assert!(
+        app.snapped_emplacement().is_some(),
+        "clicking static pin in Pan mode must snap YOU onto emplacement"
+    );
+    assert!(close(app.mission.launcher.expect("snapped YOU"), pin_world));
+    assert_eq!(app.snapped_emplacement().unwrap().weapon_id, "static_zu232_mounted");
+
+    // Target straight ahead of gun facing -> inside ±140° traverse.
+    let (sin_f, cos_f) = f64::from(zu.yaw_deg).to_radians().sin_cos();
+    let ahead = Vec2::new(
+        (pin_world.x + sin_f * 600.0).clamp(10.0, info.size - 10.0),
+        (pin_world.y - cos_f * 600.0).clamp(10.0, info.size - 10.0),
+    );
+    app.mission.aim_at(ahead);
+    assert!(app.active_traverse().expect("traverse").within_arc);
+
+    // Target 180° behind gun facing -> OUT OF TRAVERSE (~40° past ±140° limit).
+    let behind = Vec2::new(
+        (pin_world.x - sin_f * 600.0).clamp(10.0, info.size - 10.0),
+        (pin_world.y + cos_f * 600.0).clamp(10.0, info.size - 10.0),
+    );
+    app.mission.aim_at(behind);
+    let tr = app.active_traverse().expect("traverse behind");
+    assert!(!tr.within_arc);
+    assert!(tr.outside_deg.abs() > 35.0, "expected ~40 deg exceed, got {tr:?}");
+
+    // Render both desktop and narrow mobile with traverse cone + OUT OF TRAVERSE banner.
+    for size in [vec2(1280.0, 820.0), vec2(390.0, 844.0)] {
+        run(
+            &mut app,
+            &context,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        );
+        assert!(app.canvas_rect().is_some());
+    }
+
+    // 3. Snap to a ZiS-3 on Kafar Halab AAS 64 and verify 1-tap HE <-> AP ammo toggle.
+    app.select_layer("gpm_cq/64");
+    let zis_idx = app
+        .active_dod_layer()
+        .unwrap()
+        .emplacements
+        .iter()
+        .position(|e| e.weapon_id == "static_zis3_he")
+        .expect("kafar ZiS-3");
+    assert!(app.snap_to_emplacement(zis_idx));
+    assert!(app.toggle_emplacement_ammo());
+    assert!(app.toggle_emplacement_ammo());
+
+    // 4. Hotkey E toggles static emplacement layer cleanly.
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(desktop),
+            events: vec![Event::Key {
+                key: Key::E,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(!app.emplacements_enabled());
+}

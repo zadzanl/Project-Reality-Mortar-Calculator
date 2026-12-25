@@ -22,6 +22,8 @@ pub struct Args {
     pub compact: bool,
     /// Start with Fire-From Ring (`PARK RING`) enabled.
     pub park_ring: bool,
+    /// Snap shooter onto the N-th static emplacement in the active layer.
+    pub snap_emplacement: Option<usize>,
     /// Save the window here and quit (needs the `shots` feature).
     pub screenshot: Option<PathBuf>,
 }
@@ -60,6 +62,13 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--launcher" => args.launcher = Some(grid(&value)?),
             "--target" => args.targets.push(grid(&value)?),
             "--size" => args.window = Some(window_size(&value)?),
+            "--snap" => {
+                args.snap_emplacement = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| format!("--snap wants an index, got {value}"))?,
+                );
+            }
             "--screenshot" if cfg!(feature = "shots") => args.screenshot = Some(value.into()),
             _ => return Err(format!("unknown option {flag}")),
         }

@@ -14,10 +14,11 @@ use eframe::egui::WindowLevel;
 use pr_assets::DirMapProvider;
 use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
 use pr_core::{
-    compute_fire_from_ring, default_locked_elev_deg, grid_to_xy, parking_delta_for_shooter,
-    range_envelope, terrain_range_envelope, zero_locked_elev_deg, DodCatalog, DodLayer, DodTeam,
-    FireFromOptions, FireFromRing, GridRef, Heightmap, MapCatalog, MapInfo, NearObstacle,
-    ParkingDelta, WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
+    calculate_azimuth, check_traverse, compute_fire_from_ring, default_locked_elev_deg,
+    grid_to_xy, parking_delta_for_shooter, range_envelope, terrain_range_envelope,
+    zero_locked_elev_deg, DodCatalog, DodLayer, DodTeam, FireFromOptions, FireFromRing, GridRef,
+    Heightmap, LayerEmplacement, MapCatalog, MapInfo, NearObstacle, ParkingDelta, TraverseCheck,
+    WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
 };
 
 use crate::arsenal::{offered_for_layer, on_map};
@@ -53,6 +54,14 @@ pub struct SafeInsets {
 
 fn clamp_margin(value: f32) -> i8 {
     value.round().clamp(0.0, 127.0) as i8
+}
+
+fn ammo_tags(primary_id: &str, alt_id: &str) -> (&'static str, &'static str) {
+    if primary_id.ends_with("_frag") || alt_id.ends_with("_heat") {
+        ("FRAG", "HEAT")
+    } else {
+        ("HE", "AP")
+    }
 }
 
 const ENVELOPE_RAYS: usize = 144;
@@ -102,6 +111,13 @@ pub(crate) struct ActiveMap {
     pub contours: TextureHandle,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SnappedEmplacement {
+    pub layer_id: String,
+    pub index: usize,
+    pub emplacement: LayerEmplacement,
+}
+
 pub struct CalcApp {
     pub mission: Mission,
     pub salvos: SalvoTracker,
@@ -116,6 +132,7 @@ pub struct CalcApp {
     pub(crate) map: Option<ActiveMap>,
     pub(crate) envelope_cache: Option<CachedEnvelope>,
     pub(crate) park_ring_cache: Option<CachedParkRing>,
+    pub(crate) snapped: Option<SnappedEmplacement>,
     pub(crate) prspy: PrspyClient,
     pending_layer: Option<String>,
     auto_sync_triggered: bool,
@@ -232,6 +249,7 @@ impl CalcApp {
             map: None,
             envelope_cache: None,
             park_ring_cache: None,
+            snapped: None,
             prspy: PrspyClient::default(),
             pending_layer: None,
             auto_sync_triggered: false,
@@ -315,6 +333,7 @@ impl CalcApp {
             view.centre.x.clamp(0.0, size),
             view.centre.y.clamp(0.0, size),
         ));
+        self.snapped = None;
         true
     }
 
@@ -412,6 +431,7 @@ impl CalcApp {
 
     pub fn select_layer(&mut self, layer_id: &str) {
         self.settings.layer = Some(layer_id.to_owned());
+        self.snapped = None;
         self.sync_weapon_to_layer();
     }
 
@@ -442,6 +462,137 @@ impl CalcApp {
 
     pub fn set_dod_enabled(&mut self, enabled: bool) {
         self.settings.dod = enabled;
+    }
+
+    pub fn emplacements_enabled(&self) -> bool {
+        self.settings.emplacements
+    }
+
+    pub fn set_emplacements_enabled(&mut self, enabled: bool) {
+        self.settings.emplacements = enabled;
+    }
+
+    /// Snap `YOU` onto the `index`-th static emplacement in the active layer,
+    /// adopting its exact `(x, z)`, altitude offset above bare heightmap, and weapon.
+    pub fn snap_to_emplacement(&mut self, index: usize) -> bool {
+        let Some(map) = &self.map else {
+            return false;
+        };
+        let Some(layer) = self.dod.layer(&map.name, self.settings.layer.as_deref()) else {
+            return false;
+        };
+        let Some(emp) = layer.emplacements.get(index).cloned() else {
+            return false;
+        };
+        let layer_id = layer.id.clone();
+        let pos = emp.map_xy(map.info.size);
+        let ground_z = map.ground.elevation_at(pos.x, pos.y);
+        let diff = f64::from(emp.bf2_y) - ground_z;
+        let offset = if diff.abs() < 0.35 {
+            0.0
+        } else {
+            (diff.clamp(-5.0, 60.0) * 10.0).round() / 10.0
+        };
+        self.mission.launcher = Some(pos);
+        self.mission.launcher_offset_m = offset;
+        let keep_alt = emp
+            .alt_weapon_id
+            .as_deref()
+            .is_some_and(|alt| self.settings.weapon == alt);
+        if !keep_alt {
+            self.select_weapon(&emp.weapon_id);
+        }
+        self.snapped = Some(SnappedEmplacement {
+            layer_id,
+            index,
+            emplacement: emp,
+        });
+        true
+    }
+
+    pub fn unsnap_emplacement(&mut self) {
+        self.snapped = None;
+    }
+
+    /// Currently snapped emplacement if `YOU` is still sitting on that pin & layer.
+    pub fn snapped_emplacement(&self) -> Option<&LayerEmplacement> {
+        let snapped = self.snapped.as_ref()?;
+        let map = self.map.as_ref()?;
+        let layer = self.active_dod_layer()?;
+        if layer.id != snapped.layer_id {
+            return None;
+        }
+        let launcher = self.mission.launcher?;
+        let pin = snapped.emplacement.map_xy(map.info.size);
+        if (launcher.x - pin.x).hypot(launcher.y - pin.y) > 1.5 {
+            return None;
+        }
+        Some(&snapped.emplacement)
+    }
+
+    pub(crate) fn snapped_index(&self) -> Option<usize> {
+        self.snapped_emplacement()
+            .and_then(|_| self.snapped.as_ref().map(|s| s.index))
+    }
+
+    /// Return the sibling ammo pair `(primary_id, alt_id, primary_tag, alt_tag)`
+    /// for dual-ammo static guns (`HE`/`AP`, `FRAG`/`HEAT`).
+    pub(crate) fn ammo_pair(&self) -> Option<(String, String, &'static str, &'static str)> {
+        if let Some(emp) = self.snapped_emplacement() {
+            if let Some(alt) = &emp.alt_weapon_id {
+                let (p_tag, a_tag) = ammo_tags(&emp.weapon_id, alt);
+                return Some((emp.weapon_id.clone(), alt.clone(), p_tag, a_tag));
+            }
+        }
+        let cur = &self.settings.weapon;
+        for (a_suf, b_suf, a_tag, b_tag) in
+            [("_he", "_ap", "HE", "AP"), ("_frag", "_heat", "FRAG", "HEAT")]
+        {
+            if let Some(stem) = cur.strip_suffix(a_suf) {
+                let sibling = format!("{stem}{b_suf}");
+                if self.weapons.by_id(&sibling).is_some() {
+                    return Some((cur.clone(), sibling, a_tag, b_tag));
+                }
+            } else if let Some(stem) = cur.strip_suffix(b_suf) {
+                let sibling = format!("{stem}{a_suf}");
+                if self.weapons.by_id(&sibling).is_some() {
+                    return Some((sibling, cur.clone(), a_tag, b_tag));
+                }
+            }
+        }
+        None
+    }
+
+    /// Toggle between primary and secondary ammo (e.g. `HE` <-> `AP`, `FRAG` <-> `HEAT`).
+    pub fn toggle_emplacement_ammo(&mut self) -> bool {
+        let Some((primary, alt, _, _)) = self.ammo_pair() else {
+            return false;
+        };
+        let next = if self.settings.weapon == primary {
+            alt
+        } else {
+            primary
+        };
+        self.select_weapon(&next);
+        true
+    }
+
+    /// Horizontal traverse check against the snapped emplacement's facing & swivel arc.
+    pub fn active_traverse(&self) -> Option<TraverseCheck> {
+        let emp = self.snapped_emplacement()?;
+        let weapon = self.weapon();
+        if !weapon.has_limited_traverse() {
+            return None;
+        }
+        let launcher = self.mission.launcher?;
+        let target = self.mission.active_target()?;
+        let az = calculate_azimuth(launcher.x, launcher.y, target.at.x, target.at.y);
+        Some(check_traverse(
+            f64::from(emp.yaw_deg),
+            az,
+            weapon.yaw_min_deg?,
+            weapon.yaw_max_deg?,
+        ))
     }
 
     pub fn park_ring_enabled(&self) -> bool {
@@ -525,8 +676,7 @@ impl CalcApp {
         }
         let opts = FireFromOptions {
             base_gravity,
-            muzzle_above_ground_m: muzzle_height_m(weapon.category)
-                + self.mission.launcher_offset_m,
+            muzzle_above_ground_m: muzzle_height_m(weapon) + self.mission.launcher_offset_m,
             target_offset_m: target.offset_m,
             locked_elev_deg,
             include_terrain_slope,
@@ -561,8 +711,7 @@ impl CalcApp {
         let (locked_elev_deg, _) = self.park_ring_locked_angle();
         let opts = FireFromOptions {
             base_gravity,
-            muzzle_above_ground_m: muzzle_height_m(weapon.category)
-                + self.mission.launcher_offset_m,
+            muzzle_above_ground_m: muzzle_height_m(weapon) + self.mission.launcher_offset_m,
             target_offset_m: target.offset_m,
             locked_elev_deg,
             include_terrain_slope: self.park_ring_include_slope(),
@@ -687,6 +836,7 @@ impl CalcApp {
         // Positions and vehicle tilt tweaks belong to the map they were placed on.
         if changed_map {
             self.mission = Mission::default();
+            self.snapped = None;
             self.salvos.clear();
             self.inputs.pitch_offset_deg = 0.0;
             self.settings.layer = pending
@@ -731,6 +881,9 @@ impl CalcApp {
             self.mission.add_target(spot);
         }
         self.mission.active = 0;
+        if let Some(idx) = args.snap_emplacement {
+            self.snap_to_emplacement(idx);
+        }
     }
 
     pub fn canvas_rect(&self) -> Option<egui::Rect> {
@@ -806,8 +959,7 @@ impl CalcApp {
             self.envelope_cache = None;
             return;
         };
-        let muzzle_above_ground =
-            muzzle_height_m(setup.weapon.category) + self.mission.launcher_offset_m;
+        let muzzle_above_ground = muzzle_height_m(setup.weapon) + self.mission.launcher_offset_m;
         let terrain_ring = terrain_range_envelope(
             setup.weapon,
             &map.ground,
@@ -894,6 +1046,7 @@ impl CalcApp {
             Key::G => self.settings.grid = !self.settings.grid,
             Key::L => self.settings.grid_labels = !self.settings.grid_labels,
             Key::D => self.settings.dod = !self.settings.dod,
+            Key::E => self.settings.emplacements = !self.settings.emplacements,
             Key::P => self.settings.park_ring = !self.settings.park_ring,
             Key::C => self.settings.contours = !self.settings.contours,
             Key::R => self.canvas.crosshair = !self.canvas.crosshair,

@@ -619,6 +619,7 @@ impl CalcApp {
             toggle(&mut self.settings.grid, "GRID");
             toggle(&mut self.settings.grid_labels, "LABELS");
             toggle(&mut self.settings.dod, "DOD");
+            toggle(&mut self.settings.emplacements, "STATIC");
             toggle(&mut self.settings.park_ring, "PARK RING");
             toggle(&mut self.settings.contours, "CONTOURS");
             toggle(&mut self.settings.rings, "RINGS");
@@ -891,6 +892,19 @@ impl CalcApp {
         let active_id = active.map(|l| l.id.clone()).unwrap_or_default();
         let active_label = active.map_or_else(|| "NONE".to_owned(), |l| l.label.clone());
         let has_dods = active.is_some_and(pr_core::DodLayer::has_dods);
+        let emplacement_summary: Vec<String> = active.map_or_else(Vec::new, |layer| {
+            let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+            for emp in &layer.emplacements {
+                *counts
+                    .entry(crate::overlay::short_emplacement_tag(&emp.weapon_id))
+                    .or_insert(0) += 1;
+            }
+            counts
+                .into_iter()
+                .map(|(tag, n)| format!("{tag} ×{n}"))
+                .collect()
+        });
+        let has_emplacements = !emplacement_summary.is_empty();
         let team1 = active.and_then(|l| l.team1.clone());
         let team2 = active.and_then(|l| l.team2.clone());
         let assets = active.map(|l| l.assets.clone());
@@ -949,12 +963,25 @@ impl CalcApp {
                         self.settings.dod,
                         "DOD",
                         colours,
-                        vec2(44.0, if narrow { 32.0 } else { 24.0 }),
+                        vec2(40.0, if narrow { 32.0 } else { 24.0 }),
                     ))
                     .on_hover_text("Toggle Dome of Death overlay (D)")
                     .clicked()
             {
                 self.settings.dod = !self.settings.dod;
+            }
+            if has_emplacements
+                && ui
+                    .add(theme::tile(
+                        self.settings.emplacements,
+                        "STATIC",
+                        colours,
+                        vec2(52.0, if narrow { 32.0 } else { 24.0 }),
+                    ))
+                    .on_hover_text("Toggle map-spawned static emplacements (E)")
+                    .clicked()
+            {
+                self.settings.emplacements = !self.settings.emplacements;
             }
         });
         if team1.is_some() || team2.is_some() {
@@ -1033,6 +1060,14 @@ impl CalcApp {
                     }
                 });
             }
+            if !emplacement_summary.is_empty() {
+                ui.label(
+                    RichText::new(format!("STATIC: {}", emplacement_summary.join(" · ")))
+                        .monospace()
+                        .size(10.5)
+                        .color(colours.friendly),
+                );
+            }
         }
         if let Some(id) = picked {
             self.select_layer(&id);
@@ -1065,11 +1100,12 @@ impl CalcApp {
             for (value, label) in CATEGORIES {
                 let upper = label.to_ascii_uppercase();
                 let width = match value {
-                    WeaponCategory::Grenadier => 66.0,
-                    WeaponCategory::Vehicle => 52.0,
-                    WeaponCategory::Mortar => 50.0,
-                    WeaponCategory::Rocket => 48.0,
-                    WeaponCategory::Atgm => 42.0,
+                    WeaponCategory::Grenadier => 64.0,
+                    WeaponCategory::Vehicle => 48.0,
+                    WeaponCategory::Mortar => 46.0,
+                    WeaponCategory::Rocket => 46.0,
+                    WeaponCategory::Atgm => 38.0,
+                    WeaponCategory::Emplacement => 46.0,
                 };
                 if ui
                     .add(theme::tile(category == value, &upper, colours, vec2(width, 26.0)))
@@ -1184,6 +1220,65 @@ impl CalcApp {
 
     fn weapon_options(&mut self, ui: &mut Ui, current: &WeaponProfile) {
         let colours = theme::palette(self.settings.dark);
+        if let Some((primary_id, alt_id, primary_tag, alt_tag)) = self.ammo_pair() {
+            let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+            let h = if narrow { 32.0 } else { 24.0 };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("AMMO")
+                        .family(semibold_family())
+                        .size(11.0)
+                        .color(colours.muted),
+                );
+                if ui
+                    .add(theme::tile(
+                        current.id == primary_id,
+                        primary_tag,
+                        colours,
+                        vec2(52.0, h),
+                    ))
+                    .clicked()
+                {
+                    self.select_weapon(&primary_id);
+                }
+                if ui
+                    .add(theme::tile(
+                        current.id == alt_id,
+                        alt_tag,
+                        colours,
+                        vec2(52.0, h),
+                    ))
+                    .clicked()
+                {
+                    self.select_weapon(&alt_id);
+                }
+            });
+        }
+        if let Some(emp) = self.snapped_emplacement().cloned() {
+            let arc_text = match (current.yaw_min_deg, current.yaw_max_deg) {
+                (Some(lo), Some(hi)) if current.has_limited_traverse() => {
+                    format!("{lo:+.0}°..{hi:+.0}°")
+                }
+                _ => "360°".to_owned(),
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "SNAPPED · HDG {:.0}° ({arc_text})",
+                        emp.yaw_deg
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(colours.friendly),
+                );
+                if ui
+                    .add(theme::action("UNSNAP", vec2(54.0, 20.0)))
+                    .clicked()
+                {
+                    self.unsnap_emplacement();
+                }
+            });
+        }
         if current.arcs.len() > 1 {
             let mut arc = self.setup().arc;
             ui.horizontal(|ui| {
@@ -1360,6 +1455,7 @@ impl CalcApp {
         match position_row(ui, "shooter", size, text, shooter, &mut popup_env) {
             Some(Ok(spot)) => {
                 self.mission.launcher = Some(spot);
+                self.snapped = None;
                 self.message = None;
             }
             Some(Err(reason)) => self.message = Some(reason),
@@ -1589,6 +1685,7 @@ impl CalcApp {
         )
         .show(ui, |ui| {
             ui.checkbox(&mut self.settings.dod, "Dome of Death zones (D)");
+            ui.checkbox(&mut self.settings.emplacements, "Static emplacements (E)");
             ui.checkbox(&mut self.settings.park_ring, "Fire-From Ring around T1 (P)");
             ui.checkbox(&mut self.settings.grid_labels, "Viewport grid labels (L)");
             ui.checkbox(&mut self.settings.rings, "Range rings");
@@ -1621,8 +1718,8 @@ impl CalcApp {
             self.set_compact(ui.ctx(), true);
         }
         ui.weak(
-            "Shift+click: shooter · Ctrl+click: add · Right-click: remove · \
-             F fit · G grid · L labels · D dod · P park ring · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
+            "Shift+click: shooter/snap · Ctrl+click: add · Right-click: remove · \
+             F fit · G grid · L labels · D dod · E static · P park ring · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
         );
     }
 }

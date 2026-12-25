@@ -2,12 +2,13 @@
 
 use pr_core::{DodLayer, MapInfo, WeaponCategory, WeaponProfile};
 
-pub const CATEGORIES: [(WeaponCategory, &str); 5] = [
+pub const CATEGORIES: [(WeaponCategory, &str); 6] = [
     (WeaponCategory::Mortar, "Mortar"),
     (WeaponCategory::Grenadier, "Grenadier"),
     (WeaponCategory::Vehicle, "Vehicle"),
     (WeaponCategory::Rocket, "Rocket"),
     (WeaponCategory::Atgm, "ATGM"),
+    (WeaponCategory::Emplacement, "Static"),
 ];
 
 /// Whether the game can put `weapon` on this map: a playing faction carries

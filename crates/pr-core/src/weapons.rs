@@ -28,6 +28,7 @@ pub enum WeaponCategory {
     Vehicle,
     Grenadier,
     Atgm,
+    Emplacement,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,15 @@ pub struct WeaponProfile {
     /// Elevation limits relative to the mount (degrees).
     pub min_elev_deg: f64,
     pub max_elev_deg: f64,
+    /// Horizontal swivel limits relative to emplacement facing (degrees).
+    /// Omitted (`None`) means full 360° traverse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yaw_min_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yaw_max_deg: Option<f64>,
+    /// Mount muzzle height above ground/origin (m), when defined by `.tweak`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muzzle_height_m: Option<f64>,
     pub arcs: Vec<ArcMode>,
     /// Procedural sight preview mode matching PR:BF2's in-game HUD/optic.
     #[serde(default)]
@@ -115,6 +125,11 @@ impl WeaponProfile {
     /// Straight-line SACLOS guided missile (zero ballistic drop; tracks crosshair LOS).
     pub fn is_guided(&self) -> bool {
         self.category == WeaponCategory::Atgm
+    }
+
+    /// True when the mount has a restricted horizontal swivel arc (`< 360°`).
+    pub fn has_limited_traverse(&self) -> bool {
+        matches!((self.yaw_min_deg, self.yaw_max_deg), (Some(lo), Some(hi)) if (hi - lo) < 359.0)
     }
 
     /// Supported discrete zeroing ranges (m), empty for fixed-zero weapons.

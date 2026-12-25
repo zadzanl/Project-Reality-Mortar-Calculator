@@ -744,6 +744,7 @@ fn fire_from_ring_matches_flat_range_terrain_relief_blocks_dods_ttl_and_driver_d
                 [-300.0, -1150.0],
             ],
         }],
+        emplacements: Vec::new(),
         assets: Default::default(),
     };
     let hazard_opts = FireFromOptions {
@@ -811,4 +812,119 @@ fn fire_from_ring_matches_flat_range_terrain_relief_blocks_dods_ttl_and_driver_d
     // 7. Guided ATGMs cleanly return None for ballistic Fire-From Ring.
     let tow = weapon("atgm_tow");
     assert!(compute_fire_from_ring(&flat, target, &tow, flat_opts).is_none());
+}
+
+#[test]
+fn static_emplacements_drag_gravity_rk4_parity_and_ttl_cutoff() {
+    use pr_core::WeaponCategory;
+
+    /// Independent RK4 integrator for dv_x/dt = -k v_x, dv_y/dt = -g - k v_y.
+    fn rk4_end(v0: f64, elev_rad: f64, g: f64, k: f64, t_total: f64) -> (f64, f64) {
+        let steps = ((t_total / 0.001).ceil() as usize).max(1);
+        let dt = t_total / steps as f64;
+        let (mut x, mut y) = (0.0, 0.0);
+        let (mut vx, mut vy) = (v0 * elev_rad.cos(), v0 * elev_rad.sin());
+        let deriv = |vx: f64, vy: f64| -> (f64, f64, f64, f64) { (vx, vy, -k * vx, -g - k * vy) };
+        for _ in 0..steps {
+            let (dx1, dy1, dvx1, dvy1) = deriv(vx, vy);
+            let (dx2, dy2, dvx2, dvy2) = deriv(vx + 0.5 * dt * dvx1, vy + 0.5 * dt * dvy1);
+            let (dx3, dy3, dvx3, dvy3) = deriv(vx + 0.5 * dt * dvx2, vy + 0.5 * dt * dvy2);
+            let (dx4, dy4, dvx4, dvy4) = deriv(vx + dt * dvx3, vy + dt * dvy3);
+            x += dt / 6.0 * (dx1 + 2.0 * dx2 + 2.0 * dx3 + dx4);
+            y += dt / 6.0 * (dy1 + 2.0 * dy2 + 2.0 * dy3 + dy4);
+            vx += dt / 6.0 * (dvx1 + 2.0 * dvx2 + 2.0 * dvx3 + dvx4);
+            vy += dt / 6.0 * (dvy1 + 2.0 * dvy2 + 2.0 * dvy3 + dvy4);
+        }
+        (x, y)
+    }
+
+    // 1. ZiS-3 HE (v=680, g_mod=0.675, k=0.179688, ttl=10s) & ZPU-4 (v=1000, g_mod=0.95, k=0.3125, ttl=4s)
+    //    & SPG-9 FRAG (v=316, g_mod=1.55, k=0, ttl=7.5s) match RK4 within < 0.05 m!
+    for (id, dist_m, dz_m) in [
+        ("static_zis3_he", 1800.0, 15.0),
+        ("static_zpu4", 1500.0, -10.0),
+        ("static_spg9_frag", 1200.0, 20.0),
+    ] {
+        let w = weapon(id);
+        assert_eq!(w.category, WeaponCategory::Emplacement);
+        let sol = solve_firing_solution(
+            &w,
+            Vec3::new(0.0, 0.0, 50.0),
+            Vec3::new(dist_m, 0.0, 50.0 + dz_m),
+            options(ArcMode::Low),
+        )
+        .unwrap_or_else(|e| panic!("{id} at {dist_m} m failed: {e}"));
+        let g_eff = PR_GAME_GRAVITY * w.gravity_modifier;
+        let (rx, ry) = rk4_end(w.velocity, sol.elevation_radians, g_eff, w.drag, sol.time_of_flight);
+        assert!(
+            (rx - dist_m).abs() < 0.05 && (ry - dz_m).abs() < 0.05,
+            "{id}: analytical ({dist_m}, {dz_m}) vs RK4 ({rx:.4}, {ry:.4}) at tof={:.3}s",
+            sol.time_of_flight
+        );
+        assert!(sol.time_of_flight <= w.ttl_s + 1e-6);
+    }
+
+    // 2. TTL cutoff: ZPU-4 (4s TTL, max ~2276 m) rejects 2500 m; ZiS-3 HE (10s TTL) hits 2800 m and rejects 3500 m.
+    let zpu4 = weapon("static_zpu4");
+    assert!(
+        solve_firing_solution(&zpu4, Vec3::new(0.0, 0.0, 0.0), Vec3::new(2500.0, 0.0, 0.0), options(ArcMode::Low)).is_err(),
+        "ZPU-4 4s TTL must cut off before 2500 m"
+    );
+    let zis3 = weapon("static_zis3_he");
+    let zis3_far = solve_firing_solution(
+        &zis3,
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2800.0, 0.0, 0.0),
+        options(ArcMode::Low),
+    )
+    .expect("ZiS-3 HE reaches 2800 m inside 10s TTL");
+    assert!(zis3_far.time_of_flight < 10.0);
+    assert!(
+        solve_firing_solution(&zis3, Vec3::new(0.0, 0.0, 0.0), Vec3::new(3500.0, 0.0, 0.0), options(ArcMode::Low)).is_err(),
+        "ZiS-3 HE 10s TTL must cut off before 3500 m"
+    );
+
+    // 3. Traverse metadata check.
+    assert!(!zis3.has_limited_traverse());
+    assert!(!zpu4.has_limited_traverse());
+    let zu_mounted = weapon("static_zu232_mounted");
+    assert!(zu_mounted.has_limited_traverse());
+    assert_eq!(zu_mounted.yaw_min_deg, Some(-140.0));
+    assert_eq!(zu_mounted.yaw_max_deg, Some(140.0));
+    let mg42 = weapon("static_mg42_bunker");
+    assert!(mg42.has_limited_traverse());
+    assert_eq!(mg42.yaw_min_deg, Some(-50.0));
+    assert_eq!(mg42.yaw_max_deg, Some(50.0));
+}
+
+#[test]
+fn horizontal_traverse_cone_wrap_around_and_limits() {
+    use pr_core::{check_traverse, is_within_traverse, shortest_angle_diff_deg};
+
+    // 350° -> 10° wraps cleanly to +20° right (never -340°).
+    assert!((shortest_angle_diff_deg(350.0, 10.0) - 20.0).abs() < 1e-9);
+    assert!((shortest_angle_diff_deg(10.0, 350.0) + 20.0).abs() < 1e-9);
+
+    assert!(is_within_traverse(350.0, 10.0, -50.0, 50.0));
+    assert!(is_within_traverse(10.0, 350.0, -50.0, 50.0));
+
+    // Outside ±15° to the right (+20° -> exceeds by +5° R).
+    let right_out = check_traverse(350.0, 10.0, -15.0, 15.0);
+    assert!(!right_out.within_arc);
+    assert!((right_out.relative_deg - 20.0).abs() < 1e-9);
+    assert!((right_out.outside_deg - 5.0).abs() < 1e-9);
+
+    // Outside ±15° to the left (-20° -> exceeds by -5° L).
+    let left_out = check_traverse(10.0, 350.0, -15.0, 15.0);
+    assert!(!left_out.within_arc);
+    assert!((left_out.relative_deg + 20.0).abs() < 1e-9);
+    assert!((left_out.outside_deg + 5.0).abs() < 1e-9);
+
+    // ZU-23-2 Mounted (±140°) facing 266.5° (West): target due East (86.5°, 180° behind) exceeds by 40°.
+    let behind = check_traverse(266.5, 86.5, -140.0, 140.0);
+    assert!(!behind.within_arc);
+    assert!((behind.outside_deg.abs() - 40.0).abs() < 1e-6);
+
+    // 360° mount (`-180..+180`) is always inside arc.
+    assert!(is_within_traverse(0.0, 180.0, -180.0, 180.0));
 }

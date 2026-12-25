@@ -4,7 +4,7 @@ use eframe::egui::{
     pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     Ui, Vec2,
 };
-use pr_core::{DirectLosCheck, FiringSolution, ObstacleCheck, TrajectoryPoint};
+use pr_core::{DirectLosCheck, FiringSolution, ObstacleCheck, TrajectoryPoint, WeaponCategory};
 
 use crate::app::CalcApp;
 use crate::fire::Shot;
@@ -96,9 +96,11 @@ fn draw(
     solution: &FiringSolution,
     obstacle: Option<ObstacleCheck>,
     los: Option<DirectLosCheck>,
-    guided: bool,
+    category: WeaponCategory,
     colours: &Palette,
 ) {
+    let guided = category == WeaponCategory::Atgm;
+    let emplacement = category == WeaponCategory::Emplacement;
     let profile = &solution.profile;
     let scale = Scale::around(rect, profile, (!guided).then_some(los).flatten());
 
@@ -128,7 +130,13 @@ fn draw(
         if let Some(los) = los {
             let from_eye = scale.at(0.0, los.launcher_eye_z);
             let to_eye = scale.at(solution.distance, los.target_eye_z);
-            let los_colour = if los.exposed {
+            let los_colour = if emplacement {
+                if los.exposed {
+                    colours.friendly.gamma_multiply(0.6)
+                } else {
+                    colours.muted.gamma_multiply(0.55)
+                }
+            } else if los.exposed {
                 colours.danger.gamma_multiply(0.6)
             } else {
                 colours.friendly.gamma_multiply(0.55)
@@ -226,6 +234,21 @@ fn draw(
             status.to_owned(),
             colour,
         );
+    } else if emplacement {
+        let (status, colour) = if solution.collision.is_some() {
+            ("TERRAIN BLOCKED", colours.danger)
+        } else if los.is_some_and(|l| l.exposed) {
+            ("LOS CLEAR · SNIPE", colours.friendly)
+        } else {
+            ("INDIRECT OVER CREST", colours.text)
+        };
+        label(
+            painter,
+            rect.center_top(),
+            Align2::CENTER_TOP,
+            status.to_owned(),
+            colour,
+        );
     } else if let Some(los) = los {
         if los.exposed {
             label(
@@ -279,7 +302,7 @@ impl CalcApp {
                     solution,
                     active_shot.and_then(|s| s.obstacle),
                     active_shot.map(|s| s.los),
-                    self.weapon().is_guided(),
+                    self.weapon().category,
                     colours,
                 );
             }

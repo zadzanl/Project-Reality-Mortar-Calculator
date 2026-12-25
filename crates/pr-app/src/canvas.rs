@@ -176,6 +176,18 @@ impl CalcApp {
             }
             if ui
                 .add(theme::tile(
+                    self.settings.emplacements,
+                    "STATIC",
+                    colours,
+                    vec2(56.0, H),
+                ))
+                .on_hover_text("Map-spawned static emplacements (E)")
+                .clicked()
+            {
+                self.settings.emplacements = !self.settings.emplacements;
+            }
+            if ui
+                .add(theme::tile(
                     self.settings.contours,
                     "CONTOURS",
                     colours,
@@ -434,9 +446,64 @@ impl CalcApp {
         view
     }
 
+    /// Closest visible static emplacement pin under `at`.
+    pub(crate) fn emplacement_at(
+        &self,
+        rect: Rect,
+        view: MapView,
+        at: Pos2,
+        radius: f32,
+    ) -> Option<usize> {
+        if !self.settings.emplacements {
+            return None;
+        }
+        let map = self.map.as_ref()?;
+        let layer = self.active_dod_layer()?;
+        let size = map.info.size;
+        layer
+            .emplacements
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, emp)| {
+                let d = view.to_screen(rect, emp.map_xy(size)).distance(at);
+                (d <= radius).then_some((idx, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx)
+    }
+
+    pub(crate) fn hovered_emplacement_note(
+        &self,
+        rect: Rect,
+        view: MapView,
+        at: Pos2,
+    ) -> Option<String> {
+        let idx = self.emplacement_at(rect, view, at, GRAB_RADIUS_DESKTOP)?;
+        let emp = self.active_dod_layer()?.emplacements.get(idx)?;
+        let name = self
+            .weapons
+            .by_id(&emp.weapon_id)
+            .map_or(emp.weapon_id.as_str(), |w| w.name.as_str());
+        let cue = if self.mission.launcher.is_none()
+            || matches!(self.canvas.mode, ClickMode::Shooter | ClickMode::Pan)
+        {
+            "CLICK TO SNAP"
+        } else {
+            "SHIFT+CLICK SNAP"
+        };
+        Some(format!(
+            "{} ({:.0}°) · {cue}",
+            name.to_ascii_uppercase(),
+            emp.yaw_deg
+        ))
+    }
+
     fn move_pin(&mut self, grab: Grab, spot: Vec2) {
         match grab {
-            Grab::Shooter => self.mission.launcher = Some(spot),
+            Grab::Shooter => {
+                self.mission.launcher = Some(spot);
+                self.snapped = None;
+            }
             Grab::Target(index) => {
                 if let Some(target) = self.mission.targets.get_mut(index) {
                     target.at = spot;
@@ -471,6 +538,17 @@ impl CalcApp {
             return;
         }
         let modifiers = ui.input(|i| i.modifiers);
+        if !self.canvas.crosshair && !modifiers.command {
+            let can_snap = modifiers.shift
+                || matches!(self.canvas.mode, ClickMode::Shooter | ClickMode::Pan)
+                || self.mission.launcher.is_none();
+            if can_snap {
+                if let Some(emp_idx) = self.emplacement_at(rect, view, pointer, grab_radius) {
+                    self.snap_to_emplacement(emp_idx);
+                    return;
+                }
+            }
+        }
         if (self.canvas.crosshair || self.canvas.mode == ClickMode::Pan)
             && !modifiers.shift
             && !modifiers.command
@@ -484,6 +562,7 @@ impl CalcApp {
             || (self.canvas.mode == ClickMode::Shooter && !modifiers.command);
         if shooter {
             self.mission.launcher = Some(spot);
+            self.snapped = None;
         } else if modifiers.command || self.canvas.mode == ClickMode::AddTarget {
             if !self.mission.add_target(spot) {
                 self.message = Some(format!("At most {MAX_TARGETS} targets."));

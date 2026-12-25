@@ -95,6 +95,44 @@ pub struct LayerVehicleSpawn {
     pub count: u8,
 }
 
+/// One map-spawned static emplacement with exact world position and facing
+/// extracted from `GamePlayObjects.con`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerEmplacement {
+    /// Primary weapon ID matching `data/weapons.toml` (e.g. `"static_zis3_he"`, `"static_zpu4"`, `"atgm_tow"`).
+    #[serde(rename = "w")]
+    pub weapon_id: String,
+    /// Optional secondary ammo variant ID (e.g. `"static_zis3_ap"`, `"static_spg9_heat"`).
+    #[serde(rename = "a", default, skip_serializing_if = "Option::is_none")]
+    pub alt_weapon_id: Option<String>,
+    /// Initial owning team: `1` = Team 1 (Red), `2` = Team 2 (Blue), `0` = Neutral.
+    #[serde(rename = "t")]
+    pub team: u8,
+    /// BF2 centered world X coordinate (m, +X East).
+    #[serde(rename = "x")]
+    pub bf2_x: f32,
+    /// BF2 world Y altitude (m ASL from `Object.absolutePosition`).
+    #[serde(rename = "y")]
+    pub bf2_y: f32,
+    /// BF2 centered world Z coordinate (m, +Z North).
+    #[serde(rename = "z")]
+    pub bf2_z: f32,
+    /// Compass facing direction in degrees `[0, 360)` (0°=N, 90°=E).
+    #[serde(rename = "r")]
+    pub yaw_deg: f32,
+}
+
+impl LayerEmplacement {
+    /// Convert BF2 centered `(X, Z)` into top-left map metres `(x, y)`.
+    pub fn map_xy(&self, map_size: f64) -> Vec2 {
+        bf2_to_map(f64::from(self.bf2_x), f64::from(self.bf2_z), map_size)
+    }
+
+    pub fn matches_weapon(&self, weapon_id: &str) -> bool {
+        self.weapon_id == weapon_id || self.alt_weapon_id.as_deref() == Some(weapon_id)
+    }
+}
+
 /// Per-layer asset availability extracted from PR:BF2 Python configs & `.con` spawners.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayerAssets {
@@ -148,6 +186,8 @@ pub struct DodLayer {
     pub team2: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<DodZone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emplacements: Vec<LayerEmplacement>,
     #[serde(default)]
     pub assets: LayerAssets,
 }
@@ -262,6 +302,9 @@ impl DodLayer {
                 }
             }
             WeaponCategory::Atgm => {
+                if self.emplacements.iter().any(|e| e.matches_weapon(&weapon.id)) {
+                    return WeaponAvailability::Available;
+                }
                 if self.team1.is_none() && self.team2.is_none() {
                     return WeaponAvailability::Available;
                 }
@@ -275,6 +318,16 @@ impl DodLayer {
                     WeaponAvailability::Unavailable {
                         short_badge: "OFF LAYER",
                         reason: "ATGM NOT IN LAYER FACTIONS".to_owned(),
+                    }
+                }
+            }
+            WeaponCategory::Emplacement => {
+                if self.emplacements.iter().any(|e| e.matches_weapon(&weapon.id)) {
+                    WeaponAvailability::Available
+                } else {
+                    WeaponAvailability::Unavailable {
+                        short_badge: "NO STATIC",
+                        reason: "EMPLACEMENT NOT SPAWNED ON THIS LAYER".to_owned(),
                     }
                 }
             }

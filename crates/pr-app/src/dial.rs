@@ -633,9 +633,15 @@ fn draw_horizon_sight(
             [pos2(rect.left(), y_crest), pos2(rect.right(), y_crest)],
             Stroke::new(1.0, faded(colours.muted, 175)),
         );
+        let near_horizon = (y_crest - y_horizon).abs() < 12.0;
+        let (ridge_pos, ridge_anchor) = if near_horizon {
+            (pos2(rect.left() + 4.0, y_crest + 2.0), Align2::LEFT_TOP)
+        } else {
+            (pos2(rect.left() + 4.0, y_crest - 2.0), Align2::LEFT_BOTTOM)
+        };
         clip.text(
-            pos2(rect.left() + 4.0, y_crest - 2.0),
-            Align2::LEFT_BOTTOM,
+            ridge_pos,
+            ridge_anchor,
             format!("RIDGE {crest_deg:+.1}°"),
             FontId::monospace(9.5),
             colours.muted,
