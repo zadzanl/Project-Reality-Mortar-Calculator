@@ -268,24 +268,68 @@ fn flat_ground_has_no_contour_lines() {
 }
 
 #[test]
-fn contour_lines_are_light_over_dark_terrain_and_dark_over_bright() {
-    let line = |on_dark| {
-        let image = contour_image(&ramp(), 200, on_dark);
-        let drawn = image.pixels().iter().copied().find(|p| p.a() > 0);
-        drawn.expect("a line")
+fn contour_map_uses_v1_hypsometric_ramp_with_black_index_lines() {
+    let image = contour_image(&ramp(), 200, true);
+    let row = &image.pixels()[..200];
+    let sample = |x: usize| {
+        assert_ne!(row[x], eframe::egui::Color32::BLACK, "unexpected black line at x={x}");
+        row[x]
     };
-    assert!(line(true).r() > 0);
-    assert_eq!(line(false).r(), 0);
+    let low = sample(2);
+    let mid_low = sample(66);
+    let mid_high = sample(132);
+    let high = sample(197);
+
+    assert!(low.b() > low.r() && low.b() > low.g(), "expected blue at low: {low:?}");
+    assert!(
+        mid_low.g() > mid_low.r() && mid_low.g() > mid_low.b(),
+        "expected green at mid-low: {mid_low:?}"
+    );
+    assert!(
+        mid_high.r() > 180 && mid_high.g() > 180 && mid_high.b() < 40,
+        "expected yellow at mid-high: {mid_high:?}"
+    );
+    assert!(high.r() > high.g() && high.r() > high.b(), "expected red at high: {high:?}");
+    assert!(row.contains(&eframe::egui::Color32::BLACK), "expected heavy black index lines");
 }
 
 #[test]
 fn a_slope_gets_a_line_every_five_metres_and_a_heavy_one_every_fifteen() {
     let image = contour_image(&ramp(), 200, true);
     let row = &image.pixels()[..200];
-    let lines: Vec<u8> = row.iter().map(|p| p.a()).filter(|&a| a > 0).collect();
-    let heavy = lines.iter().filter(|&&a| a > 150).count();
-    assert!((18..=20).contains(&lines.len()), "{}", lines.len());
-    assert_eq!(heavy, 6, "lines at 15, 30, 45, 60, 75 and 90 m");
+    let is_line = |x: usize| {
+        let px = row[x];
+        if px == eframe::egui::Color32::BLACK {
+            return true;
+        }
+        if x == 0 || x + 1 >= row.len() {
+            return false;
+        }
+        let prev = row[x - 1];
+        let next = row[x + 1];
+        let dist = |c: fn(eframe::egui::Color32) -> u8| {
+            let mid = (i32::from(c(prev)) + i32::from(c(next))) / 2;
+            (i32::from(c(px)) - mid).abs()
+        };
+        dist(|p| p.r()) + dist(|p| p.g()) + dist(|p| p.b()) > 25
+    };
+    let count_runs = |pred: &dyn Fn(usize) -> bool| -> usize {
+        let mut runs = 0;
+        let mut inside = false;
+        for x in 0..row.len() {
+            let hit = pred(x);
+            if hit && !inside {
+                runs += 1;
+            }
+            inside = hit;
+        }
+        runs
+    };
+    let line_runs = count_runs(&is_line);
+    let heavy_runs = count_runs(&|x| row[x] == eframe::egui::Color32::BLACK);
+    assert!((18..=20).contains(&line_runs), "{line_runs}");
+    assert_eq!(heavy_runs, 6, "lines at 15, 30, 45, 60, 75 and 90 m");
+    assert!(contour_image(&flat(), 0, true).pixels().is_empty());
 }
 
 #[test]
@@ -318,7 +362,7 @@ fn a_packed_map_loads_with_its_image_and_terrain() {
     };
     let folder = std::env::temp_dir().join(format!("pr-app-test-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
-    std::fs::write(folder.join("tiny.prmap"), pack.encode()).expect("write");
+    std::fs::write(folder.join("tiny.prmap"), pack.encode().expect("encode")).expect("write");
     let info = MapInfo {
         size: 1024.0,
         height_scale: 200.0,
@@ -353,8 +397,8 @@ fn memory_provider_feeds_available_maps_and_async_loader() {
         minimap: webp,
     };
     let mut mem = MemoryMapProvider::default();
-    mem.insert("fallujah_west", pack.encode());
-    mem.insert("not_in_catalog", pack.encode());
+    mem.insert("fallujah_west", pack.encode().expect("encode"));
+    mem.insert("not_in_catalog", pack.encode().expect("encode"));
 
     let catalog = MapCatalog::load_default().expect("catalog");
     let provider: Arc<dyn MapProvider> = Arc::new(mem);
@@ -468,6 +512,7 @@ fn target_tags_and_splash_spaced_auto_sheaf() {
 fn salvo_tracker_handles_multiple_salvos_and_prunes_after_splash() {
     let mut tracker = SalvoTracker::default();
     tracker.fire(10.0, 18.5, "T1 FOB".to_owned());
+    assert_eq!(tracker.active()[0].tof_s, 18.5);
     tracker.fire(12.0, 22.0, "T2".to_owned());
     assert_eq!(tracker.active().len(), 2);
     assert!(close(tracker.active()[0].remaining_s(20.0), 8.5));
@@ -823,4 +868,188 @@ fn prspy_parses_ranks_english_servers_and_matches_maps_and_layers() {
 
     // Unknown custom map returns None cleanly.
     assert!(match_map_and_layer(&servers[7], &all_maps, &catalog, &dod).is_none());
+}
+
+#[test]
+fn decode_webp_rejects_oversized_vp8x_header() {
+    use pr_app::library::decode_loaded_map;
+    use pr_assets::MapPack;
+    use pr_core::MapInfo;
+
+    // Craft minimal VP8X WebPs declaring 16384x16384 and 8192x8192 canvases (> 4096 limit).
+    for dim in [16384u32, 8192u32] {
+        let mut webp = Vec::new();
+        webp.extend_from_slice(b"RIFF");
+        webp.extend_from_slice(&22u32.to_le_bytes()); // file size - 8
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(b"VP8X");
+        webp.extend_from_slice(&10u32.to_le_bytes()); // chunk size
+        webp.extend_from_slice(&[0u8; 4]); // flags
+        let dim_m1: u32 = dim - 1;
+        webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // width - 1
+        webp.extend_from_slice(&dim_m1.to_le_bytes()[..3]); // height - 1
+
+        let pack = MapPack {
+            resolution: 2,
+            heights: vec![0; 4],
+            minimap: webp,
+        };
+        let bytes = pack.encode().expect("encode");
+        let info = MapInfo {
+            size: 1024.0,
+            height_scale: 100.0,
+            resolution: 2,
+            water_level: None,
+            factions: vec![],
+            vehicle_weapons: vec![],
+        };
+        let err = decode_loaded_map("test", &info, &bytes)
+            .err()
+            .unwrap_or_else(|| panic!("expected {dim}x{dim} WebP to be rejected"));
+        assert!(err.contains("exceed limit") || err.contains("map image"), "{err}");
+    }
+}
+
+#[test]
+fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
+    use eframe::egui::{ColorImage, Context};
+    use pr_app::app::CalcApp;
+    use pr_app::cli::Args;
+    use pr_app::library::LoadedMap;
+    use pr_core::{Heightmap, MapCatalog};
+
+    let ctx = Context::default();
+    let catalog = MapCatalog::load_default().expect("maps.toml");
+
+    // S3-001: Switching away from a dual-ammo snapped emplacement clears snapped state.
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = catalog.get("kafar_halab").expect("kafar_halab").clone();
+    let res = 17;
+    app.install_map(
+        &ctx,
+        LoadedMap {
+            name: "kafar_halab".into(),
+            info: info.clone(),
+            ground: Heightmap::new(res, info.size, info.height_scale, vec![0; res * res]).unwrap(),
+            minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
+            contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+        },
+    );
+    app.select_layer("gpm_cq/64");
+    assert!(app.snap_to_emplacement(0));
+    assert!(app.snapped_emplacement().is_some());
+    app.select_weapon("mortar_m252");
+    assert!(app.snapped_emplacement().is_none());
+
+    // S3-003: Initial install_map on Al Basrah Insurgency syncs default mortar_m252 -> mortar_insurgent.
+    let mut app2 = CalcApp::headless(Args {
+        layer: Some("gpm_insurgency/64".into()),
+        ..Args::default()
+    })
+    .expect("app2");
+    let b_info = catalog.get("albasrah_2").expect("albasrah_2").clone();
+    app2.install_map(
+        &ctx,
+        LoadedMap {
+            name: "albasrah_2".into(),
+            info: b_info.clone(),
+            ground: Heightmap::new(res, b_info.size, b_info.height_scale, vec![0; res * res]).unwrap(),
+            minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
+            contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+        },
+    );
+    assert!(
+        app2.active_weapon_availability().is_available(),
+        "expected initial layer weapon sync on albasrah_2 ins64, got {:?}",
+        app2.active_weapon_availability()
+    );
+    assert_eq!(app2.active_weapon_id(), "mortar_insurgent");
+
+    // R1-B-005: Switching maps closes an open mobile keypad so old grid state never lingers.
+    app2.keypad.open_for(pr_app::keypad::PickerTarget::Target, None);
+    assert!(app2.keypad.open);
+    let k_info = catalog.get("kafar_halab").expect("kafar_halab").clone();
+    app2.install_map(
+        &ctx,
+        LoadedMap {
+            name: "kafar_halab".into(),
+            info: k_info.clone(),
+            ground: Heightmap::new(res, k_info.size, k_info.height_scale, vec![0; res * res]).unwrap(),
+            minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
+            contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+        },
+    );
+    assert!(!app2.keypad.open);
+}
+
+#[test]
+fn prspy_tolerates_nulls_sanitizes_strings_and_enforces_empty_cooldown() {
+    use pr_app::prspy::{parse_server_info, PrspyClient, ERROR_COOLDOWN_S};
+
+    let messy = r#"{
+        "servers": [
+            {
+                "serverId": "1",
+                "countryFlag": null,
+                "properties": {
+                    "hostname": "Bad\nServer\u0000Name",
+                    "mapname": "Muttrah City 2",
+                    "gametype": "gpm_cq",
+                    "gamevariant": "pr",
+                    "numplayers": -5,
+                    "maxplayers": "100.9",
+                    "bf2_mapsize": 64,
+                    "password": false,
+                    "bf2_team1": null,
+                    "bf2_team2": "USMC"
+                }
+            },
+            {
+                "serverId": "2",
+                "countryFlag": "US",
+                "properties": {
+                    "hostname": "Good Server",
+                    "mapname": "Adak",
+                    "gametype": "gpm_cq",
+                    "gamevariant": "pr",
+                    "numplayers": 80,
+                    "maxplayers": 100,
+                    "bf2_mapsize": 128,
+                    "password": false
+                }
+            }
+        ]
+    }"#;
+    let parsed = parse_server_info(messy).expect("nulls and signed numbers should parse");
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].name, "BadServerName");
+    assert_eq!(parsed[0].players, 0);
+    assert_eq!(parsed[0].max_players, 100);
+    assert_eq!(parsed[0].team1, None);
+    assert_eq!(parsed[1].players, 80);
+
+    // Cooldown applies even when `servers` is empty (prevents retry storms on error).
+    let ctx = eframe::egui::Context::default();
+    let mut client = PrspyClient::default();
+    client.mark_attempt(10.0);
+    assert!(client.cooldown_remaining_s(12.0) > 0.0);
+    assert!(client.cooldown_remaining_s(12.0) <= ERROR_COOLDOWN_S);
+    assert!(!client.fetch(&ctx, 12.0, false));
+    assert_eq!(client.cooldown_remaining_s(10.0 + ERROR_COOLDOWN_S + 0.1), 0.0);
+}
+
+#[test]
+fn cli_size_rejects_nan_and_non_positive() {
+    for bad in ["NaNx800", "800xNaN", "infx800", "0x800", "-100x800"] {
+        assert!(
+            pr_app::cli::parse(["--size".to_owned(), bad.to_owned()]).is_err(),
+            "expected error for --size {bad}"
+        );
+    }
+    assert_eq!(
+        pr_app::cli::parse(["--size".to_owned(), "1280x720".to_owned()])
+            .unwrap()
+            .window,
+        Some([1280.0, 720.0])
+    );
 }

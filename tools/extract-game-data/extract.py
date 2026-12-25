@@ -226,6 +226,26 @@ def base_faction(name: str) -> str:
     return VARIANT_SUFFIX.sub("", name.lower())
 
 
+def _bf2_active_lines(source: str):
+    """Yield stripped BF2 script lines outside `beginrem`/`endrem` and `rem` comments."""
+    in_rem = False
+    for raw in source.splitlines():
+        trimmed = raw.strip()
+        if not trimmed:
+            continue
+        head = trimmed.split(None, 1)[0].lower()
+        if in_rem:
+            if head == "endrem":
+                in_rem = False
+            continue
+        if head == "beginrem":
+            in_rem = True
+            continue
+        if head == "rem":
+            continue
+        yield trimmed
+
+
 def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
     """Evaluate a map's init.con for one layer: which faction each team plays."""
     values = {"v_arg1": "host", "v_mode": mode, "v_layer": layer}
@@ -233,7 +253,7 @@ def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
 
     def run(script: str, depth: int) -> None:
         open_blocks: list[list[bool]] = []  # [active, some branch already matched]
-        for line in (raw.strip() for raw in read(script).splitlines()):
+        for line in _bf2_active_lines(read(script)):
             condition = CONDITION.match(line)
             if condition:
                 keyword, variable, operator, value = condition.groups()
@@ -252,12 +272,30 @@ def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
                 if faction:
                     teams[faction[1]] = base_faction(faction[2])
                     continue
-                child = re.match(r"(?i)(?:run|include)\s+(init\w*\.con)", line)
+                child = re.match(r'(?i)(?:run|include)\s+"?(init\w*\.con)"?', line)
                 if child and depth < 3 and child[1].lower() in names:
                     run(child[1].lower(), depth + 1)
 
     run("init.con", 0)
     return teams
+
+
+def _read_con_expanded(text_fn, names: dict[str, str], path: str, depth: int = 0) -> str:
+    content = text_fn(path)
+    base_dir = path.rsplit("/", 1)[0] if "/" in path else ""
+    out: list[str] = []
+    for trimmed in _bf2_active_lines(content):
+        out.append(trimmed)
+        if depth >= 3:
+            continue
+        inc = re.match(r'(?i)(?:run|include)\s+"?([^"\s]+\.con)"?', trimmed)
+        if inc:
+            target = inc.group(1).lower().replace("\\", "/")
+            rel = f"{base_dir}/{target}" if base_dir else target
+            child = rel if rel in names else (target.lstrip("/") if target.lstrip("/") in names else None)
+            if child and child != path:
+                out.append(_read_con_expanded(text_fn, names, child, depth + 1))
+    return "\n".join(out)
 
 
 def read_levels(game: Game) -> dict[str, dict]:
@@ -278,16 +316,29 @@ def read_levels(game: Game) -> dict[str, dict]:
                     continue
                 teams = layer_factions(text, names, layer[1], layer[2])
                 factions |= set(teams.values())
+                expanded = _read_con_expanded(text, names, name)
                 for team, template in re.findall(
-                    r"(?im)^\s*ObjectTemplate\.setObjectTemplate\s+(\d)\s+(\S+)", text(name)
+                    r"(?im)^\s*ObjectTemplate\.setObjectTemplate\s+(\d)\s+(\S+)", expanded
                 ):
                     if team in teams:
                         spawns.add((teams[team], template.lower()))
             heightdata = text("heightdata.con")
-            scale_x, scale_y = map(
-                float, re.search(r"setScale\s+([\d.]+)/([\d.]+)/", heightdata).groups()
+            primary_block = re.search(
+                r"(?is)heightmapcluster\.addheightmap\s+heightmapprimary\b(.*?)(?=heightmapcluster\.addheightmap|\Z)",
+                heightdata,
             )
-            samples = array.array("H", archive.read(names["heightmapprimary.raw"]))
+            scale_src = primary_block.group(1) if primary_block else heightdata
+            scale_match = re.search(r"(?i)setScale\s+([\d.]+)/([\d.]+)/", scale_src)
+            if not scale_match:
+                scale_match = re.search(r"(?i)setScale\s+([\d.]+)/([\d.]+)/", heightdata)
+            scale_x, scale_y = map(float, scale_match.groups())
+            raw_heights = archive.read(names["heightmapprimary.raw"])
+            if len(raw_heights) % 2 != 0:
+                raise ValueError(f"{folder.name}: odd byte length in heightmapprimary.raw")
+            samples = array.array("H")
+            samples.frombytes(raw_heights)
+            if sys.byteorder != "little":
+                samples.byteswap()
             resolution = math.isqrt(len(samples))
             water = None
             if "water.con" in names or "terrain.con" in names:
@@ -559,7 +610,10 @@ def sight_errors(game: Game, weapon: str, velocity: float, gravity: float, drag:
         match = pattern.match(path)
         if not match:
             continue
-        pose = bf2.parse_baf(game.fs.read(path))[0][-1]
+        parsed = bf2.parse_baf(game.fs.read(path))
+        if not parsed or not parsed[0]:
+            continue
+        pose = parsed[0][-1]
         pitch = math.degrees(2 * math.atan2(-pose[0], pose[3]))
         angle = flat_angle(velocity, gravity, drag, int(match.group(1)))
         if angle is not None:

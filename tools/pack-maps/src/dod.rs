@@ -95,7 +95,10 @@ fn parse_python_deployable_config(mod_dir: &Path) -> Result<DeployableConfig> {
 
     let mut mortar_by_faction: HashMap<String, Option<String>> = HashMap::new();
     for line in extract_dict("MORTAR_TEMPLATES")?.lines() {
-        let trimmed = line.trim();
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
         let Some((lhs, rhs)) = trimmed.split_once(':') else {
             continue;
         };
@@ -108,10 +111,16 @@ fn parse_python_deployable_config(mod_dir: &Path) -> Result<DeployableConfig> {
 
     let mut crate_factions: HashSet<String> = HashSet::new();
     for line in extract_dict("SUPPLIES_TEMPLATES")?.lines() {
-        let trimmed = line.trim();
-        let Some((lhs, _)) = trimmed.split_once(':') else {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((lhs, rhs)) = trimmed.split_once(':') else {
             continue;
         };
+        if rhs.trim().trim_end_matches(',').trim() == "[]" {
+            continue;
+        }
         if let Some(faction) = single_quoted(lhs) {
             crate_factions.insert(faction.to_ascii_lowercase());
         }
@@ -175,9 +184,8 @@ fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
             file.read_to_end(&mut raw)?;
             let text: String = raw.into_iter().map(char::from).collect();
             let mut active_tpl: Option<String> = None;
-            for line in text.lines() {
-                let trimmed = line.trim();
-                let lower_line = trimmed.to_ascii_lowercase();
+            for line in bf2_active_lines(&text) {
+                let lower_line = line.to_ascii_lowercase();
                 if let Some(rest) = lower_line
                     .strip_prefix("objecttemplate.create ")
                     .or_else(|| lower_line.strip_prefix("objecttemplate.activesafe "))
@@ -216,8 +224,8 @@ fn discover_supply_carriers(mod_dir: &Path) -> Result<HashSet<String>> {
             let text: String = raw.into_iter().map(char::from).collect();
             let mut root_pco: Option<String> = None;
             let mut carries = false;
-            for line in text.lines() {
-                let lower_line = line.trim().to_ascii_lowercase();
+            for line in bf2_active_lines(&text) {
+                let lower_line = line.to_ascii_lowercase();
                 if root_pco.is_none() {
                     if let Some(rest) = lower_line
                         .strip_prefix("objecttemplate.activesafe playercontrolobject ")
@@ -317,6 +325,35 @@ fn attr_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
+/// Yields trimmed, non-empty BF2 script lines outside `beginrem`/`endrem` and `rem` comments.
+fn bf2_active_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut in_rem = false;
+    text.lines().filter_map(move |raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if in_rem {
+            if lower.starts_with("endrem") {
+                in_rem = false;
+            }
+            return None;
+        }
+        if lower.starts_with("beginrem") {
+            in_rem = true;
+            return None;
+        }
+        if lower.starts_with("rem")
+            && lower[3..].starts_with(|c: char| c.is_ascii_whitespace())
+            || lower == "rem"
+        {
+            return None;
+        }
+        Some(trimmed)
+    })
+}
+
 fn read_zip_text(archive: &mut ZipArchive<BufReader<File>>, name: &str) -> Option<String> {
     let mut file = archive.by_name(name).ok()?;
     let mut buf = Vec::new();
@@ -333,18 +370,17 @@ fn read_gpo_expanded(
     depth: usize,
 ) -> Option<String> {
     let text = read_zip_text(archive, exact_path)?;
-    if depth >= 3 {
-        return Some(text);
-    }
     let dir = exact_path
         .rsplit_once('/')
         .map(|(d, _)| d.to_ascii_lowercase())
         .unwrap_or_default();
     let mut out = String::with_capacity(text.len());
-    for raw in text.lines() {
-        out.push_str(raw);
+    for trimmed in bf2_active_lines(&text) {
+        out.push_str(trimmed);
         out.push('\n');
-        let trimmed = raw.trim();
+        if depth >= 3 {
+            continue;
+        }
         let mut parts = trimmed.split_whitespace();
         let Some(kw) = parts.next() else {
             continue;
@@ -412,11 +448,7 @@ fn layer_factions(
             return;
         };
         let mut stack: Vec<(bool, bool)> = Vec::new();
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.to_ascii_lowercase().starts_with("rem ") {
-                continue;
-            }
+        for line in bf2_active_lines(&text) {
             let tokens: Vec<&str> = line.split_whitespace().collect();
             if tokens.is_empty() {
                 continue;
@@ -450,9 +482,9 @@ fn layer_factions(
                 && (kw == "run" || kw == "include")
                 && tokens.len() >= 2
             {
-                let target = tokens[1].to_ascii_lowercase();
+                let target = tokens[1].trim_matches('"').to_ascii_lowercase();
                 if target.ends_with("faction_init.con") && tokens.len() >= 4 {
-                    let faction = base_faction(tokens[3]);
+                    let faction = base_faction(tokens[3].trim_matches('"'));
                     match tokens[2] {
                         "1" => *team1 = Some(faction),
                         "2" => *team2 = Some(faction),
@@ -490,8 +522,7 @@ fn parse_dod_zones(text: &str, half_map: f32) -> Vec<DodZone> {
     let mut areas: Vec<RawArea> = Vec::new();
     let mut current: Option<RawArea> = None;
 
-    for raw in text.lines() {
-        let line = raw.trim();
+    for line in bf2_active_lines(text) {
         let lower = line.to_ascii_lowercase();
         let rest = if let Some(r) = lower.strip_prefix("combatarea.") {
             r
@@ -675,15 +706,11 @@ fn parse_emplacements(
     let mut instances: Vec<RawInstance> = Vec::new();
     let mut cur_inst: Option<RawInstance> = None;
 
-    for raw in text.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() < 6 {
+    for trimmed in bf2_active_lines(text) {
+        if trimmed.len() < 6 {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("rem ") {
-            continue;
-        }
 
         if let Some(rest) = lower
             .strip_prefix("objecttemplate.create ")
@@ -835,8 +862,7 @@ fn parse_spawners(
     let mut team1_static_mortar: Option<String> = None;
     let mut team2_static_mortar: Option<String> = None;
 
-    for raw in text.lines() {
-        let trimmed = raw.trim();
+    for trimmed in bf2_active_lines(text) {
         let lower = trimmed.to_ascii_lowercase();
         let Some(rest) = lower.strip_prefix("objecttemplate.setobjecttemplate ") else {
             continue;
@@ -1288,4 +1314,56 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bf2_active_lines_skips_rem_and_beginrem_blocks() {
+        let sample = "\
+rem single line comment
+rem\ttab-delimited comment
+ObjectTemplate.create ControlPoint cp_a
+beginrem
+ObjectTemplate.create ControlPoint cp_commented
+rem nested comment
+endrem
+  REM uppercase comment
+CombatArea.create ca_live
+";
+        let lines: Vec<&str> = bf2_active_lines(sample).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "ObjectTemplate.create ControlPoint cp_a",
+                "CombatArea.create ca_live",
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_dod_zones_ignores_beginrem_combat_areas() {
+        let sample = "\
+beginrem
+CombatArea.create ca_disabled
+CombatArea.team 1
+CombatArea.addAreaPoint 0/0
+CombatArea.addAreaPoint 100/0
+CombatArea.addAreaPoint 100/100
+endrem
+CombatArea.create ca_live
+CombatArea.team 2
+CombatArea.inverted 1
+CombatArea.addAreaPoint -50/-50
+CombatArea.addAreaPoint 50/-50
+CombatArea.addAreaPoint 50/50
+";
+        let zones = parse_dod_zones(sample, 1024.0);
+        assert_eq!(zones.len(), 1);
+        // `CombatArea.team 2` forbids Team 2, so the protected DOD belongs to Team 1.
+        assert_eq!(zones[0].team, DodTeam::Team1);
+        assert_eq!(zones[0].bf2_points.len(), 3);
+    }
 }

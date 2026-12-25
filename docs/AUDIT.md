@@ -1,5 +1,7 @@
 # Codebase Audit: Project Reality Mortar Calculator
 
+> **Historical baseline snapshot (v1.x, archived).** Documents the pre-rewrite Python/Flask + Capacitor/WebView + Leaflet codebase on `main` prior to the v2.0 Rust rewrite. None of the legacy runtime stack or bug findings below apply to the current workspace (see [README.md](../README.md) and [AGENTS.md](../AGENTS.md)).
+>
 > Generated without modifying any existing source files. All numbers, formulas, and file sizes below were measured directly from the repository (`main` branch).
 
 ---

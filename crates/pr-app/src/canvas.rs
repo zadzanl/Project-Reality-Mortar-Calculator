@@ -34,6 +34,15 @@ enum Grab {
     Target(usize),
 }
 
+/// One-shot ease-out transition used exclusively by the `FIT` button.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FitAnim {
+    pub from: MapView,
+    pub to: MapView,
+    pub start_s: f64,
+    pub duration_s: f64,
+}
+
 #[derive(Default)]
 pub(crate) struct CanvasState {
     pub view: Option<MapView>,
@@ -41,14 +50,40 @@ pub(crate) struct CanvasState {
     pub mode: ClickMode,
     /// When enabled, draws a fixed center crosshair for precision building drops.
     pub crosshair: bool,
+    pub fit_anim: Option<FitAnim>,
     grab: Option<Grab>,
 }
 
 impl CanvasState {
-    /// A new map starts fitted to the window.
+    /// A new map starts fitted to the window (0ms instant, cancels any in-flight FIT anim).
     pub(crate) fn reset(&mut self) {
         self.view = None;
+        self.fit_anim = None;
         self.grab = None;
+    }
+
+    /// Start a 180ms cubic ease-out FIT transition unless reduced motion is active.
+    pub(crate) fn start_fit_anim(&mut self, map_size: f64, now_s: f64, anim_time_s: f32) {
+        let (Some(from), Some(rect)) = (self.view, self.rect) else {
+            self.view = None;
+            self.fit_anim = None;
+            return;
+        };
+        let to = MapView::fit(map_size, rect);
+        if anim_time_s <= 0.0
+            || ((from.centre.x - to.centre.x).hypot(from.centre.y - to.centre.y) < 0.5
+                && (from.zoom - to.zoom).abs() < 1e-4)
+        {
+            self.view = Some(to);
+            self.fit_anim = None;
+            return;
+        }
+        self.fit_anim = Some(FitAnim {
+            from,
+            to,
+            start_s: now_s,
+            duration_s: 0.18,
+        });
     }
 }
 
@@ -146,81 +181,85 @@ impl CalcApp {
                 .on_hover_text("Whole map (F)")
                 .clicked()
             {
-                self.canvas.view = None;
+                if let Some(size) = self.map.as_ref().map(|m| m.info.size) {
+                    let (now_s, anim_s) =
+                        ui.ctx().input(|i| (i.time, ui.style().animation_time));
+                    self.canvas.start_fit_anim(size, now_s, anim_s);
+                } else {
+                    self.canvas.reset();
+                }
             }
-            if ui
-                .add(theme::tile(self.settings.grid, "GRID", colours, vec2(48.0, H)))
+            if theme::toggle_tile(ui, self.settings.grid, "GRID", colours, vec2(48.0, H))
                 .on_hover_text("Grid lines (G)")
                 .clicked()
             {
                 self.settings.grid = !self.settings.grid;
             }
-            if ui
-                .add(theme::tile(
-                    self.settings.grid_labels,
-                    "LABELS",
-                    colours,
-                    vec2(58.0, H),
-                ))
-                .on_hover_text("Viewport-edge A-M / 1-13 ticks (L)")
-                .clicked()
+            if theme::toggle_tile(
+                ui,
+                self.settings.grid_labels,
+                "LABELS",
+                colours,
+                vec2(58.0, H),
+            )
+            .on_hover_text("Viewport-edge A-M / 1-13 ticks (L)")
+            .clicked()
             {
                 self.settings.grid_labels = !self.settings.grid_labels;
             }
-            if ui
-                .add(theme::tile(self.settings.dod, "DOD", colours, vec2(44.0, H)))
+            if theme::toggle_tile(ui, self.settings.dod, "DOD", colours, vec2(44.0, H))
                 .on_hover_text("Dome of Death restricted zones (D)")
                 .clicked()
             {
                 self.settings.dod = !self.settings.dod;
             }
-            if ui
-                .add(theme::tile(
-                    self.settings.emplacements,
-                    "STATIC",
-                    colours,
-                    vec2(56.0, H),
-                ))
-                .on_hover_text("Map-spawned static emplacements (E)")
-                .clicked()
+            if theme::toggle_tile(
+                ui,
+                self.settings.emplacements,
+                "STATIC",
+                colours,
+                vec2(56.0, H),
+            )
+            .on_hover_text("Map-spawned static emplacements (E)")
+            .clicked()
             {
                 self.settings.emplacements = !self.settings.emplacements;
             }
-            if ui
-                .add(theme::tile(
-                    self.settings.contours,
-                    "CONTOURS",
-                    colours,
-                    vec2(78.0, H),
-                ))
-                .on_hover_text("Elevation contours (C)")
-                .clicked()
+            if theme::toggle_tile(
+                ui,
+                self.settings.contours,
+                "CONTOURS",
+                colours,
+                vec2(78.0, H),
+            )
+            .on_hover_text("Elevation contours (C)")
+            .clicked()
             {
                 self.settings.contours = !self.settings.contours;
             }
-            if ui
-                .add(theme::tile(
-                    self.settings.park_ring,
-                    "PARK RING",
-                    colours,
-                    vec2(82.0, H),
-                ))
-                .on_hover_text("Fire-From Ring: lock max elevation and drive to ring (P)")
-                .clicked()
+            if theme::toggle_tile(
+                ui,
+                self.settings.park_ring,
+                "FIRE FROM",
+                colours,
+                vec2(82.0, H),
+            )
+            .on_hover_text("Fire-From Ring: lock max elevation and drive to ring (P)")
+            .clicked()
             {
                 self.settings.park_ring = !self.settings.park_ring;
             }
         });
     }
 
-    /// One-thumb mobile Tap Mode bar (`>= 40 pt` touch targets, BF5 white inversion).
+    /// One-thumb mobile Tap Mode bar (`>= 44 pt` touch targets, BF5 white inversion).
     pub(crate) fn mobile_tap_bar(&mut self, ui: &mut Ui) {
-        const H: f32 = 40.0;
+        const H: f32 = 44.0;
         let colours = theme::palette(self.settings.dark);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.canvas.crosshair {
                 if ui
-                    .add(theme::tile(true, "LOCK", colours, vec2(52.0, H)))
+                    .add(theme::tile(true, "RETICLE", colours, vec2(70.0, H)))
                     .clicked()
                 {
                     self.canvas.crosshair = false;
@@ -232,8 +271,14 @@ impl CalcApp {
                 if ui.add(theme::action(&t_label, vec2(80.0, H))).clicked() {
                     self.drop_target_at_center();
                 }
-                if ui.add(theme::action("FIT", vec2(44.0, H))).clicked() {
-                    self.canvas.view = None;
+                if ui.add(theme::action("FIT", vec2(42.0, H))).clicked() {
+                    if let Some(size) = self.map.as_ref().map(|m| m.info.size) {
+                        let (now_s, anim_s) =
+                            ui.ctx().input(|i| (i.time, ui.style().animation_time));
+                        self.canvas.start_fit_anim(size, now_s, anim_s);
+                    } else {
+                        self.canvas.reset();
+                    }
                 }
                 return;
             }
@@ -247,9 +292,9 @@ impl CalcApp {
             if ui
                 .add(theme::tile(
                     *mode == ClickMode::Shooter,
-                    "LAUNCHER",
+                    "SHOOTER",
                     colours,
-                    vec2(82.0, H),
+                    vec2(76.0, H),
                 ))
                 .clicked()
             {
@@ -257,19 +302,25 @@ impl CalcApp {
             }
             let target_active = matches!(*mode, ClickMode::Target | ClickMode::AddTarget);
             if ui
-                .add(theme::tile(target_active, "TARGET", colours, vec2(72.0, H)))
+                .add(theme::tile(target_active, "TARGET", colours, vec2(68.0, H)))
                 .clicked()
             {
                 *mode = ClickMode::Target;
             }
             if ui
-                .add(theme::tile(false, "LOCK", colours, vec2(52.0, H)))
+                .add(theme::tile(false, "RETICLE", colours, vec2(70.0, H)))
                 .clicked()
             {
                 self.canvas.crosshair = true;
             }
-            if ui.add(theme::action("FIT", vec2(40.0, H))).clicked() {
-                self.canvas.view = None;
+            if ui.add(theme::action("FIT", vec2(42.0, H))).clicked() {
+                if let Some(size) = self.map.as_ref().map(|m| m.info.size) {
+                    let (now_s, anim_s) =
+                        ui.ctx().input(|i| (i.time, ui.style().animation_time));
+                    self.canvas.start_fit_anim(size, now_s, anim_s);
+                } else {
+                    self.canvas.reset();
+                }
             }
         });
     }
@@ -287,23 +338,52 @@ impl CalcApp {
         } else {
             GRAB_RADIUS_DESKTOP
         };
-        let view = self
+        let mut view = self
             .canvas
             .view
             .unwrap_or_else(|| MapView::fit(size, rect));
+        // Evaluate one-shot FIT button animation (cancels immediately on drag/zoom/pinch).
+        if let Some(anim) = self.canvas.fit_anim {
+            let now_s = ui.input(|i| i.time);
+            let t = ((now_s - anim.start_s) / anim.duration_s).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                view = anim.to;
+                self.canvas.fit_anim = None;
+            } else {
+                let eased = 1.0 - (1.0 - t).powi(3);
+                view = anim.from.lerp(anim.to, eased);
+            }
+        }
         // If a dropdown popup is open (or was just dismissed by this tap), consume
         // the pointer interaction without placing/dragging pins or panning underneath.
         let popup_active = self.popup_was_open || eframe::egui::Popup::is_any_open(ui.ctx());
+        let multi_touch = ui.input(|i| i.multi_touch());
         let view = if popup_active {
             self.canvas.grab = None;
             view
         } else {
+            let pre_zoom = view;
             let view = Self::zoom(ui, &response, rect, view, size);
-            let view = self.drag(ui, &response, rect, view, size, grab_radius);
-            self.clicks(ui, &response, rect, view, size, grab_radius);
-            view
+            if view != pre_zoom {
+                self.canvas.fit_anim = None;
+            }
+            if multi_touch.is_some() {
+                self.canvas.grab = None;
+                self.canvas.fit_anim = None;
+                view
+            } else {
+                if response.drag_started_by(PointerButton::Primary) || response.dragged() {
+                    self.canvas.fit_anim = None;
+                }
+                let view = self.drag(ui, &response, rect, view, size, grab_radius);
+                self.clicks(ui, &response, rect, view, size, grab_radius);
+                view
+            }
         };
         self.canvas.view = Some(view);
+        if self.canvas.fit_anim.is_some() {
+            ui.ctx().request_repaint();
+        }
         self.paint_map(
             ui,
             rect,
@@ -374,21 +454,40 @@ impl CalcApp {
     }
 
     fn zoom(ui: &Ui, response: &Response, rect: Rect, view: MapView, size: f64) -> MapView {
-        let (scroll, pinch, interact) = ui.input(|i| {
+        let (scroll, pinch, multi, interact) = ui.input(|i| {
             (
                 i.smooth_scroll_delta().y,
                 i.zoom_delta(),
+                i.multi_touch(),
                 i.pointer.interact_pos(),
             )
         });
         let hover = response.hover_pos();
-        // Mouse wheel only zooms while hovering the map; touch pinch works without hover.
+        // Mouse wheel only zooms while hovering the map; touch pinch only applies
+        // when the gesture center lies inside the map rect.
         let wheel = if hover.is_some() { scroll } else { 0.0 };
-        let factor = f64::from((wheel / 240.0).exp() * pinch);
-        if (factor - 1.0).abs() < 1e-6 {
+        let pinch_center = multi
+            .map(|m| m.center_pos)
+            .filter(|pos| rect.contains(*pos));
+        let eff_pinch = if multi.is_some() {
+            if pinch_center.is_some() {
+                pinch
+            } else {
+                1.0
+            }
+        } else if hover.is_some() {
+            pinch
+        } else {
+            1.0
+        };
+        let factor = f64::from((wheel / 240.0).exp() * eff_pinch);
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() < 1e-6 {
             return view;
         }
-        let anchor = hover.or(interact).unwrap_or_else(|| rect.center());
+        let anchor = pinch_center
+            .or(hover)
+            .or(interact)
+            .unwrap_or_else(|| rect.center());
         view.zoomed(rect, anchor, factor, size)
     }
 
@@ -526,6 +625,7 @@ impl CalcApp {
         let Some(pointer) = response.interact_pointer_pos() else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
         if response.secondary_clicked() {
             if let Some(Grab::Target(index)) = self.pin_at(rect, view, pointer, grab_radius) {
                 self.mission.remove(index);

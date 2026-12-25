@@ -69,6 +69,12 @@ fn bundled_data_is_consistent() {
     assert!(!technical.factions.iter().any(|f| f == "us" || f == "idf"));
     for (name, map) in &catalog.maps {
         assert!(map.size > 0.0 && map.resolution > 1, "{name}");
+        for faction in &map.factions {
+            assert!(
+                armory.factions.contains_key(faction),
+                "{name} lists unknown faction {faction}"
+            );
+        }
         for id in &map.vehicle_weapons {
             assert!(armory.by_id(id).is_some(), "{name} lists unknown weapon {id}");
         }
@@ -927,4 +933,194 @@ fn horizontal_traverse_cone_wrap_around_and_limits() {
 
     // 360° mount (`-180..+180`) is always inside arc.
     assert!(is_within_traverse(0.0, 180.0, -180.0, 180.0));
+}
+
+#[test]
+fn park_ring_detects_thin_ridge_on_4km_map_and_low_angle_hmg_zero() {
+    use pr_core::{compute_fire_from_ring, FireFromOptions, ParkStatus};
+
+    // S1-001: 4 km map with a 1-cell tall wall near the midpoint of a ~2000 m shot.
+    // A 256-step cap (~7.8–15.6 m) could step right over a 4 m ridge.
+    let res = 1025usize;
+    let map_size = 4096.0;
+    let height_scale = 200.0;
+    let mut data = vec![0u16; res * res];
+    // Fill a thin vertical wall along x = 512 (world x = 2048 m, 1 cell wide).
+    for row in 0..res {
+        data[row * res + 512] = 65535;
+    }
+    let hm = Heightmap::new(res, map_size, height_scale, data).unwrap();
+    let dshk = weapon("static_dshk");
+    // S1-002: static_dshk zeroed at 300 m must report flat_range_m near 300 m, not ~1000+ m from a 0.5° floor.
+    let ring = compute_fire_from_ring(
+        &hm,
+        Vec2::new(2600.0, 2048.0),
+        &dshk,
+        FireFromOptions {
+            locked_elev_deg: 0.1,
+            rays: 8,
+            muzzle_above_ground_m: 1.5,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("dshk ring");
+    assert!(
+        ring.flat_range_m > 50.0 && ring.flat_range_m < 600.0,
+        "expected low-angle HMG flat_range_m under 600 m, got {}",
+        ring.flat_range_m
+    );
+
+    // Also test a wall between target and western mortar firing position on 4 km map.
+    let mortar = weapon("mortar_m252");
+    let low_wall_ring = compute_fire_from_ring(
+        &hm,
+        Vec2::new(2100.0, 2048.0),
+        &mortar,
+        FireFromOptions {
+            locked_elev_deg: 46.0,
+            rays: 36,
+            muzzle_above_ground_m: 1.0,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("mortar ring");
+    // Bearing 270° (West) crosses the 200 m tall wall at x = 2048 m near the target.
+    let west = low_wall_ring
+        .samples
+        .iter()
+        .find(|s| (s.bearing_deg - 270.0).abs() < 1e-6)
+        .expect("west sample");
+    assert_eq!(west.status, ParkStatus::BlockedOrDod);
+}
+
+#[test]
+fn core_guards_reject_nan_non_positive_gravity_and_resolution_overflow() {
+    use pr_core::Trajectory;
+
+    let bad_traj = Trajectory {
+        velocity: 100.0,
+        gravity: 0.0,
+        drag: 0.0,
+    };
+    assert_eq!(bad_traj.range_to_height(0.5, 0.0), None);
+    assert_eq!(bad_traj.angle_to(100.0, 0.0, ArcMode::Low), None);
+
+    let mortar = weapon("mortar_m252");
+    let nan_res = solve_firing_solution(
+        &mortar,
+        Vec3::new(f64::NAN, 0.0, 0.0),
+        Vec3::new(500.0, 0.0, 0.0),
+        SolveOptions::default(),
+    );
+    assert!(matches!(nan_res, Err(SolutionError::InvalidCoordinate(_))));
+
+    let zero_g_res = solve_firing_solution(
+        &mortar,
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(500.0, 0.0, 0.0),
+        SolveOptions {
+            base_gravity: 0.0,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(zero_g_res, Err(SolutionError::InvalidCoordinate(_))));
+
+    assert!(matches!(
+        Heightmap::new(usize::MAX, 1024.0, 100.0, vec![]),
+        Err(SolutionError::InvalidCoordinate(_))
+    ));
+    let hm = Heightmap::new(2, 100.0, 50.0, vec![0, 0, 0, 0])
+        .unwrap()
+        .with_water_level(Some(12.5));
+    assert_eq!(hm.elevation_at(f64::NAN, 10.0), 12.5);
+
+    // R1-M-005: NaN z at distance < 1.0 must return InvalidCoordinate, not OutOfRangeMin.
+    let close_nan = solve_firing_solution(
+        &mortar,
+        Vec3::new(0.0, 0.0, f64::NAN),
+        Vec3::new(0.2, 0.0, 0.0),
+        SolveOptions::default(),
+    );
+    assert!(matches!(close_nan, Err(SolutionError::InvalidCoordinate(_))));
+
+    // R1-B-004/R1-M-005: locked_elev_deg <= 0.0 with include_terrain_slope must still scan sloped ground.
+    use pr_core::{compute_fire_from_ring, FireFromOptions};
+    let sloped = Heightmap::new(2, 2048.0, 150.0, vec![0, 0, 65535, 65535]).unwrap();
+    let ring = compute_fire_from_ring(
+        &sloped,
+        Vec2::new(1024.0, 1024.0),
+        &weapon("gl_m16a4"),
+        FireFromOptions {
+            locked_elev_deg: 0.0,
+            rays: 8,
+            muzzle_above_ground_m: 1.5,
+            target_offset_m: 0.0,
+            include_terrain_slope: true,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("sloped zero-angle ring");
+    assert_eq!(ring.flat_range_m, 0.0);
+    assert!(
+        ring.samples.iter().any(|s| s.point.is_some() && s.distance_m > 30.0),
+        "expected a sloped zero-angle ring hit > 30 m, got {:?}",
+        ring.samples
+    );
+}
+
+#[test]
+fn drag_trajectory_and_ballistics_reject_nan_and_bad_weapon_params() {
+    use pr_core::{check_near_obstacle, parking_delta_for_shooter, terrain_range_envelope, FireFromOptions, NearObstacle, Trajectory};
+
+    let drag_traj = Trajectory {
+        velocity: 76.0,
+        gravity: PR_GAME_GRAVITY,
+        drag: 0.05,
+    };
+    assert!(drag_traj.angle_to(f64::NAN, 0.0, ArcMode::Low).is_none());
+    assert!(drag_traj.angle_to(100.0, f64::NAN, ArcMode::Low).is_none());
+    assert!(drag_traj.angle_to(100.0, f64::NAN, ArcMode::High).is_none());
+    let bad_g = Trajectory { gravity: 0.0, ..drag_traj };
+    assert!(bad_g.angle_to(100.0, 0.0, ArcMode::Low).is_none());
+    let bad_v = Trajectory { velocity: -10.0, ..drag_traj };
+    assert!(bad_v.angle_to(100.0, 0.0, ArcMode::Low).is_none());
+
+    let mut bad_weapon = weapon("mortar_m252");
+    bad_weapon.min_elev_deg = f64::NAN;
+    assert!(matches!(
+        solve_firing_solution(&bad_weapon, Vec3::new(0.0, 0.0, 0.0), Vec3::new(500.0, 0.0, 0.0), SolveOptions::default()),
+        Err(SolutionError::InvalidCoordinate(_))
+    ));
+
+    let mortar = weapon("mortar_m252");
+    let sol = solve_firing_solution(&mortar, Vec3::new(0.0, 0.0, 0.0), Vec3::new(500.0, 0.0, 0.0), SolveOptions::default()).unwrap();
+    assert!(check_near_obstacle(&sol, 0.0, NearObstacle { distance_m: f64::NAN, height_m: 10.0 }).is_none());
+    assert!(check_near_obstacle(&sol, 0.0, NearObstacle { distance_m: 10.0, height_m: f64::INFINITY }).is_none());
+
+    let flat = Heightmap::new(3, 4096.0, 100.0, vec![0; 9]).unwrap();
+    let empty = terrain_range_envelope(&mortar, &flat, Vec2::new(f64::NAN, 100.0), 0.0, PR_GAME_GRAVITY, 0.0, 16).unwrap();
+    assert!(empty.is_empty());
+    let pd = parking_delta_for_shooter(
+        &flat,
+        Vec2::new(f64::NAN, 100.0),
+        Vec2::new(500.0, 500.0),
+        &mortar,
+        FireFromOptions {
+            locked_elev_deg: 45.0,
+            rays: 8,
+            muzzle_above_ground_m: 0.0,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    );
+    assert!(pd.is_none());
 }

@@ -8,9 +8,40 @@ use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
+use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread;
+
+/// Read a file up to `max_bytes`, rejecting oversized metadata or growing files
+/// before unbounded memory allocation.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "{}: file too large ({} bytes, max {max_bytes})",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "{}: file exceeded {max_bytes}-byte limit",
+            path.display()
+        ));
+    }
+    Ok(bytes)
+}
 
 /// Callback receiving raw `.prmap` bytes (or a human-readable error).
 pub type PackCallback = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
@@ -202,8 +233,11 @@ impl DirMapProvider {
 
     /// Synchronous read helper for CLI tools and tests.
     pub fn read_pack_sync(&self, name: &str) -> Result<Vec<u8>, String> {
+        if !crate::is_valid_map_id(name) {
+            return Err(format!("invalid map id '{name}'"));
+        }
         let path = self.dir.join(format!("{name}.prmap"));
-        fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+        read_file_capped(&path, crate::MAX_PACK_BYTES)
     }
 }
 
@@ -220,6 +254,7 @@ impl MapProvider for DirMapProvider {
                 if path.is_file() && path.extension().is_some_and(|ext| ext == "prmap") {
                     path.file_stem()
                         .and_then(|s| s.to_str())
+                        .filter(|stem| crate::is_valid_map_id(stem))
                         .map(str::to_owned)
                 } else {
                     None
@@ -231,9 +266,13 @@ impl MapProvider for DirMapProvider {
     }
 
     fn load_pack(&self, name: &str, on_done: PackCallback) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
         let path = self.dir.join(format!("{name}.prmap"));
         thread::spawn(move || {
-            let result = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+            let result = read_file_capped(&path, crate::MAX_PACK_BYTES);
             on_done(result);
         });
     }
@@ -242,6 +281,12 @@ impl MapProvider for DirMapProvider {
         self.dir.display().to_string()
     }
 }
+
+/// Maximum `.prmap` / manifest download size accepted by the WASM fetch helper (64 MiB).
+#[cfg(target_arch = "wasm32")]
+const MAX_FETCH_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const FETCH_TIMEOUT_MS: i32 = 15_000;
 
 /// Async browser `fetch()` provider for `wasm32` targets.
 ///
@@ -253,6 +298,7 @@ impl MapProvider for DirMapProvider {
 pub struct FetchMapProvider {
     base_url: String,
     maps: Vec<String>,
+    expected_bytes: BTreeMap<String, u64>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -261,6 +307,7 @@ impl FetchMapProvider {
         Self {
             base_url: base_url.into(),
             maps,
+            expected_bytes: BTreeMap::new(),
         }
     }
 
@@ -268,11 +315,21 @@ impl FetchMapProvider {
     pub async fn from_manifest_url(base_url: impl Into<String>) -> Result<Self, String> {
         let base_url = base_url.into();
         let url = format!("{}/manifest.json", base_url.trim_end_matches('/'));
-        let bytes = fetch_bytes(&url).await?;
+        let bytes = wasm_fetch_bytes(&url, 4 * 1024 * 1024, FETCH_TIMEOUT_MS, true).await?;
         let text = String::from_utf8(bytes)
             .map_err(|e| format!("{url}: invalid UTF-8 ({e})"))?;
         let manifest = crate::MapManifest::from_json(&text)?;
-        Ok(Self::new(base_url, manifest.map_ids()))
+        let expected_bytes = manifest
+            .maps
+            .iter()
+            .filter(|e| e.bytes > 0)
+            .map(|e| (e.id.clone(), e.bytes))
+            .collect();
+        Ok(Self {
+            base_url,
+            maps: manifest.map_ids(),
+            expected_bytes,
+        })
     }
 }
 
@@ -283,9 +340,33 @@ impl MapProvider for FetchMapProvider {
     }
 
     fn load_pack(&self, name: &str, on_done: PackCallback) {
-        let url = format!("{}/{name}.prmap", self.base_url.trim_end_matches('/'));
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        let expected = self.expected_bytes.get(name).copied();
+        let base = format!("{}/{name}.prmap", self.base_url.trim_end_matches('/'));
+        // Key by manifest byte count so in-place `.prmap` updates miss cache-first SW entries.
+        let url = match expected {
+            Some(want) => format!("{base}?v={want}"),
+            None => base,
+        };
         wasm_bindgen_futures::spawn_local(async move {
-            let result = fetch_bytes(&url).await;
+            let result = wasm_fetch_bytes_inner(&url, MAX_FETCH_BYTES, FETCH_TIMEOUT_MS, true)
+                .await
+                .and_then(|(bytes, offline_legacy)| {
+                    if !offline_legacy {
+                        if let Some(want) = expected {
+                            if bytes.len() as u64 != want {
+                                return Err(format!(
+                                    "fetch {url}: size mismatch (got {} bytes, expected {want})",
+                                    bytes.len()
+                                ));
+                            }
+                        }
+                    }
+                    Ok(bytes)
+                });
             on_done(result);
         });
     }
@@ -296,14 +377,70 @@ impl MapProvider for FetchMapProvider {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+struct TimeoutGuard {
+    window: web_sys::Window,
+    timer_id: Option<i32>,
+    _callback: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.timer_id.take() {
+            self.window.clear_timeout_with_handle(id);
+        }
+    }
+}
+
+/// Shared browser `fetch()` helper with an RAII drop-safe timeout and size cap.
+#[cfg(target_arch = "wasm32")]
+pub async fn wasm_fetch_bytes(
+    url: &str,
+    max_bytes: usize,
+    timeout_ms: i32,
+    same_origin: bool,
+) -> Result<Vec<u8>, String> {
+    wasm_fetch_bytes_inner(url, max_bytes, timeout_ms, same_origin)
+        .await
+        .map(|(bytes, _)| bytes)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn wasm_fetch_bytes_inner(
+    url: &str,
+    max_bytes: usize,
+    timeout_ms: i32,
+    same_origin: bool,
+) -> Result<(Vec<u8>, bool), String> {
+    use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
     let window = web_sys::window().ok_or_else(|| "browser window unavailable".to_owned())?;
+    let controller = web_sys::AbortController::new()
+        .map_err(|e| format!("fetch {url}: AbortController error ({e:?})"))?;
+    let signal = controller.signal();
+    let abort_ctrl = controller.clone();
+    let abort_cb = Closure::once(move || abort_ctrl.abort());
+    let timer_id = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            abort_cb.as_ref().unchecked_ref(),
+            timeout_ms,
+        )
+        .ok();
+    let _timer_guard = TimeoutGuard {
+        window: window.clone(),
+        timer_id,
+        _callback: abort_cb,
+    };
+
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
-    init.set_mode(web_sys::RequestMode::SameOrigin);
+    if same_origin {
+        init.set_mode(web_sys::RequestMode::SameOrigin);
+    }
+    init.set_signal(Some(&signal));
+
     let value = JsFuture::from(window.fetch_with_str_and_init(url, &init))
         .await
         .map_err(|e| format!("fetch {url} failed: {e:?}"))?;
@@ -317,11 +454,65 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
             response.status_text()
         ));
     }
+    let offline_legacy = response
+        .headers()
+        .get("x-pr-offline-legacy")
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "1");
+    if let Ok(Some(len_hdr)) = response.headers().get("content-length") {
+        if let Ok(len) = len_hdr.parse::<u64>() {
+            if len > max_bytes as u64 {
+                return Err(format!("fetch {url}: response too large ({len} bytes)"));
+            }
+        }
+    }
+    // Stream chunks to enforce `max_bytes` even when Content-Length is missing,
+    // hidden by CORS, or smaller than the decoded gzip/br payload.
+    if let Some(body) = response.body() {
+        let reader: web_sys::ReadableStreamDefaultReader = body
+            .get_reader()
+            .dyn_into()
+            .map_err(|_| format!("fetch {url}: unexpected stream reader"))?;
+        let mut out = Vec::new();
+        loop {
+            let step = JsFuture::from(reader.read())
+                .await
+                .map_err(|e| format!("fetch {url}: stream read error ({e:?})"))?;
+            let done = js_sys::Reflect::get(&step, &"done".into())
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if done {
+                return Ok((out, offline_legacy));
+            }
+            let chunk_val = js_sys::Reflect::get(&step, &"value".into())
+                .map_err(|e| format!("fetch {url}: missing chunk value ({e:?})"))?;
+            let chunk = js_sys::Uint8Array::new(&chunk_val);
+            let chunk_len = chunk.byte_length() as usize;
+            if out.len().saturating_add(chunk_len) > max_bytes {
+                controller.abort();
+                let _ = reader.cancel();
+                return Err(format!(
+                    "fetch {url}: response exceeded {max_bytes}-byte limit"
+                ));
+            }
+            let start = out.len();
+            out.resize(start + chunk_len, 0);
+            chunk.copy_to(&mut out[start..]);
+        }
+    }
     let promise = response
         .array_buffer()
         .map_err(|e| format!("fetch {url}: arrayBuffer error ({e:?})"))?;
     let buffer = JsFuture::from(promise)
         .await
         .map_err(|e| format!("fetch {url}: body read error ({e:?})"))?;
-    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+    let bytes = js_sys::Uint8Array::new(&buffer);
+    if (bytes.byte_length() as usize) > max_bytes {
+        return Err(format!(
+            "fetch {url}: response exceeded {max_bytes}-byte limit"
+        ));
+    }
+    Ok((bytes.to_vec(), offline_legacy))
 }

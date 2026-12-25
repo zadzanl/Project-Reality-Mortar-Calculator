@@ -144,7 +144,9 @@ mod android_impl {
             let path = entry.path();
             if path.is_file() && path.extension().is_some_and(|ext| ext == "prmap") {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    out.insert(stem.to_owned());
+                    if pr_assets::is_valid_map_id(stem) {
+                        out.insert(stem.to_owned());
+                    }
                 }
             }
         }
@@ -163,6 +165,10 @@ mod android_impl {
         }
 
         fn load_pack(&self, name: &str, on_done: PackCallback) {
+            if !pr_assets::is_valid_map_id(name) {
+                on_done(Err(format!("invalid map id '{name}'")));
+                return;
+            }
             let app = self.app.clone();
             let dirs = self.storage_dirs.clone();
             let filename = format!("{name}.prmap");
@@ -170,8 +176,10 @@ mod android_impl {
                 for dir in &dirs {
                     let candidate = dir.join(&filename);
                     if candidate.is_file() {
-                        let result = fs::read(&candidate)
-                            .map_err(|e| format!("{}: {e}", candidate.display()));
+                        let result = pr_assets::read_file_capped(
+                            &candidate,
+                            pr_assets::MAX_PACK_BYTES,
+                        );
                         on_done(result);
                         return;
                     }
@@ -221,7 +229,7 @@ mod android_impl {
                 self.last_insets_px = raw;
                 self.last_ppp = ppp;
             }
-            if RESUME_PENDING.swap(false, Ordering::AcqRel) {
+            if !self.inner.is_loading_map() && RESUME_PENDING.swap(false, Ordering::AcqRel) {
                 self.inner.refresh_maps(&ctx);
                 self.inner.reload_active_map(&ctx);
             }
@@ -239,17 +247,25 @@ mod android_impl {
 
     #[unsafe(no_mangle)]
     pub fn android_main(app: AndroidApp) {
-        let persistence_path = app.internal_data_path().map(|p| p.join("state.ron"));
-        let provider: Arc<dyn MapProvider> = Arc::new(AndroidMapProvider::new(app.clone()));
-        let options = eframe::NativeOptions {
-            android_app: Some(app),
-            persistence_path,
-            ..Default::default()
-        };
-        let _ = eframe::run_native(
-            "pr-mortar",
-            options,
-            Box::new(move |cc| Ok(Box::new(AndroidCalcApp::new(cc, provider)?))),
-        );
+        HAS_PAUSED.store(false, Ordering::Release);
+        RESUME_PENDING.store(false, Ordering::Release);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let persistence_path = app.internal_data_path().map(|p| p.join("state.ron"));
+            let provider: Arc<dyn MapProvider> = Arc::new(AndroidMapProvider::new(app.clone()));
+            let options = eframe::NativeOptions {
+                android_app: Some(app),
+                persistence_path,
+                ..Default::default()
+            };
+            let _ = eframe::run_native(
+                "pr-mortar",
+                options,
+                Box::new(move |cc| Ok(Box::new(AndroidCalcApp::new(cc, provider)?))),
+            );
+        }));
+        if result.is_err() {
+            // Unwinding across the C NativeActivity boundary is UB under dev panic=unwind.
+            std::process::abort();
+        }
     }
 }

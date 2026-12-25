@@ -152,7 +152,10 @@ pub fn check_near_obstacle(
     muzzle_above_ground_m: f64,
     obstacle: NearObstacle,
 ) -> Option<ObstacleCheck> {
-    if obstacle.distance_m <= 0.0
+    if !obstacle.distance_m.is_finite()
+        || !obstacle.height_m.is_finite()
+        || !solution.distance.is_finite()
+        || obstacle.distance_m <= 0.0
         || obstacle.height_m <= 0.0
         || obstacle.distance_m >= solution.distance
     {
@@ -249,6 +252,30 @@ pub fn solve_firing_solution(
     opts: SolveOptions,
 ) -> Result<FiringSolution, SolutionError> {
     let distance = calculate_distance(launcher.x, launcher.y, target.x, target.y);
+    if !distance.is_finite()
+        || !launcher.x.is_finite()
+        || !launcher.y.is_finite()
+        || !launcher.z.is_finite()
+        || !target.x.is_finite()
+        || !target.y.is_finite()
+        || !target.z.is_finite()
+        || !opts.target_height_offset_m.is_finite()
+        || !opts.chassis_pitch_deg.is_finite()
+        || !opts.base_gravity.is_finite()
+        || opts.base_gravity <= 0.0
+        || !weapon.velocity.is_finite()
+        || weapon.velocity <= 0.0
+        || !weapon.gravity_modifier.is_finite()
+        || (!weapon.is_guided() && weapon.gravity_modifier <= 0.0)
+        || !weapon.drag.is_finite()
+        || weapon.drag < 0.0
+        || !weapon.min_elev_deg.is_finite()
+        || !weapon.max_elev_deg.is_finite()
+    {
+        return Err(SolutionError::InvalidCoordinate(
+            "non-finite coordinates/options/weapon or non-positive gravity".into(),
+        ));
+    }
     if distance < 1.0 {
         return Err(SolutionError::OutOfRangeMin {
             distance,
@@ -341,7 +368,7 @@ pub fn solve_firing_solution(
         });
     }
     let time_of_flight = trajectory.time_to(angle, distance);
-    if weapon.ttl_s > 0.0 && time_of_flight > weapon.ttl_s {
+    if !time_of_flight.is_finite() || (weapon.ttl_s > 0.0 && time_of_flight > weapon.ttl_s) {
         return Err(unreachable);
     }
 
@@ -607,6 +634,14 @@ fn can_reach_offset(
         (used / reach.hypot(1.0)).acos() - reach.atan()
     };
 
+    if !weapon.min_elev_deg.is_finite()
+        || !weapon.max_elev_deg.is_finite()
+        || !chassis_pitch_deg.is_finite()
+        || !distance.is_finite()
+        || !height_delta.is_finite()
+    {
+        return false;
+    }
     let min_rad = (weapon.min_elev_deg + chassis_pitch_deg)
         .clamp(-89.5, 89.5)
         .to_radians();
@@ -662,6 +697,13 @@ pub fn terrain_range_envelope(
     const REFINE_BISECTIONS: usize = 8;
     const HALF_WHEELBASE_M: f64 = 2.5;
 
+    if !launcher_xy.x.is_finite()
+        || !launcher_xy.y.is_finite()
+        || !muzzle_above_ground_m.is_finite()
+        || !pitch_offset_deg.is_finite()
+    {
+        return Some(Vec::new());
+    }
     let rays = rays.max(12);
     let (_, flat_far) = range_envelope(weapon, base_gravity)?;
     let trajectory = weapon.trajectory(base_gravity);
@@ -1215,7 +1257,7 @@ fn has_terrain_obstruction(
     distance: f64,
 ) -> bool {
     let cell = heightmap.map_size / (heightmap.resolution - 1) as f64;
-    let steps = ((distance / cell).ceil() as usize).clamp(24, 256);
+    let steps = ((distance / cell).ceil() as usize).clamp(24, 1024);
     let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
     for step in 1..steps {
         let fraction = step as f64 / steps as f64;
@@ -1262,9 +1304,12 @@ fn solve_fire_from_ray(
     };
 
     let eval = |r: f64| -> Option<(f64, f64, f64)> {
+        if !target.x.is_finite() || !target.y.is_finite() {
+            return None;
+        }
         let px = target.x + dx * r;
         let py = target.y + dy * r;
-        if px < 0.0 || px > map_size || py < 0.0 || py > map_size {
+        if !px.is_finite() || !py.is_finite() || px < 0.0 || px > map_size || py < 0.0 || py > map_size {
             return None;
         }
         let (theta_rad, pitch) = eff_angle_rad(px, py);
@@ -1395,14 +1440,22 @@ fn fire_from_scan_cap(
     traj: &Trajectory,
     opts: &FireFromOptions<'_>,
 ) -> (f64, f64) {
-    let locked_rad = opts.locked_elev_deg.clamp(0.5, 89.0).to_radians();
-    let flat_raw = traj.range_to_height(locked_rad, 0.0).unwrap_or(0.0);
-    let flat_ttl = ttl_horizontal_limit(traj, locked_rad, weapon.ttl_s);
-    let flat_range_m = if flat_raw <= flat_ttl { flat_raw } else { 0.0 };
+    if !opts.locked_elev_deg.is_finite() {
+        let diag = heightmap.map_size * std::f64::consts::SQRT_2;
+        return (0.0, 30.0_f64.min(diag));
+    }
+    let flat_range_m = if opts.locked_elev_deg > 0.0 {
+        let locked_rad = opts.locked_elev_deg.clamp(0.01, 89.0).to_radians();
+        let flat_raw = traj.range_to_height(locked_rad, 0.0).unwrap_or(0.0);
+        let flat_ttl = ttl_horizontal_limit(traj, locked_rad, weapon.ttl_s);
+        if flat_raw <= flat_ttl { flat_raw } else { 0.0 }
+    } else {
+        0.0
+    };
 
     let drop_floor = z_target - (heightmap.height_scale + opts.muzzle_above_ground_m);
     let slope_margin = if opts.include_terrain_slope { 18.0 } else { 0.0 };
-    let lo_deg = (opts.locked_elev_deg - slope_margin).clamp(0.5, 88.5);
+    let lo_deg = (opts.locked_elev_deg - slope_margin).clamp(-80.0, 88.5);
     let hi_deg = (opts.locked_elev_deg + slope_margin).clamp(lo_deg, 88.5);
 
     let mut r_cap = flat_range_m * 1.25;
@@ -1417,7 +1470,7 @@ fn fire_from_scan_cap(
         }
     }
     let diag = heightmap.map_size * std::f64::consts::SQRT_2;
-    (flat_range_m, r_cap.clamp(30.0, diag))
+    (flat_range_m, r_cap.clamp(30.0_f64.min(diag), diag))
 }
 
 /// Reverse-solve a terrain-aware **Fire-From Ring** around `target_xy` for a
@@ -1478,8 +1531,11 @@ pub fn parking_delta_for_shooter(
     if weapon.is_guided() {
         return None;
     }
+    if !shooter_xy.x.is_finite() || !shooter_xy.y.is_finite() {
+        return None;
+    }
     let current_distance_m = calculate_distance(target_xy.x, target_xy.y, shooter_xy.x, shooter_xy.y);
-    if current_distance_m < 1.0 {
+    if !current_distance_m.is_finite() || current_distance_m < 1.0 {
         return None;
     }
     let traj = weapon.trajectory(opts.base_gravity);

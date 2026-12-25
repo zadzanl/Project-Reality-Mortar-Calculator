@@ -7,12 +7,36 @@
 use std::sync::Arc;
 
 use eframe::wasm_bindgen::JsCast;
+use eframe::wasm_bindgen::closure::Closure;
 use pr_assets::{FetchMapProvider, MapProvider};
 
 use crate::app::{CalcApp, SafeInsets};
 use crate::cli::Args;
 
 const MAPS_BASE_URL: &str = "./packed_maps";
+
+/// Keep the browser's normal context menu available on the full-screen canvas.
+///
+/// eframe 0.38 installs an unconditional bubbling `contextmenu` listener. Stop
+/// that listener in the capture phase without preventing the browser default.
+/// The PWA consequently uses Delete/Backspace and the visible remove button for
+/// target removal; a target-aware browser menu would require a fragile DOM/Rust
+/// coordinate bridge.
+fn allow_browser_context_menu(canvas: &web_sys::HtmlCanvasElement) {
+    let callback = Closure::wrap(Box::new(move |event: web_sys::MouseEvent| {
+        event.stop_immediate_propagation();
+    }) as Box<dyn FnMut(web_sys::MouseEvent)>);
+    if canvas
+        .add_event_listener_with_callback_and_bool(
+        "contextmenu",
+        callback.as_ref().unchecked_ref(),
+        true,
+    )
+    .is_ok()
+    {
+        callback.forget();
+    }
+}
 
 /// Read CSS `--sat`/`--sar`/`--sab`/`--sal` (mapped to `env(safe-area-inset-*)`)
 /// from `:root` so the HUD and bottom sheet clear iOS notches and home bars.
@@ -72,6 +96,8 @@ pub async fn start(canvas_id: &str) {
         show_boot_error(&document, "Failed to find canvas element.");
         return;
     };
+
+    allow_browser_context_menu(&canvas);
 
     let (provider, boot_notice): (Option<Arc<dyn MapProvider>>, Option<String>) =
         match FetchMapProvider::from_manifest_url(MAPS_BASE_URL).await {

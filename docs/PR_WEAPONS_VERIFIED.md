@@ -2,11 +2,13 @@
 
 > Extracted verbatim from local PR:BF2 mod archives at `C:\Program Files (x86)\Project Reality\Project Reality BF2\mods\pr\content\` (`objects_weapons_server.zip`, `objects_vehicles_server.zip`, `objects_common_server.zip`). Zero Squad or real-world values substituted.
 
-> **Superseded in part.** A later reading of the game files found that the base
+> **Historical snapshot — superseded in part.** A later reading of the game files found that the base
 > gravity is **14.73** (not 14.86) and that drag is **linear and calibrated**.
 > Where this file and [GAME_DATA.md](GAME_DATA.md) disagree, GAME_DATA.md and
-> `data/weapons.toml` are right. It also lists more mounts (Fennek GMG, BMP-2M,
-> Stryker, RIB boat).
+> `data/weapons.toml` are right. `data/weapons.toml` also includes `hmmwv_mk_19`,
+> `fennek_40_mm_gmg`, 8 SACLOS ATGMs, and 28 static emplacements (see
+> [EMPLACEMENTS_AUDIT.md](EMPLACEMENTS_AUDIT.md)). Two rifle grenades listed
+> below (`frrgl_famas_at`, `gergl_k98_at`) are not present in `data/weapons.toml`.
 
 ---
 

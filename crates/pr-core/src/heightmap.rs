@@ -29,7 +29,11 @@ impl Heightmap {
                 "heightmap resolution must be >= 2, got {resolution}"
             )));
         }
-        let expected = resolution * resolution;
+        let expected = resolution.checked_mul(resolution).ok_or_else(|| {
+            SolutionError::InvalidCoordinate(format!(
+                "heightmap resolution {resolution} overflows usize"
+            ))
+        })?;
         if data.len() != expected {
             return Err(SolutionError::InvalidCoordinate(format!(
                 "heightmap data length {} does not match {}x{} ({expected})",
@@ -67,6 +71,9 @@ impl Heightmap {
     }
 
     fn elevation_at_inner(&self, x: f64, y: f64, flip_y: bool) -> f64 {
+        if !x.is_finite() || !y.is_finite() {
+            return self.water_level.unwrap_or(0.0);
+        }
         let cx = x.clamp(0.0, self.map_size);
         let cy = y.clamp(0.0, self.map_size);
 

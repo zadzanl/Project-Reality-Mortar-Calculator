@@ -8,14 +8,14 @@ use eframe::egui::{
     Vec2 as Offset,
 };
 use pr_core::{
-    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, triangulate_polygon,
+    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, range_envelope,
     xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus, Vec2, WeaponsConfig,
     GRID_COLUMNS,
 };
 
-use crate::app::{ActiveMap, CachedEnvelope, CalcApp};
+use crate::app::{ActiveMap, CachedDodLayer, CachedEnvelope, CalcApp};
 use crate::fire::Shot;
-use crate::theme::{semibold_family, DARK};
+use crate::theme::{self, semibold_family, Palette, DARK};
 use crate::view::MapView;
 
 /// Keypad digits as laid out on the map: 7 8 9 on top.
@@ -46,6 +46,10 @@ struct Sheet<'a> {
     rect: Rect,
     view: MapView,
     map: &'a ActiveMap,
+    /// Theme-aware palette for viewport borders, off-map range rings, and AA danger tags.
+    /// Minimap pins/tags over satellite imagery intentionally stay on `DARK`/`TAG_BG`.
+    colours: &'a Palette,
+    dark: bool,
 }
 
 fn faded(colour: Color32, alpha: u8) -> Color32 {
@@ -172,9 +176,9 @@ impl Sheet<'_> {
         }
     }
 
-    /// BF5 translucent Dome of Death (DOD) polygons triangulated via ear clipping
-    /// so concave BF2 polygons render cleanly with zero fan-fill glitches.
-    fn dod_zones(&self, layer: &DodLayer) {
+    /// BF5 translucent Dome of Death (DOD) polygons using cached ear-clipping triangles
+    /// so concave BF2 polygons render cleanly with zero per-frame triangulation work.
+    fn dod_zones(&self, cached: &CachedDodLayer) {
         let size = self.map.info.size;
         let whole = Rect::from_min_max(
             self.at(Vec2::new(0.0, 0.0)),
@@ -185,9 +189,8 @@ impl Sheet<'_> {
             return;
         }
         let painter = self.painter.with_clip_rect(clip);
-        for zone in &layer.zones {
-            let map_pts = zone.map_points(size);
-            if map_pts.len() < 3 {
+        for zone in &cached.zones {
+            if zone.map_pts.len() < 3 {
                 continue;
             }
             let base = match zone.team {
@@ -196,16 +199,15 @@ impl Sheet<'_> {
             };
             let fill = faded(base, 31); // ~12% translucent BF5 wash
             let border = Stroke::new(1.5, faded(base, 195));
-            let screen_pts: Vec<Pos2> = map_pts.iter().map(|&p| self.at(p)).collect();
-            let triangles = triangulate_polygon(&map_pts);
-            if !triangles.is_empty() {
+            let screen_pts: Vec<Pos2> = zone.map_pts.iter().map(|&p| self.at(p)).collect();
+            if !zone.triangles.is_empty() {
                 let mut mesh = Mesh::default();
                 mesh.vertices.reserve(screen_pts.len());
                 for &pos in &screen_pts {
                     mesh.colored_vertex(pos, fill);
                 }
-                mesh.indices.reserve(triangles.len() * 3);
-                for [a, b, c] in triangles {
+                mesh.indices.reserve(zone.triangles.len() * 3);
+                for &[a, b, c] in &zone.triangles {
                     mesh.add_triangle(a as u32, b as u32, c as u32);
                 }
                 painter.add(Shape::mesh(mesh));
@@ -248,44 +250,66 @@ impl Sheet<'_> {
 
     fn keypad_digits(&self, start: f64, cell: f64) {
         let colour = Color32::from_white_alpha(115);
-        for index in 0..39 * 39 {
-            let (x, y) = (index % 39, index / 39);
-            let third = |n: u32| start + (f64::from(n) + 0.5) * cell / 3.0;
-            let at = self.at(Vec2::new(third(x), third(y)));
-            if self.rect.contains(at) {
-                let digit = KEYPAD[(y % 3) as usize][(x % 3) as usize];
-                self.painter.text(
-                    at,
-                    Align2::CENTER_CENTER,
-                    digit,
-                    FontId::monospace(11.0),
-                    colour,
-                );
+        let step = cell / 3.0;
+        if step <= 0.0 {
+            return;
+        }
+        // Cull to the visible viewport grid indices instead of looping over all 1,521 cells.
+        let top_left = self.view.to_world(self.rect, self.rect.min);
+        let bottom_right = self.view.to_world(self.rect, self.rect.max);
+        let x0 = ((top_left.x - start) / step).floor().clamp(0.0, 38.0) as u32;
+        let x1 = ((bottom_right.x - start) / step).ceil().clamp(0.0, 38.0) as u32;
+        let y0 = ((top_left.y - start) / step).floor().clamp(0.0, 38.0) as u32;
+        let y1 = ((bottom_right.y - start) / step).ceil().clamp(0.0, 38.0) as u32;
+        for y in y0..=y1 {
+            let wy = start + (f64::from(y) + 0.5) * step;
+            for x in x0..=x1 {
+                let wx = start + (f64::from(x) + 0.5) * step;
+                let at = self.at(Vec2::new(wx, wy));
+                if self.rect.contains(at) {
+                    let digit = KEYPAD[(y % 3) as usize][(x % 3) as usize];
+                    self.painter.text(
+                        at,
+                        Align2::CENTER_CENTER,
+                        digit,
+                        FontId::monospace(11.0),
+                        colour,
+                    );
+                }
             }
         }
     }
 
-    /// Minimal smoked-glass grid index ticks pinned cleanly to the viewport
-    /// outer edges (never colliding with baked-in minimap grid headers).
+    /// Minimal smoked-glass grid index ticks pinned cleanly to the visible
+    /// minimap edges (never floating inside empty viewport gutters).
     fn grid_edge_ticks(&self, start: f64, cell: f64) {
+        let size = self.map.info.size;
+        let whole = Rect::from_min_max(
+            self.at(Vec2::new(0.0, 0.0)),
+            self.at(Vec2::new(size, size)),
+        );
+        let bounds = whole.intersect(self.rect);
+        if !bounds.is_positive() {
+            return;
+        }
         let font = FontId::monospace(11.0);
         let style = TagStyle::glass(DARK.text, DARK.hairline);
         for (index, column) in GRID_COLUMNS.iter().enumerate() {
             let middle = start + (index as f64 + 0.5) * cell;
             let x = self.at(Vec2::new(middle, 0.0)).x;
             let y = self.at(Vec2::new(0.0, middle)).y;
-            if self.rect.x_range().contains(x) {
+            if bounds.x_range().contains(x) {
                 self.tag(
-                    pos2(x, self.rect.top() + 1.0),
+                    pos2(x, bounds.top() + 1.0),
                     Align2::CENTER_TOP,
                     column.to_string(),
                     style,
                     font.clone(),
                 );
             }
-            if self.rect.y_range().contains(y) {
+            if bounds.y_range().contains(y) {
                 self.tag(
-                    pos2(self.rect.left() + 1.0, y),
+                    pos2(bounds.left() + 1.0, y),
                     Align2::LEFT_CENTER,
                     (index + 1).to_string(),
                     style,
@@ -295,27 +319,45 @@ impl Sheet<'_> {
         }
     }
 
-    /// Live terrain-adjusted outer reach contour (crisp monochrome white),
-    /// faint flat-ground reference when terrain relief shifts reach, and
-    /// inner dead zone (subtle crimson).
+    /// Live terrain-adjusted outer reach contour (contrast-safe in both Dark
+    /// and Light themes, including off-map gutters), faint flat-ground
+    /// reference when terrain relief shifts reach, and inner dead zone.
     fn rings(&self, shooter: Vec2, env: &CachedEnvelope) {
         let centre = self.at(shooter);
+        let (flat_color, reach_halo, reach_stroke) = if self.dark {
+            (
+                Color32::from_white_alpha(44),
+                None,
+                Stroke::new(1.25, Color32::from_white_alpha(165)),
+            )
+        } else {
+            (
+                Color32::from_black_alpha(75),
+                Some(Stroke::new(3.0, Color32::from_white_alpha(150))),
+                Stroke::new(1.5, faded(self.colours.inverted_bg, 210)),
+            )
+        };
         if env.terrain_ring.len() >= 3 {
             if env.terrain_varies {
-                let flat_ref = Stroke::new(1.0, Color32::from_white_alpha(44));
+                let flat_ref = Stroke::new(1.0, flat_color);
                 self.painter
                     .circle_stroke(centre, self.view.length(env.far_flat), flat_ref);
             }
             let screen_ring: Vec<Pos2> = env.terrain_ring.iter().map(|&p| self.at(p)).collect();
-            let reach = Stroke::new(1.25, Color32::from_white_alpha(155));
-            self.painter.add(Shape::closed_line(screen_ring, reach));
+            if let Some(halo) = reach_halo {
+                self.painter
+                    .add(Shape::closed_line(screen_ring.clone(), halo));
+            }
+            self.painter.add(Shape::closed_line(screen_ring, reach_stroke));
         } else {
-            let reach = Stroke::new(1.0, Color32::from_white_alpha(120));
-            self.painter
-                .circle_stroke(centre, self.view.length(env.far_flat), reach);
+            let radius = self.view.length(env.far_flat);
+            if let Some(halo) = reach_halo {
+                self.painter.circle_stroke(centre, radius, halo);
+            }
+            self.painter.circle_stroke(centre, radius, reach_stroke);
         }
         if env.near_flat > 5.0 {
-            let dead = Stroke::new(1.0, faded(DARK.danger, 150));
+            let dead = Stroke::new(1.0, faded(self.colours.danger, 165));
             self.painter
                 .circle_stroke(centre, self.view.length(env.near_flat), dead);
         }
@@ -404,19 +446,26 @@ impl Sheet<'_> {
                     Stroke::new(1.5, DARK.inverted_fg),
                 ));
                 if dist > 15.0 {
+                    let you_screen = self.at(you);
                     let guide = Shape::dashed_line(
-                        &[self.at(you), p_screen],
+                        &[you_screen, p_screen],
                         Stroke::new(1.0, Color32::from_white_alpha(105)),
                         4.0,
                         4.0,
                     );
                     self.painter.extend(guide);
+                    // Offset vertically away from `YOU` pin so the right-anchored `YOU` tag never collides.
+                    let (tag_pos, anchor) = if (p_screen - you_screen).y >= 0.0 {
+                        (p_screen + Offset::new(0.0, 14.0), Align2::CENTER_TOP)
+                    } else {
+                        (p_screen + Offset::new(0.0, -14.0), Align2::CENTER_BOTTOM)
+                    };
                     self.tag(
-                        p_screen + Offset::new(10.0, 0.0),
-                        Align2::LEFT_CENTER,
+                        tag_pos,
+                        anchor,
                         format!("{dist:.0} M"),
                         TagStyle::glass(DARK.friendly, faded(DARK.friendly, 150)),
-                        FontId::monospace(10.5),
+                        FontId::monospace(10.0),
                     );
                 }
             }
@@ -482,7 +531,7 @@ impl Sheet<'_> {
             Align2::LEFT_CENTER,
             "YOU".to_owned(),
             TagStyle::glass(DARK.friendly, faded(DARK.friendly, 140)),
-            FontId::new(11.5, semibold_family()),
+            FontId::new(11.0, semibold_family()),
         );
     }
 
@@ -507,9 +556,9 @@ impl Sheet<'_> {
         }
         let style = if selected {
             TagStyle {
-                fg: DARK.text,
-                bg: DARK.danger,
-                border: DARK.danger,
+                fg: self.colours.on_danger,
+                bg: self.colours.danger_bg,
+                border: self.colours.danger_bg,
             }
         } else {
             TagStyle::glass(DARK.danger, faded(DARK.danger, 140))
@@ -519,7 +568,7 @@ impl Sheet<'_> {
             Align2::CENTER_CENTER,
             code,
             style,
-            FontId::new(11.5, semibold_family()),
+            FontId::new(11.0, semibold_family()),
         );
     }
 
@@ -552,7 +601,7 @@ impl Sheet<'_> {
                 Align2::CENTER_TOP,
                 format!("{grid}  {height:.1} M"),
                 TagStyle::glass(DARK.text, DARK.hairline),
-                FontId::monospace(11.5),
+                FontId::monospace(11.0),
             );
         }
     }
@@ -713,7 +762,7 @@ impl Sheet<'_> {
             Align2::LEFT_BOTTOM,
             text,
             TagStyle::glass(DARK.text, DARK.hairline),
-            FontId::monospace(12.5),
+            FontId::monospace(12.0),
         );
     }
 
@@ -757,16 +806,19 @@ impl CalcApp {
         let Some(map) = &self.map else {
             return;
         };
+        let colours = theme::palette(self.settings.dark);
         let sheet = Sheet {
             painter: ui.painter_at(rect),
             rect,
             view,
             map,
+            colours,
+            dark: self.settings.dark,
         };
         sheet.base(self.settings.contours, self.settings.contour_opacity);
         if self.settings.dod {
-            if let Some(layer) = self.active_dod_layer() {
-                sheet.dod_zones(layer);
+            if let Some(cached) = &self.dod_cache {
+                sheet.dod_zones(cached);
             }
         }
         if self.settings.grid {
@@ -774,7 +826,11 @@ impl CalcApp {
         }
         if self.settings.emplacements {
             if let Some(layer) = self.active_dod_layer() {
-                let snapped_range = self.envelope_cache.as_ref().map(|e| e.far_flat);
+                let snapped_range = self.envelope_cache.as_ref().map(|e| e.far_flat).or_else(|| {
+                    self.snapped_emplacement().and_then(|_| {
+                        range_envelope(self.weapon(), self.setup().base_gravity()).map(|(_, far)| far)
+                    })
+                });
                 sheet.emplacements(layer, &self.weapons, self.snapped_index(), snapped_range);
             }
         }
@@ -790,7 +846,7 @@ impl CalcApp {
         sheet.painter.rect_stroke(
             rect,
             0.0,
-            Stroke::new(1.0, DARK.hairline),
+            Stroke::new(1.0, colours.hairline),
             StrokeKind::Inside,
         );
     }

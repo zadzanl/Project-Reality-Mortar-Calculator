@@ -4,7 +4,7 @@
 //! ranks populated PvP English servers, and maps `(mapname, gametype, bf2_mapsize)`
 //! deterministically to our 84-map catalog and `dod_layers.bin` layer IDs.
 
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use eframe::egui::Context;
 use pr_core::{DodCatalog, MapCatalog};
@@ -16,8 +16,14 @@ pub const PRSPY_API_URL: &str = "https://servers.realitymod.com/api/ServerInfo";
 /// Polite minimum interval between live refreshes (seconds).
 pub const FETCH_COOLDOWN_S: f64 = 30.0;
 
+/// Shorter cooldown after a failed or empty live refresh (seconds).
+pub const ERROR_COOLDOWN_S: f64 = 10.0;
+
+const MAX_REMOTE_STR_CHARS: usize = 128;
+const MAX_PRSPY_SERVERS: usize = 4096;
+
 #[cfg(not(target_arch = "wasm32"))]
-const USER_AGENT: &str = "PR-Mortar-Calculator/0.1";
+const USER_AGENT: &str = concat!("PR-Mortar-Calculator/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveServer {
@@ -94,9 +100,9 @@ struct ApiResponse {
 
 #[derive(Deserialize)]
 struct ApiServer {
-    #[serde(rename = "serverId", default)]
+    #[serde(rename = "serverId", default, deserialize_with = "de_string_null_default")]
     server_id: String,
-    #[serde(rename = "countryFlag", default)]
+    #[serde(rename = "countryFlag", default, deserialize_with = "de_string_null_default")]
     country_flag: String,
     #[serde(default)]
     properties: ApiProperties,
@@ -104,13 +110,13 @@ struct ApiServer {
 
 #[derive(Default, Deserialize)]
 struct ApiProperties {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_null_default")]
     hostname: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_null_default")]
     mapname: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_null_default")]
     gametype: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_null_default")]
     gamevariant: String,
     #[serde(default, deserialize_with = "de_u32_flex")]
     numplayers: u32,
@@ -120,24 +126,59 @@ struct ApiProperties {
     bf2_mapsize: u32,
     #[serde(default, deserialize_with = "de_bool_flex")]
     password: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_null_default")]
     bf2_team1: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_null_default")]
     bf2_team2: String,
+}
+
+fn de_string_null_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 fn de_u32_flex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Flex {
-        Num(u32),
+        Uint(u64),
+        Int(i64),
+        Float(f64),
         Str(String),
     }
+    let from_f64 = |f: f64| -> u32 {
+        if !f.is_finite() || f <= 0.0 {
+            0
+        } else if f >= u32::MAX as f64 {
+            u32::MAX
+        } else {
+            f as u32
+        }
+    };
     Ok(match Option::<Flex>::deserialize(deserializer)? {
-        Some(Flex::Num(n)) => n,
-        Some(Flex::Str(s)) => s.trim().parse().unwrap_or(0),
+        Some(Flex::Uint(n)) => n.min(u32::MAX as u64) as u32,
+        Some(Flex::Int(n)) => n.max(0).min(u32::MAX as i64) as u32,
+        Some(Flex::Float(f)) => from_f64(f),
+        Some(Flex::Str(s)) => {
+            let trimmed = s.trim();
+            if let Ok(n) = trimmed.parse::<i64>() {
+                n.max(0).min(u32::MAX as i64) as u32
+            } else {
+                trimmed.parse::<f64>().map(from_f64).unwrap_or(0)
+            }
+        }
         None => 0,
     })
+}
+
+fn sanitize_remote_str(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_REMOTE_STR_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 fn de_bool_flex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -160,27 +201,31 @@ fn de_bool_flex<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<boo
 pub fn parse_server_info(json: &str) -> Result<Vec<LiveServer>, String> {
     let payload: ApiResponse =
         serde_json::from_str(json).map_err(|e| format!("Invalid PRSPY JSON: {e}"))?;
-    let mut out = Vec::with_capacity(payload.servers.len());
-    for entry in payload.servers {
+    let mut out = Vec::with_capacity(payload.servers.len().min(MAX_PRSPY_SERVERS));
+    for entry in payload.servers.into_iter().take(MAX_PRSPY_SERVERS) {
         let p = entry.properties;
-        if p.hostname.trim().is_empty() || p.mapname.trim().is_empty() {
+        let hostname = sanitize_remote_str(&p.hostname);
+        let mapname = sanitize_remote_str(&p.mapname);
+        if hostname.is_empty() || mapname.is_empty() {
             continue;
         }
         if !p.gamevariant.is_empty() && !p.gamevariant.eq_ignore_ascii_case("pr") {
             continue;
         }
+        let team1 = sanitize_remote_str(&p.bf2_team1);
+        let team2 = sanitize_remote_str(&p.bf2_team2);
         out.push(LiveServer {
-            id: entry.server_id,
-            name: p.hostname,
-            country: entry.country_flag,
+            id: sanitize_remote_str(&entry.server_id),
+            name: hostname,
+            country: sanitize_remote_str(&entry.country_flag),
             players: p.numplayers,
             max_players: p.maxplayers,
-            map_name: p.mapname,
-            game_mode: p.gametype,
+            map_name: mapname,
+            game_mode: sanitize_remote_str(&p.gametype),
             layer_size: p.bf2_mapsize,
             passworded: p.password,
-            team1: (!p.bf2_team1.trim().is_empty()).then_some(p.bf2_team1),
-            team2: (!p.bf2_team2.trim().is_empty()).then_some(p.bf2_team2),
+            team1: (!team1.is_empty()).then_some(team1),
+            team2: (!team2.is_empty()).then_some(team2),
         });
     }
     Ok(out)
@@ -371,9 +416,30 @@ pub fn match_map_and_layer(
     Some(MatchedMapLayer { map_id, layer_id })
 }
 
-type FetchSlot = Arc<Mutex<Option<Result<Vec<LiveServer>, String>>>>;
+/// Maximum PRSPY JSON payload accepted by native/WASM fetchers (10 MiB).
+const MAX_PRSPY_BYTES: usize = 10 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const FETCH_TIMEOUT_MS: i32 = 10_000;
 
-/// Non-blocking PRSPY client with polite `30 s` cooldown and zero startup stalling.
+/// Precomputed display row for the PRSPY server drawer so frames avoid
+/// re-cloning and re-matching every server on every repaint.
+#[derive(Debug, Clone)]
+pub struct PrspyDisplayRow {
+    pub server: LiveServer,
+    pub is_top: bool,
+    pub has_pack: bool,
+}
+
+#[derive(Default)]
+struct CachedRows {
+    servers_rev: u64,
+    include_coop: bool,
+    maps: Vec<String>,
+    rows: Vec<PrspyDisplayRow>,
+}
+
+/// Non-blocking PRSPY client with polite `30 s` cooldown (`10 s` on error/empty)
+/// and zero startup stalling.
 #[derive(Default)]
 pub struct PrspyClient {
     pub open: bool,
@@ -384,17 +450,66 @@ pub struct PrspyClient {
     pub synced_label: Option<String>,
     /// When true, applies the top English server automatically once this fetch finishes.
     pub apply_top_on_finish: bool,
+    servers_rev: u64,
+    cached_rows: CachedRows,
     last_fetch_time_s: Option<f64>,
-    slot: FetchSlot,
+    pending: Option<Receiver<Result<Vec<LiveServer>, String>>>,
 }
 
 impl PrspyClient {
     /// Seconds remaining before another live request is permitted (`0.0` when ready).
     pub fn cooldown_remaining_s(&self, now_s: f64) -> f64 {
+        let interval = if self.servers.is_empty() {
+            ERROR_COOLDOWN_S
+        } else {
+            FETCH_COOLDOWN_S
+        };
         match self.last_fetch_time_s {
-            Some(prev) => (FETCH_COOLDOWN_S - (now_s - prev)).max(0.0),
+            Some(prev) => (interval - (now_s - prev)).max(0.0),
             None => 0.0,
         }
+    }
+
+    /// Return cached ranked & matched rows, rebuilding only when servers,
+    /// `include_coop`, or installed maps changed.
+    pub fn display_rows(
+        &mut self,
+        available_maps: &[String],
+        catalog: &MapCatalog,
+        dod: &DodCatalog,
+    ) -> &[PrspyDisplayRow] {
+        let stale = self.cached_rows.servers_rev != self.servers_rev
+            || self.cached_rows.include_coop != self.include_coop
+            || self.cached_rows.maps.as_slice() != available_maps;
+        if stale {
+            let top_id = select_top_english_server(&self.servers, self.include_coop)
+                .map(|s| s.id.as_str());
+            let rows = rank_servers(&self.servers, self.include_coop)
+                .into_iter()
+                .map(|server| {
+                    let is_top = top_id == Some(server.id.as_str()) && is_english_server(server);
+                    let has_pack =
+                        match_map_and_layer(server, available_maps, catalog, dod).is_some();
+                    PrspyDisplayRow {
+                        server: server.clone(),
+                        is_top,
+                        has_pack,
+                    }
+                })
+                .collect();
+            self.cached_rows = CachedRows {
+                servers_rev: self.servers_rev,
+                include_coop: self.include_coop,
+                maps: available_maps.to_vec(),
+                rows,
+            };
+        }
+        &self.cached_rows.rows
+    }
+
+    /// Record a fetch timestamp (primarily for deterministic cooldown tests).
+    pub fn mark_attempt(&mut self, now_s: f64) {
+        self.last_fetch_time_s = Some(now_s);
     }
 
     /// Start a background fetch if not already running and past cooldown.
@@ -403,37 +518,35 @@ impl PrspyClient {
             self.apply_top_on_finish |= apply_top;
             return false;
         }
-        if !self.servers.is_empty() && self.cooldown_remaining_s(now_s) > 0.0 {
+        if self.cooldown_remaining_s(now_s) > 0.0 {
             return false;
         }
         self.in_flight = true;
         self.error = None;
         self.last_fetch_time_s = Some(now_s);
         self.apply_top_on_finish |= apply_top;
-        if let Ok(mut guard) = self.slot.lock() {
-            *guard = None;
-        }
-        spawn_fetch(ctx.clone(), Arc::clone(&self.slot));
+        let (tx, rx) = channel();
+        self.pending = Some(rx);
+        spawn_fetch(ctx.clone(), tx);
         true
     }
 
     /// Poll for a completed background fetch. Returns `true` when new data arrived.
     pub fn poll(&mut self) -> bool {
-        if !self.in_flight {
-            return false;
-        }
-        let finished = self
-            .slot
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
-        let Some(result) = finished else {
+        let Some(rx) = self.pending.as_ref() else {
             return false;
         };
+        let result = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("PRSPY fetch worker stopped unexpectedly".to_owned()),
+        };
+        self.pending = None;
         self.in_flight = false;
         match result {
             Ok(servers) => {
                 self.servers = servers;
+                self.servers_rev = self.servers_rev.wrapping_add(1);
                 self.error = None;
                 true
             }
@@ -447,65 +560,56 @@ impl PrspyClient {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_fetch(ctx: Context, slot: FetchSlot) {
+fn spawn_fetch(ctx: Context, tx: std::sync::mpsc::Sender<Result<Vec<LiveServer>, String>>) {
     std::thread::spawn(move || {
         let outcome = fetch_blocking();
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(outcome);
-        }
+        let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_blocking() -> Result<Vec<LiveServer>, String> {
+    use std::io::Read;
+
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(10))
+        .redirects(0)
         .user_agent(USER_AGENT)
         .build();
     let response = agent
         .get(PRSPY_API_URL)
         .call()
         .map_err(|e| format!("PRSPY offline or unreachable ({e})"))?;
-    let body = response
-        .into_string()
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_PRSPY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed reading PRSPY response: {e}"))?;
+    if bytes.len() > MAX_PRSPY_BYTES {
+        return Err("PRSPY response exceeded size limit".to_owned());
+    }
+    let body = String::from_utf8(bytes)
+        .map_err(|e| format!("PRSPY response was not valid UTF-8: {e}"))?;
     parse_server_info(&body)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn spawn_fetch(ctx: Context, slot: FetchSlot) {
+fn spawn_fetch(ctx: Context, tx: std::sync::mpsc::Sender<Result<Vec<LiveServer>, String>>) {
     wasm_bindgen_futures::spawn_local(async move {
         let outcome = fetch_wasm().await;
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(outcome);
-        }
+        let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 }
 
 #[cfg(target_arch = "wasm32")]
 async fn fetch_wasm() -> Result<Vec<LiveServer>, String> {
-    use eframe::wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
-
-    let window = web_sys::window().ok_or_else(|| "No browser window".to_owned())?;
-    let value = JsFuture::from(window.fetch_with_str(PRSPY_API_URL))
-        .await
-        .map_err(|_| "PRSPY offline or blocked".to_owned())?;
-    let response: web_sys::Response = value
-        .dyn_into()
-        .map_err(|_| "Unexpected fetch response".to_owned())?;
-    if !response.ok() {
-        return Err(format!("PRSPY HTTP {}", response.status()));
-    }
-    let text_promise = response
-        .text()
-        .map_err(|_| "Failed to read PRSPY body".to_owned())?;
-    let text = JsFuture::from(text_promise)
-        .await
-        .map_err(|_| "Failed awaiting PRSPY body".to_owned())?
-        .as_string()
-        .ok_or_else(|| "Non-text PRSPY response".to_owned())?;
+    let bytes =
+        pr_assets::wasm_fetch_bytes(PRSPY_API_URL, MAX_PRSPY_BYTES, FETCH_TIMEOUT_MS, false)
+            .await
+            .map_err(|e| format!("PRSPY offline or blocked ({e})"))?;
+    let text = String::from_utf8(bytes).map_err(|_| "Non-text PRSPY response".to_owned())?;
     parse_server_info(&text)
 }

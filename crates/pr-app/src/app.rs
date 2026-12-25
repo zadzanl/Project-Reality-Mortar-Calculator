@@ -5,20 +5,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, vec2, Align, Context, Event, Frame, Key, Layout, Margin, RichText, Stroke,
+    self, vec2, Context, Event, Frame, Key, Margin, Stroke,
     TextureFilter, TextureHandle, TextureOptions, ThemePreference, Ui, Vec2, ViewportCommand,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use eframe::egui::WindowLevel;
 #[cfg(not(target_arch = "wasm32"))]
 use pr_assets::DirMapProvider;
-use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
+use pr_assets::{load_default_dod_catalog, MapProvider};
 use pr_core::{
     calculate_azimuth, check_traverse, compute_fire_from_ring, default_locked_elev_deg,
     grid_to_xy, parking_delta_for_shooter, range_envelope, terrain_range_envelope,
-    zero_locked_elev_deg, DodCatalog, DodLayer, DodTeam, FireFromOptions, FireFromRing, GridRef,
-    Heightmap, LayerEmplacement, MapCatalog, MapInfo, NearObstacle, ParkingDelta, TraverseCheck,
-    WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
+    zero_locked_elev_deg, triangulate_polygon, DodCatalog, DodLayer, DodTeam, FireFromOptions,
+    FireFromRing, GridRef, Heightmap, LayerEmplacement, MapCatalog, MapInfo, NearObstacle,
+    ParkingDelta, TraverseCheck, WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
 };
 
 use crate::arsenal::{offered_for_layer, on_map};
@@ -103,12 +103,34 @@ pub(crate) struct CachedParkRing {
     pub locked_label: String,
 }
 
+pub(crate) struct CachedDodZone {
+    pub team: DodTeam,
+    pub map_pts: Vec<pr_core::Vec2>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+pub(crate) struct CachedDodLayer {
+    map_name: String,
+    layer_id: String,
+    pub zones: Vec<CachedDodZone>,
+}
+
 pub(crate) struct ActiveMap {
     pub name: String,
     pub info: MapInfo,
     pub ground: Heightmap,
+    pub elev_bounds: (f64, f64),
     pub minimap: TextureHandle,
     pub contours: TextureHandle,
+}
+
+/// Active tab of the mobile (`< 720 pt`) bottom sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MobileTab {
+    Controls,
+    Keypad,
+    Offset,
+    Display,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,12 +154,16 @@ pub struct CalcApp {
     pub(crate) map: Option<ActiveMap>,
     pub(crate) envelope_cache: Option<CachedEnvelope>,
     pub(crate) park_ring_cache: Option<CachedParkRing>,
+    pub(crate) dod_cache: Option<CachedDodLayer>,
     pub(crate) snapped: Option<SnappedEmplacement>,
     pub(crate) prspy: PrspyClient,
     pending_layer: Option<String>,
     auto_sync_triggered: bool,
+    user_selected_map: bool,
     had_cli_map: bool,
+    had_cli_weapon: bool,
     pub(crate) canvas: CanvasState,
+    pub(crate) dial_anim: crate::dial::DialAnim,
     pub(crate) inputs: Inputs,
     pub(crate) message: Option<String>,
     /// Command-line positions, waiting for their map's size.
@@ -146,8 +172,8 @@ pub struct CalcApp {
     full_size: Vec2,
     /// Display safe-area insets (notches / home indicator).
     safe_insets: SafeInsets,
-    /// Whether the mobile (`< 720 pt`) bottom sheet is expanded.
-    sheet_open: bool,
+    /// Active tab of the mobile (`< 720 pt`) bottom sheet (`None` when collapsed).
+    pub(crate) mobile_tab: Option<MobileTab>,
     /// Ensures mobile layout starts in safe `Pan` mode once without overriding user picks.
     mobile_mode_initialized: bool,
     /// Ensures bundled BF5 fonts & visuals are installed (including headless tests).
@@ -214,6 +240,7 @@ impl CalcApp {
         let weapons = WeaponsConfig::load_default()?;
         let catalog = MapCatalog::load_default()?;
         let dod = load_default_dod_catalog()?;
+        let had_cli_weapon = args.weapon.is_some();
         if let Some(id) = &args.weapon {
             weapons
                 .by_id(id)
@@ -233,6 +260,11 @@ impl CalcApp {
         if weapons.by_id(&settings.weapon).is_none() {
             settings.weapon = Settings::default().weapon;
         }
+        if !settings.contour_opacity.is_finite() {
+            settings.contour_opacity = Settings::default().contour_opacity;
+        } else {
+            settings.contour_opacity = settings.contour_opacity.clamp(0.15, 1.0);
+        }
         settings.compact |= args.compact;
         settings.park_ring |= args.park_ring;
         Ok(Self {
@@ -249,12 +281,16 @@ impl CalcApp {
             map: None,
             envelope_cache: None,
             park_ring_cache: None,
+            dod_cache: None,
             snapped: None,
             prspy: PrspyClient::default(),
             pending_layer: None,
             auto_sync_triggered: false,
+            user_selected_map: false,
             had_cli_map,
+            had_cli_weapon,
             canvas: CanvasState::default(),
+            dial_anim: crate::dial::DialAnim::default(),
             inputs: Inputs::default(),
             message: None,
             #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
@@ -262,7 +298,7 @@ impl CalcApp {
             scripted: Some(args),
             full_size: FULL_SIZE,
             safe_insets: SafeInsets::default(),
-            sheet_open: false,
+            mobile_tab: None,
             mobile_mode_initialized: false,
             theme_installed: false,
             popup_was_open: false,
@@ -304,15 +340,55 @@ impl CalcApp {
         self.mobile_mode_initialized = true;
     }
 
+    /// Active mobile bottom-sheet tab, honoring direct `self.keypad.open_for(...)` calls.
+    pub(crate) fn active_mobile_tab(&self) -> Option<MobileTab> {
+        if self.keypad.open {
+            Some(MobileTab::Keypad)
+        } else {
+            self.mobile_tab
+        }
+    }
+
+    /// Single state transition contract for mobile bottom-sheet tabs and keypad.
+    pub(crate) fn set_mobile_tab(&mut self, tab: Option<MobileTab>) {
+        if tab == Some(MobileTab::Keypad) {
+            if !self.keypad.open {
+                let target = if self.mission.launcher.is_none() {
+                    PickerTarget::Launcher
+                } else {
+                    PickerTarget::Target
+                };
+                self.open_grid_picker(target);
+            } else {
+                self.mobile_tab = Some(MobileTab::Keypad);
+            }
+        } else {
+            self.keypad.close();
+            self.mobile_tab = tab;
+        }
+    }
+
+    /// Close the grid picker without collapsing unrelated tabs (e.g. `CONTROLS` on map switch).
+    pub(crate) fn close_grid_picker(&mut self) {
+        self.keypad.close();
+        if self.mobile_tab == Some(MobileTab::Keypad) {
+            self.mobile_tab = None;
+        }
+    }
+
     pub fn sheet_open(&self) -> bool {
-        self.sheet_open
+        matches!(
+            self.mobile_tab,
+            Some(MobileTab::Controls | MobileTab::Offset | MobileTab::Display)
+        )
     }
 
     pub fn set_sheet_open(&mut self, open: bool) {
-        self.sheet_open = open;
-        if open {
-            self.keypad.close();
-        }
+        self.set_mobile_tab(if open {
+            Some(MobileTab::Controls)
+        } else {
+            None
+        });
     }
 
     pub fn crosshair(&self) -> bool {
@@ -380,17 +456,25 @@ impl CalcApp {
             }
         }
         if let Some(name) = first {
-            self.pick_map(context, &name);
+            self.pick_map_inner(context, &name, false);
         }
     }
 
     pub(crate) fn pick_map(&mut self, context: &Context, name: &str) {
+        self.user_selected_map = true;
+        self.prspy.apply_top_on_finish = false;
+        self.pick_map_inner(context, name, false);
+    }
+
+    fn pick_map_inner(&mut self, context: &Context, name: &str, keep_pending_layer: bool) {
         let (Some(provider), Some(info)) = (&self.provider, self.catalog.get(name)) else {
             return;
         };
+        if !keep_pending_layer {
+            self.pending_layer = None;
+        }
         self.loader
             .start(context, provider, name.to_owned(), info.clone());
-        self.settings.map = Some(name.to_owned());
     }
 
     /// Re-query the active [`MapProvider`] for available maps (e.g. after a
@@ -406,9 +490,14 @@ impl CalcApp {
                 .filter(|name| self.maps.contains(name))
                 .or_else(|| self.maps.first().cloned());
             if let Some(name) = first {
-                self.pick_map(context, &name);
+                self.pick_map_inner(context, &name, false);
             }
         }
+    }
+
+    /// Whether an asynchronous map load is currently in flight.
+    pub fn is_loading_map(&self) -> bool {
+        self.loader.is_loading()
     }
 
     /// Re-decode and re-upload textures for the current map without clearing
@@ -417,8 +506,10 @@ impl CalcApp {
         if self.loader.is_loading() {
             return;
         }
+        self.envelope_cache = None;
+        self.park_ring_cache = None;
         if let Some(name) = self.map.as_ref().map(|m| m.name.clone()) {
-            self.pick_map(context, &name);
+            self.pick_map_inner(context, &name, true);
         }
     }
 
@@ -430,6 +521,12 @@ impl CalcApp {
     }
 
     pub fn select_layer(&mut self, layer_id: &str) {
+        self.user_selected_map = true;
+        self.prspy.apply_top_on_finish = false;
+        self.select_layer_inner(layer_id);
+    }
+
+    fn select_layer_inner(&mut self, layer_id: &str) {
         self.settings.layer = Some(layer_id.to_owned());
         self.snapped = None;
         self.sync_weapon_to_layer();
@@ -514,12 +611,21 @@ impl CalcApp {
         self.snapped = None;
     }
 
-    /// Currently snapped emplacement if `YOU` is still sitting on that pin & layer.
+    /// Currently snapped emplacement if `YOU` is still sitting on that pin, layer, and weapon pair.
     pub fn snapped_emplacement(&self) -> Option<&LayerEmplacement> {
         let snapped = self.snapped.as_ref()?;
         let map = self.map.as_ref()?;
         let layer = self.active_dod_layer()?;
         if layer.id != snapped.layer_id {
+            return None;
+        }
+        let matches_weapon = self.settings.weapon == snapped.emplacement.weapon_id
+            || snapped
+                .emplacement
+                .alt_weapon_id
+                .as_deref()
+                .is_some_and(|alt| self.settings.weapon == alt);
+        if !matches_weapon {
             return None;
         }
         let launcher = self.mission.launcher?;
@@ -792,18 +898,26 @@ impl CalcApp {
         let already_loaded = self.map.as_ref().is_some_and(|m| m.name == matched.map_id);
         if already_loaded {
             if let Some(layer_id) = matched.layer_id {
-                self.select_layer(&layer_id);
+                self.select_layer_inner(&layer_id);
             }
         } else {
             self.pending_layer = matched.layer_id;
-            self.pick_map(context, &matched.map_id);
+            self.pick_map_inner(context, &matched.map_id, true);
         }
+    }
+
+    fn has_scripted_pins(&self) -> bool {
+        self.scripted
+            .as_ref()
+            .is_some_and(|s| s.launcher.is_some() || !s.targets.is_empty() || s.snap_emplacement.is_some())
     }
 
     fn poll_prspy(&mut self, context: &Context, now_s: f64) {
         if self.settings.auto_sync_prspy
             && !self.auto_sync_triggered
+            && !self.user_selected_map
             && !self.had_cli_map
+            && !self.has_scripted_pins()
             && !self.maps.is_empty()
             && self.mission.launcher.is_none()
             && self.mission.targets.is_empty()
@@ -813,8 +927,10 @@ impl CalcApp {
         }
         if self.prspy.poll() && self.prspy.apply_top_on_finish {
             self.prspy.apply_top_on_finish = false;
-            let pins_empty = self.mission.launcher.is_none() && self.mission.targets.is_empty();
-            if pins_empty || self.prspy.open {
+            let pins_empty = self.mission.launcher.is_none()
+                && self.mission.targets.is_empty()
+                && !self.has_scripted_pins();
+            if (pins_empty && !self.user_selected_map) || self.prspy.open {
                 let top = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
                     .cloned();
                 if let Some(server) = top {
@@ -830,21 +946,30 @@ impl CalcApp {
             mipmap_mode: Some(TextureFilter::Linear),
             ..TextureOptions::LINEAR
         };
+        // Skip mipmapping on contours: linear mipmaps average 1-2px lines into
+        // surrounding transparent pixels, washing them out at map-fit zoom.
+        let contour_options = TextureOptions {
+            mipmap_mode: None,
+            ..TextureOptions::LINEAR
+        };
         let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
         let changed_map = self.map.as_ref().is_some_and(|m| m.name != loaded.name);
+        let was_empty = self.map.is_none();
         let pending = self.pending_layer.take();
+        self.settings.map = Some(loaded.name.clone());
         // Positions and vehicle tilt tweaks belong to the map they were placed on.
         if changed_map {
             self.mission = Mission::default();
             self.snapped = None;
             self.salvos.clear();
+            self.close_grid_picker();
             self.inputs.pitch_offset_deg = 0.0;
             self.settings.layer = pending
                 .as_deref()
                 .and_then(|id| self.dod.layer(&loaded.name, Some(id)))
                 .or_else(|| self.dod.layers_for(&loaded.name).first())
                 .map(|l| l.id.clone());
-        } else if self.map.is_none() {
+        } else if was_empty {
             self.settings.layer = pending
                 .as_deref()
                 .or(self.settings.layer.as_deref())
@@ -854,16 +979,23 @@ impl CalcApp {
         }
         if switching {
             self.canvas.reset();
+            self.dod_cache = None;
         }
+        let elev_bounds = crate::contours::elevation_bounds(&loaded.ground);
         self.map = Some(ActiveMap {
             minimap: context.load_texture("minimap", loaded.minimap, options),
-            contours: context.load_texture("contours", loaded.contours, options),
+            contours: context.load_texture("contours", loaded.contours, contour_options),
             name: loaded.name,
             info: loaded.info,
             ground: loaded.ground,
+            elev_bounds,
         });
+        let had_snap = self
+            .scripted
+            .as_ref()
+            .is_some_and(|s| s.snap_emplacement.is_some());
         self.place_scripted();
-        if changed_map {
+        if changed_map || (was_empty && !self.had_cli_weapon && !had_snap) {
             self.sync_weapon_to_layer();
         }
     }
@@ -898,10 +1030,24 @@ impl CalcApp {
         self.weapons.weapons.iter().map(|w| w.id.clone()).collect()
     }
 
+    pub fn active_weapon_id(&self) -> &str {
+        &self.settings.weapon
+    }
+
     pub fn select_weapon(&mut self, id: &str) {
         if self.weapons.by_id(id).is_some() {
             if self.settings.weapon != id {
                 self.inputs.manual_zero_m = None;
+                let keep_snap = self.snapped.as_ref().is_some_and(|s| {
+                    s.emplacement.weapon_id == id
+                        || s.emplacement
+                            .alt_weapon_id
+                            .as_deref()
+                            .is_some_and(|alt| alt == id)
+                });
+                if !keep_snap {
+                    self.snapped = None;
+                }
             }
             id.clone_into(&mut self.settings.weapon);
         }
@@ -932,6 +1078,7 @@ impl CalcApp {
     /// shooter, map, weapon, gravity, or offsets actually changed.
     fn refresh_envelope_cache(&mut self) {
         if !self.settings.rings {
+            self.envelope_cache = None;
             return;
         }
         let (Some(map), Some(launcher)) = (&self.map, self.mission.launcher) else {
@@ -998,10 +1145,57 @@ impl CalcApp {
             .collect()
     }
 
+    fn refresh_dod_cache(&mut self) {
+        if !self.settings.dod {
+            self.dod_cache = None;
+            return;
+        }
+        let Some(map) = &self.map else {
+            self.dod_cache = None;
+            return;
+        };
+        let Some(layer) = self.dod.layer(&map.name, self.settings.layer.as_deref()) else {
+            self.dod_cache = None;
+            return;
+        };
+        if self
+            .dod_cache
+            .as_ref()
+            .is_some_and(|c| c.map_name == map.name && c.layer_id == layer.id)
+        {
+            return;
+        }
+        let size = map.info.size;
+        let zones = layer
+            .zones
+            .iter()
+            .filter_map(|zone| {
+                let map_pts = zone.map_points(size);
+                if map_pts.len() < 3 {
+                    return None;
+                }
+                let triangles = triangulate_polygon(&map_pts);
+                Some(CachedDodZone {
+                    team: zone.team,
+                    map_pts,
+                    triangles,
+                })
+            })
+            .collect();
+        self.dod_cache = Some(CachedDodLayer {
+            map_name: map.name.clone(),
+            layer_id: layer.id.clone(),
+            zones,
+        });
+    }
+
     fn finish_loading(&mut self, context: &Context) {
         match self.loader.poll() {
             Some(Ok(loaded)) => self.install_map(context, loaded),
-            Some(Err(error)) => self.message = Some(error),
+            Some(Err(error)) => {
+                self.pending_layer = None;
+                self.message = Some(error);
+            }
             None => {}
         }
     }
@@ -1042,7 +1236,10 @@ impl CalcApp {
             Key::Delete | Key::Backspace => self.mission.remove(self.mission.active),
             Key::OpenBracket => self.mission.cycle(-1),
             Key::CloseBracket => self.mission.cycle(1),
-            Key::F => self.canvas.view = None,
+            Key::F => {
+                self.canvas.view = None;
+                self.canvas.fit_anim = None;
+            }
             Key::G => self.settings.grid = !self.settings.grid,
             Key::L => self.settings.grid_labels = !self.settings.grid_labels,
             Key::D => self.settings.dod = !self.settings.dod,
@@ -1107,6 +1304,7 @@ impl CalcApp {
         self.finish_loading(&context);
         let now_s = ui.input(|i| i.time);
         self.poll_prspy(&context, now_s);
+        self.refresh_dod_cache();
         self.refresh_envelope_cache();
         self.refresh_park_ring_cache();
         self.salvos.prune(now_s);
@@ -1200,26 +1398,53 @@ impl CalcApp {
                 right: clamp_margin(insets.right + 8.0),
             });
 
-        // 1. Permanent top live firing-solution bar (clears notch / Dynamic Island).
+        // 1. Permanent top Map Legend dropdown bar + live firing-solution bar (clears notch / Dynamic Island).
         egui::Panel::top("mobile-readout")
             .frame(top_frame)
-            .show(ui, |ui| self.mobile_readout_bar(ui, shots));
+            .show(ui, |ui| {
+                self.mobile_legend_bar(ui);
+                ui.add_space(4.0);
+                self.mobile_readout_bar(ui, shots);
+            });
 
-        // 2. Bottom one-thumb Tap Mode bar + collapsible controls / Keypad sheet.
+        // 2. Bottom one-thumb Tap Mode bar + 4-tab collapsible sheet.
         egui::Panel::bottom("mobile-sheet")
             .frame(bottom_frame)
             .show(ui, |ui| {
                 self.mobile_tap_bar(ui);
                 ui.add_space(4.0);
                 self.mobile_sheet_handle(ui);
-                if self.keypad.open {
-                    ui.separator();
-                    self.grid_picker_ui(ui);
-                } else if self.sheet_open {
-                    ui.separator();
-                    let safe_cap = (viewport_h - insets.top - insets.bottom - 240.0).max(140.0);
-                    let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
-                    self.mobile_sheet_body(ui, shots, body_max_h);
+                match self.active_mobile_tab() {
+                    Some(MobileTab::Keypad) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 236.0).max(90.0);
+                        let keypad_h = self.keypad.preferred_height().min(safe_cap);
+                        egui::ScrollArea::vertical()
+                            .id_salt("mobile-grid-picker-scroll")
+                            .auto_shrink([false, false])
+                            .min_scrolled_height(keypad_h)
+                            .max_height(safe_cap)
+                            .show(ui, |ui| self.grid_picker_ui(ui));
+                    }
+                    Some(MobileTab::Controls) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 276.0).max(120.0);
+                        let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
+                        self.mobile_sheet_body(ui, shots, body_max_h);
+                    }
+                    Some(MobileTab::Offset) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 276.0).max(120.0);
+                        let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
+                        self.mobile_offset_tab(ui, body_max_h);
+                    }
+                    Some(MobileTab::Display) => {
+                        ui.separator();
+                        let safe_cap = (viewport_h - insets.top - insets.bottom - 276.0).max(120.0);
+                        let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
+                        self.mobile_display_tab(ui, body_max_h);
+                    }
+                    None => {}
                 }
             });
 
@@ -1232,53 +1457,29 @@ impl CalcApp {
     }
 
     fn mobile_sheet_handle(&mut self, ui: &mut Ui) {
-        const H: f32 = 40.0;
+        const H: f32 = 44.0;
         let colours = theme::palette(self.settings.dark);
-        let map_name = self
-            .settings
-            .map
-            .as_deref()
-            .map_or_else(|| "NO MAP".to_owned(), pretty_map_name);
-        let weapon_short = self.weapon().name.clone();
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), H),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                let sheet_label = if self.sheet_open { "HIDE" } else { "CONTROLS" };
+        let active = self.active_mobile_tab();
+        let spacing = ui.spacing().item_spacing.x;
+        let tab_w = ((ui.available_width() - spacing * 3.0) / 4.0).max(52.0);
+        const TABS: [(MobileTab, &str); 4] = [
+            (MobileTab::Controls, "CONTROLS"),
+            (MobileTab::Keypad, "KEYPAD"),
+            (MobileTab::Offset, "OFFSET"),
+            (MobileTab::Display, "DISPLAY"),
+        ];
+        ui.horizontal(|ui| {
+            for (tab, label) in TABS {
+                let selected = active == Some(tab);
                 if ui
-                    .add(theme::tile(self.sheet_open, sheet_label, colours, vec2(82.0, H)))
+                    .add(theme::tile(selected, label, colours, vec2(tab_w, H)))
                     .clicked()
                 {
-                    let next = !self.sheet_open;
-                    self.set_sheet_open(next);
+                    let next = if selected { None } else { Some(tab) };
+                    self.set_mobile_tab(next);
                 }
-
-                if ui
-                    .add(theme::tile(self.keypad.open, "KEYPAD", colours, vec2(68.0, H)))
-                    .clicked()
-                {
-                    if self.keypad.open {
-                        self.keypad.close();
-                    } else {
-                        self.sheet_open = false;
-                        let target = if self.mission.launcher.is_none() {
-                            PickerTarget::Launcher
-                        } else {
-                            PickerTarget::Target
-                        };
-                        self.open_grid_picker(target);
-                    }
-                }
-
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let summary = format!("{map_name} · {weapon_short}");
-                    ui.add(
-                        egui::Label::new(RichText::new(summary).size(12.5).color(colours.muted))
-                            .truncate(),
-                    );
-                });
-            },
-        );
+            }
+        });
     }
 
     #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
@@ -1318,5 +1519,56 @@ impl eframe::App for CalcApp {
     /// Panel sizes from a screenshot run are not the user's either.
     fn persist_egui_memory(&self) -> bool {
         self.remembers_settings()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_tab_and_keypad_stay_synchronized() {
+        let mut app = CalcApp::headless(Args::default()).expect("app");
+        assert_eq!(app.active_mobile_tab(), None);
+        assert!(!app.sheet_open());
+
+        // set_sheet_open(true/false) maps cleanly to Controls / None.
+        app.set_sheet_open(true);
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Controls));
+        assert!(app.sheet_open());
+        assert!(!app.keypad.open);
+
+        app.set_sheet_open(false);
+        assert_eq!(app.active_mobile_tab(), None);
+        assert!(!app.sheet_open());
+
+        // open_grid_picker switches to Keypad and sets sheet_open() false.
+        app.set_mobile_tab(Some(MobileTab::Controls));
+        app.open_grid_picker(PickerTarget::Target);
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Keypad));
+        assert!(app.keypad.open);
+        assert!(!app.sheet_open());
+
+        // close_grid_picker (DONE) clears Keypad -> None.
+        app.close_grid_picker();
+        assert_eq!(app.active_mobile_tab(), None);
+        assert!(!app.keypad.open);
+
+        // Switching from Keypad -> Offset closes Keypad.
+        app.open_grid_picker(PickerTarget::Launcher);
+        app.set_mobile_tab(Some(MobileTab::Offset));
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Offset));
+        assert!(!app.keypad.open);
+        assert!(app.sheet_open());
+
+        // close_grid_picker must NOT close Controls (e.g. map switch inside Controls).
+        app.set_mobile_tab(Some(MobileTab::Controls));
+        app.close_grid_picker();
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Controls));
+
+        // Direct keypad.open_for calls are honored by active_mobile_tab().
+        app.set_mobile_tab(None);
+        app.keypad.open_for(PickerTarget::Target, None);
+        assert_eq!(app.active_mobile_tab(), Some(MobileTab::Keypad));
     }
 }

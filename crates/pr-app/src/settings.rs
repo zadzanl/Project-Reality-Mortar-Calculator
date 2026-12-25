@@ -64,7 +64,7 @@ impl Default for Settings {
             dod: true,
             emplacements: true,
             contours: false,
-            contour_opacity: 0.8,
+            contour_opacity: 0.32,
             rings: true,
             park_ring: false,
             park_ring_slope: None,

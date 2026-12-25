@@ -11,7 +11,7 @@ use eframe::egui::{
 use pr_assets::pretty_map_name;
 use pr_core::{
     grid_to_xy, parse_grid_ref, range_envelope, xy_to_grid, ArcMode, GridRef, MortarStatus, Vec2,
-    WeaponAvailability, WeaponCategory, WeaponProfile, GRID_COLUMNS,
+    WeaponCategory, WeaponProfile, GRID_COLUMNS,
 };
 
 use crate::app::{CalcApp, SafeInsets, MOBILE_WIDTH};
@@ -20,7 +20,7 @@ use crate::canvas::ClickMode;
 use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
 use crate::mission::{TargetTag, MAX_TARGETS};
-use crate::prspy::{is_english_server, match_map_and_layer, rank_servers, select_top_english_server};
+use crate::prspy::select_top_english_server;
 use crate::theme::{self, semibold_family, Palette};
 
 /// One building floor (m).
@@ -38,6 +38,8 @@ pub(crate) struct Inputs {
     pub obstacle_enabled: bool,
     pub obstacle_height_m: f64,
     pub obstacle_distance_m: f64,
+    /// Desktop-only collapsible state for the MAP & WEAPON section.
+    pub map_weapon_collapsed: bool,
 }
 
 impl Default for Inputs {
@@ -52,6 +54,7 @@ impl Default for Inputs {
             obstacle_enabled: false,
             obstacle_height_m: 12.0,
             obstacle_distance_m: 20.0,
+            map_weapon_collapsed: false,
         }
     }
 }
@@ -75,7 +78,7 @@ struct SafeCombo<'a> {
 /// Flat BF5 dropdown option row with comfortable mobile touch height and crisp
 /// `#F5F7FA` / `#0A0D11` selected inversion (zero shadow/blur).
 fn popup_option(ui: &mut Ui, selected: bool, label: impl Into<String>, narrow: bool) -> Response {
-    let row_h = if narrow { 34.0 } else { 24.0 };
+    let row_h = if narrow { 44.0 } else { 24.0 };
     ui.add(
         Button::selectable(selected, label.into())
             .min_size(vec2(0.0, row_h))
@@ -101,7 +104,7 @@ fn safe_combo(
     let is_open = Popup::is_id_open(ui.ctx(), popup_id);
 
     let button_w = spec.button_width.min(ui.available_width().max(32.0));
-    let button_h = if spec.narrow { 32.0 } else { 24.0 };
+    let button_h = if spec.narrow { 44.0 } else { 24.0 };
     let (_auto_id, rect) = ui.allocate_space(vec2(button_w, button_h));
     let button_response = ui.interact(rect, button_id, Sense::click());
     button_response.widget_info(|| {
@@ -401,68 +404,201 @@ fn height_row(ui: &mut Ui, ground_m: f64, offset_m: &mut f64, muted: eframe::egu
                 .suffix(" m"),
         );
         if ui.add(theme::action("+FLOOR", vec2(52.0, 22.0))).clicked() {
-            *offset_m += FLOOR_M;
+            *offset_m = (*offset_m + FLOOR_M).clamp(-30.0, 150.0);
         }
         if ui.add(theme::action("-FLOOR", vec2(52.0, 22.0))).clicked() {
-            *offset_m -= FLOOR_M;
+            *offset_m = (*offset_m - FLOOR_M).clamp(-30.0, 150.0);
         }
     });
 }
 
-/// One line per target: where it is and what to dial.
-fn summary(code: &str, grid: &str, weapon: &WeaponProfile, shot: Option<&Shot>) -> String {
-    match shot.map(|s| &s.solution) {
-        None => format!("{code}  {grid}"),
-        Some(Err(_)) => format!("{code}  {grid}  NO SHOT"),
-        Some(Ok(solution)) => {
-            let blocked = if solution.collision.is_some()
-                || shot.and_then(|s| s.obstacle).is_some_and(|o| !o.clears)
-            {
-                "  BLOCKED"
-            } else {
-                ""
-            };
-            format!(
-                "{code}  {grid}  {:.0}°  {}{blocked}",
-                solution.azimuth_deg,
-                elevation_text(weapon, solution).0.to_ascii_uppercase()
+/// Painter-aligned 4-stop `FIRE MISSION` row (`code | grid | az | elev`) so
+/// proportional glyphs never jitter horizontally across targets.
+struct MissionRow<'a> {
+    active: bool,
+    code: &'a str,
+    grid: &'a str,
+    az: String,
+    elev: String,
+    alert: bool,
+}
+
+fn fire_mission_row(
+    ui: &mut Ui,
+    row: MissionRow<'_>,
+    colours: &Palette,
+    min_size: eframe::egui::Vec2,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(min_size, Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            Role::Button,
+            ui.is_enabled(),
+            row.active,
+            format!("{} {} {} {}", row.code, row.grid, row.az, row.elev),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let inverted = row.active || response.hovered() || response.is_pointer_button_down_on();
+        let (fill, stroke, fg) = if inverted {
+            (
+                colours.inverted_bg,
+                Stroke::new(1.0, colours.inverted_bg),
+                colours.inverted_fg,
             )
+        } else {
+            (
+                colours.idle_fill,
+                Stroke::new(1.0, colours.border),
+                colours.text,
+            )
+        };
+        let painter = ui.painter();
+        painter.rect(rect, CornerRadius::ZERO, fill, stroke, StrokeKind::Inside);
+        let y = rect.center().y;
+        let font = FontId::monospace(12.0);
+        let elev_fg = if row.alert && !inverted {
+            colours.danger
+        } else {
+            fg
+        };
+        // Paint `elev` first so left columns clip cleanly before it at narrow panel widths.
+        let elev_galley = painter.layout_no_wrap(row.elev, font.clone(), elev_fg);
+        let elev_right = rect.right() - 6.0;
+        let elev_left = (elev_right - elev_galley.size().x).max(rect.left() + 6.0);
+        let elev_pos = eframe::egui::Align2::RIGHT_CENTER
+            .anchor_size(pos2(elev_right, y), elev_galley.size())
+            .min;
+        painter
+            .with_clip_rect(rect.shrink2(vec2(4.0, 0.0)))
+            .galley(elev_pos, elev_galley, elev_fg);
+
+        let left_max = (elev_left - 6.0).max(rect.left() + 6.0);
+        let left_clip = painter.with_clip_rect(Rect::from_min_max(
+            pos2(rect.left() + 4.0, rect.top()),
+            pos2(left_max, rect.bottom()),
+        ));
+        let paint_left = |x: f32, text: &str| {
+            let galley = left_clip.layout_no_wrap(text.to_owned(), font.clone(), fg);
+            let pos = eframe::egui::Align2::LEFT_CENTER
+                .anchor_size(pos2(x, y), galley.size())
+                .min;
+            left_clip.galley(pos, galley, fg);
+        };
+        paint_left(rect.left() + 6.0, row.code);
+        paint_left(rect.left() + 62.0, row.grid);
+        paint_left(rect.left() + 114.0, &row.az);
+    }
+    response
+}
+
+/// Extract 4-column display parts for a target row.
+fn mission_row_cells(weapon: &WeaponProfile, shot: Option<&Shot>) -> (String, String, bool) {
+    match shot.map(|s| &s.solution) {
+        None => (String::new(), String::new(), false),
+        Some(Err(_)) => (String::new(), "NO SHOT".to_owned(), true),
+        Some(Ok(solution)) => {
+            let blocked = solution.collision.is_some()
+                || shot.and_then(|s| s.obstacle).is_some_and(|o| !o.clears);
+            let elev = elevation_text(weapon, solution).0.to_ascii_uppercase();
+            let elev_text = if blocked { format!("{elev} BLK") } else { elev };
+            (format!("{:.0}°", solution.azimuth_deg), elev_text, blocked)
         }
     }
 }
 
 impl CalcApp {
     pub(crate) fn side_panel(&mut self, ui: &mut Ui, shots: &[Shot]) {
+        if let Some(shot) = shots.get(self.mission.active) {
+            self.desktop_pinned_readout(ui, shot, shots);
+            ui.separator();
+        }
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.add_space(4.0);
                 self.notice(ui);
-                self.map_picker(ui);
-                ui.separator();
-                self.weapon_picker(ui);
-                ui.separator();
+                if self.inputs.map_weapon_collapsed {
+                    let colours = theme::palette(self.settings.dark);
+                    let map_label = self
+                        .settings
+                        .map
+                        .as_deref()
+                        .map_or_else(|| "NO MAP".to_owned(), pretty_name);
+                    let layer_label = self
+                        .active_dod_layer()
+                        .map_or_else(String::new, |l| format!(" · {}", l.label));
+                    let weapon_label = self.weapon().name.clone();
+                    let summary = format!("{map_label}{layer_label} · {weapon_label}");
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 24.0),
+                        eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                        |ui| {
+                            if ui.add(theme::action("EDIT", vec2(44.0, 22.0))).clicked() {
+                                self.inputs.map_weapon_collapsed = false;
+                            }
+                            ui.with_layout(
+                                eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        eframe::egui::Label::new(
+                                            RichText::new(summary)
+                                                .family(semibold_family())
+                                                .size(11.0)
+                                                .color(colours.text),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        },
+                    );
+                } else {
+                    self.map_picker(ui);
+                    ui.add_space(4.0);
+                    self.weapon_picker(ui);
+                }
+                ui.add_space(4.0);
                 self.readout(ui, shots);
-                ui.separator();
+                ui.add_space(4.0);
                 self.positions(ui);
-                ui.separator();
+                ui.add_space(4.0);
                 self.target_list(ui, shots);
-                ui.separator();
+                ui.add_space(4.0);
                 self.options(ui);
             });
     }
 
-    /// Scrollable body of the mobile (`< 720 pt`) bottom sheet.
+    /// Scrollable body of the mobile (`< 720 pt`) `CONTROLS` tab.
     pub(crate) fn mobile_sheet_body(&mut self, ui: &mut Ui, shots: &[Shot], max_height: f32) {
+        let colours = theme::palette(self.settings.dark);
+        let map_name = self
+            .settings
+            .map
+            .as_deref()
+            .map_or_else(|| "NO MAP".to_owned(), pretty_map_name);
+        let weapon_short = self.weapon().name.clone();
         ScrollArea::vertical()
+            .id_salt("mobile-controls-scroll")
             .min_scrolled_height(max_height)
             .max_height(max_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.add_space(2.0);
+                ui.add(
+                    eframe::egui::Label::new(
+                        RichText::new(format!("{map_name} · {weapon_short}"))
+                            .size(12.0)
+                            .color(colours.muted),
+                    )
+                    .truncate(),
+                );
+                ui.add_space(2.0);
                 self.notice(ui);
                 self.map_picker(ui);
-                ui.separator();
+                ui.add_space(4.0);
                 self.weapon_picker(ui);
-                ui.separator();
+                ui.add_space(4.0);
                 self.readout(ui, shots);
                 if self.settings.profile && shots.get(self.mission.active).is_some() {
                     ui.add_space(4.0);
@@ -470,21 +606,91 @@ impl CalcApp {
                         self.side_view(ui, shots);
                     });
                 }
-                ui.separator();
+                ui.add_space(4.0);
                 self.mobile_positions(ui);
-                self.spotter_pad(ui, true);
                 self.target_tags(ui, true);
                 self.obstacle_controls(ui);
-                ui.separator();
+                ui.add_space(4.0);
                 self.mobile_targets(ui, shots);
-                ui.separator();
+                ui.add_space(12.0);
+            });
+    }
+
+    /// Scrollable body of the mobile (`< 720 pt`) `OFFSET` tab.
+    pub(crate) fn mobile_offset_tab(&mut self, ui: &mut Ui, max_height: f32) {
+        let colours = theme::palette(self.settings.dark);
+        ScrollArea::vertical()
+            .id_salt("mobile-offset-scroll")
+            .min_scrolled_height(max_height)
+            .max_height(max_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                let has_launcher = self.mission.launcher.is_some();
+                let has_target = self.mission.active_target().is_some();
+                if self.map.is_none() || (!has_launcher && !has_target) {
+                    ui.label(
+                        RichText::new(
+                            "Place shooter or target to adjust height offsets and spotter corrections",
+                        )
+                        .size(12.5)
+                        .color(colours.muted),
+                    );
+                    return;
+                }
+                if let (Some(spot), Some(map)) = (self.mission.launcher, &self.map) {
+                    theme::section_header(ui, "YOU HEIGHT", colours);
+                    let ground = map.ground.elevation_at(spot.x, spot.y);
+                    ui.push_id("mobile-shooter-height", |ui| {
+                        mobile_height_row(
+                            ui,
+                            ground,
+                            &mut self.mission.launcher_offset_m,
+                            colours.muted,
+                        );
+                    });
+                    ui.add_space(6.0);
+                }
+                if let (Some(target), Some(map)) =
+                    (self.mission.targets.get_mut(self.mission.active), &self.map)
+                {
+                    let number = self.mission.active + 1;
+                    theme::section_header(ui, &format!("T{number} HEIGHT"), colours);
+                    let ground = map.ground.elevation_at(target.at.x, target.at.y);
+                    ui.push_id("mobile-target-height", |ui| {
+                        mobile_height_row(ui, ground, &mut target.offset_m, colours.muted);
+                    });
+                    ui.add_space(6.0);
+                }
+                if has_target {
+                    self.spotter_pad(ui, true);
+                } else {
+                    ui.label(
+                        RichText::new("Place a target to use spotter corrections")
+                            .size(12.0)
+                            .color(colours.muted),
+                    );
+                }
+                ui.add_space(12.0);
+            });
+    }
+
+    /// Scrollable body of the mobile (`< 720 pt`) `DISPLAY` tab.
+    pub(crate) fn mobile_display_tab(&mut self, ui: &mut Ui, max_height: f32) {
+        ScrollArea::vertical()
+            .id_salt("mobile-display-scroll")
+            .min_scrolled_height(max_height)
+            .max_height(max_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(4.0);
                 self.mobile_display_options(ui);
                 ui.add_space(12.0);
             });
     }
 
     fn mobile_positions(&mut self, ui: &mut Ui) {
-        const H: f32 = 40.0;
+        const H: f32 = 44.0;
         if self.map.is_none() {
             return;
         }
@@ -494,6 +700,13 @@ impl CalcApp {
             .mission
             .launcher
             .map_or_else(|| "NOT SET".to_owned(), |p| self.grid_label(p));
+        let number = self.mission.active + 1;
+        let target_grid = self
+            .mission
+            .active_target()
+            .map_or_else(|| "NOT SET".to_owned(), |t| self.grid_label(t.at));
+        let gap = ui.spacing().item_spacing.x;
+        let btn_w = ((ui.available_width() - gap * 3.0 - 54.0) * 0.5).max(96.0);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("YOU")
@@ -502,28 +715,14 @@ impl CalcApp {
                     .color(colours.friendly),
             );
             if ui
-                .add(
-                    Button::new(RichText::new(format!("{launcher_grid}  PICK")).monospace())
-                        .min_size(vec2(132.0, H)),
-                )
+                .add(theme::action(
+                    &format!("{launcher_grid} PICK"),
+                    vec2(btn_w, H),
+                ))
                 .clicked()
             {
                 self.open_grid_picker(PickerTarget::Launcher);
             }
-        });
-        if let (Some(spot), Some(map)) = (self.mission.launcher, &self.map) {
-            let ground = map.ground.elevation_at(spot.x, spot.y);
-            ui.push_id("mobile-shooter-height", |ui| {
-                mobile_height_row(ui, ground, &mut self.mission.launcher_offset_m, colours.muted);
-            });
-        }
-
-        let number = self.mission.active + 1;
-        let target_grid = self
-            .mission
-            .active_target()
-            .map_or_else(|| "NOT SET".to_owned(), |t| self.grid_label(t.at));
-        ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("T{number}"))
                     .family(semibold_family())
@@ -531,26 +730,19 @@ impl CalcApp {
                     .color(colours.danger),
             );
             if ui
-                .add(
-                    Button::new(RichText::new(format!("{target_grid}  PICK")).monospace())
-                        .min_size(vec2(132.0, H)),
-                )
+                .add(theme::action(
+                    &format!("{target_grid} PICK"),
+                    vec2(btn_w, H),
+                ))
                 .clicked()
             {
                 self.open_grid_picker(PickerTarget::Target);
             }
         });
-        if let (Some(target), Some(map)) = (self.mission.targets.get_mut(self.mission.active), &self.map)
-        {
-            let ground = map.ground.elevation_at(target.at.x, target.at.y);
-            ui.push_id("mobile-target-height", |ui| {
-                mobile_height_row(ui, ground, &mut target.offset_m, colours.muted);
-            });
-        }
     }
 
     fn mobile_targets(&mut self, ui: &mut Ui, shots: &[Shot]) {
-        const H: f32 = 40.0;
+        const H: f32 = 44.0;
         let colours = theme::palette(self.settings.dark);
         theme::section_header(ui, "FIRE MISSION", colours);
         ui.horizontal(|ui| {
@@ -575,27 +767,45 @@ impl CalcApp {
             }
         });
         if self.mission.targets.is_empty() {
-            ui.weak("Use SET TARGET or KEYPAD to designate a target.");
+            ui.weak("Use TARGET or KEYPAD to designate a target");
             return;
         }
         let weapon = self.weapon().clone();
         let (mut select, mut remove) = (None, None);
         for (index, target) in self.mission.targets.iter().enumerate() {
+            let code = target.code(index + 1);
             let grid = self.grid_label(target.at);
-            let line = summary(&target.code(index + 1), &grid, &weapon, shots.get(index));
-            ui.horizontal(|ui| {
-                let active = index == self.mission.active;
-                let row_w = (ui.available_width() - 48.0).max(140.0);
-                if ui
-                    .add(theme::mono_tile(active, line, 13.5, colours, vec2(row_w, H)).truncate())
+            let (az, elev, alert) = mission_row_cells(&weapon, shots.get(index));
+            // Place `×` first in right_to_left so the row takes strictly remaining width
+            // and never widens the parent panel/scroll area.
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), H),
+                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                |ui| {
+                    if ui.add(theme::action("×", vec2(44.0, H))).clicked() {
+                        remove = Some(index);
+                    }
+                    let active = index == self.mission.active;
+                    let row_w = ui.available_width().max(120.0);
+                    if fire_mission_row(
+                        ui,
+                        MissionRow {
+                            active,
+                            code: &code,
+                            grid: &grid,
+                            az,
+                            elev,
+                            alert,
+                        },
+                        colours,
+                        vec2(row_w, H),
+                    )
                     .clicked()
-                {
-                    select = Some(index);
-                }
-                if ui.add(theme::action("×", vec2(40.0, H))).clicked() {
-                    remove = Some(index);
-                }
-            });
+                    {
+                        select = Some(index);
+                    }
+                },
+            );
         }
         if let Some(index) = select {
             self.mission.active = index;
@@ -607,31 +817,73 @@ impl CalcApp {
     }
 
     fn mobile_display_options(&mut self, ui: &mut Ui) {
-        const H: f32 = 40.0;
+        const H: f32 = 44.0;
         let colours = theme::palette(self.settings.dark);
         theme::section_header(ui, "DISPLAY", colours);
-        ui.horizontal_wrapped(|ui| {
-            let mut toggle = |value: &mut bool, label: &str| {
-                if ui.add(theme::tile(*value, label, colours, vec2(68.0, H))).clicked() {
-                    *value = !*value;
+        let col_w = ((ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0).max(88.0);
+        let s = &mut self.settings;
+        let rows: [[(&str, &mut bool); 3]; 3] = [
+            [
+                ("GRID", &mut s.grid),
+                ("LABELS", &mut s.grid_labels),
+                ("DOD", &mut s.dod),
+            ],
+            [
+                ("STATIC", &mut s.emplacements),
+                ("FIRE FROM", &mut s.park_ring),
+                ("CONTOURS", &mut s.contours),
+            ],
+            [
+                ("RINGS", &mut s.rings),
+                ("SPREAD", &mut s.dispersion),
+                ("DARK", &mut s.dark),
+            ],
+        ];
+        for row in rows {
+            ui.horizontal(|ui| {
+                for (label, value) in row {
+                    if theme::toggle_tile(ui, *value, label, colours, vec2(col_w, H)).clicked() {
+                        *value = !*value;
+                    }
                 }
-            };
-            toggle(&mut self.settings.grid, "GRID");
-            toggle(&mut self.settings.grid_labels, "LABELS");
-            toggle(&mut self.settings.dod, "DOD");
-            toggle(&mut self.settings.emplacements, "STATIC");
-            toggle(&mut self.settings.park_ring, "PARK RING");
-            toggle(&mut self.settings.contours, "CONTOURS");
-            toggle(&mut self.settings.rings, "RINGS");
-            toggle(&mut self.settings.dispersion, "SPREAD");
-            toggle(&mut self.settings.dark, "DARK");
-        });
+            });
+        }
         if self.settings.contours {
             ui.add(
-                Slider::new(&mut self.settings.contour_opacity, 0.2..=1.0)
+                Slider::new(&mut self.settings.contour_opacity, 0.15..=1.0)
                     .text("contour strength"),
             );
         }
+        ui.add_space(6.0);
+        theme::section_header(ui, "MORTAR GRAVITY", colours);
+        let half_w = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(88.0);
+        let g = &mut self.settings.mortar_gravity;
+        ui.horizontal(|ui| {
+            if ui
+                .add(theme::tile(
+                    *g == MortarGravity::Project,
+                    "14.86",
+                    colours,
+                    vec2(half_w, H),
+                ))
+                .on_hover_text("As the original web calculator")
+                .clicked()
+            {
+                *g = MortarGravity::Project;
+            }
+            if ui
+                .add(theme::tile(
+                    *g == MortarGravity::Game,
+                    "14.73 TABLE",
+                    colours,
+                    vec2(half_w, H),
+                ))
+                .on_hover_text("Reproduces the game's own M252 range table")
+                .clicked()
+            {
+                *g = MortarGravity::Game;
+            }
+        });
     }
 
     fn notice(&mut self, ui: &mut Ui) {
@@ -650,18 +902,40 @@ impl CalcApp {
 
     fn map_picker(&mut self, ui: &mut Ui) {
         let colours = theme::palette(self.settings.dark);
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
         let now_s = ui.input(|i| i.time);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("MAP")
+                RichText::new(if narrow { "MAP / LAYER" } else { "MAP" })
                     .family(semibold_family())
                     .size(11.0)
                     .color(colours.muted),
             );
+            if narrow {
+                if self.loader.is_loading() {
+                    ui.spinner();
+                } else if let Some(map) = &self.map {
+                    ui.label(
+                        RichText::new(format!("{:.0} M", map.info.size))
+                            .monospace()
+                            .size(11.5)
+                            .color(colours.muted),
+                    );
+                }
+            }
             ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
+                if !narrow
+                    && ui
+                        .add(theme::action("HIDE", vec2(44.0, 20.0)))
+                        .on_hover_text("Collapse map and weapon controls to one line")
+                        .clicked()
+                {
+                    self.inputs.map_weapon_collapsed = true;
+                }
                 let label = if self.prspy.in_flight { "SYNC..." } else { "LIVE" };
+                let live_h = if narrow { 32.0 } else { 20.0 };
                 if ui
-                    .add(theme::tile(self.prspy.open, label, colours, vec2(52.0, 20.0)))
+                    .add(theme::tile(self.prspy.open, label, colours, vec2(52.0, live_h)))
                     .on_hover_text("Fetch active PR:BF2 servers from PRSPY and sync map + layer")
                     .clicked()
                 {
@@ -672,20 +946,124 @@ impl CalcApp {
                 }
             });
         });
-        ui.separator();
         if self.prspy.open {
             self.prspy_drawer(ui, now_s);
         }
         let current = self.settings.map.clone().unwrap_or_default();
-        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
         let safe_insets = self.safe_insets();
         let mut chosen = None;
-        ui.horizontal(|ui| {
-            let title = if current.is_empty() {
-                "NONE".to_owned()
+        let title = if current.is_empty() {
+            "NONE".to_owned()
+        } else {
+            pretty_name(&current)
+        };
+        if narrow {
+            let map_has_layers = self
+                .map
+                .as_ref()
+                .is_some_and(|m| !self.dod.layers_for(&m.name).is_empty());
+            let gap = ui.spacing().item_spacing.x;
+            let avail_w = ui.available_width();
+            let map_w = if map_has_layers {
+                ((avail_w - gap) * 0.5).max(80.0)
             } else {
-                pretty_name(&current)
+                avail_w.max(80.0)
             };
+            let mut picked_layer = None;
+            ui.horizontal(|ui| {
+                let filter_text = &mut self.inputs.map_filter;
+                let maps = &self.maps;
+                safe_combo(
+                    ui,
+                    "map",
+                    SafeCombo {
+                        selected_text: &title,
+                        button_width: map_w,
+                        popup_width: 280.0,
+                        max_height: 420.0,
+                        close_behavior: PopupCloseBehavior::CloseOnClickOutside,
+                        safe_insets,
+                        colours,
+                        narrow,
+                    },
+                    &mut self.open_popup_rect,
+                    |ui| {
+                        let filter = TextEdit::singleline(filter_text)
+                            .hint_text("Filter maps...")
+                            .desired_width(f32::INFINITY);
+                        ui.add(filter);
+                        ui.add_space(2.0);
+                        let wanted = filter_text.trim().to_lowercase();
+                        for name in maps {
+                            let title = pretty_name(name);
+                            if title.to_lowercase().contains(&wanted)
+                                && popup_option(ui, *name == current, title, narrow).clicked()
+                            {
+                                chosen = Some(name.clone());
+                                ui.close();
+                            }
+                        }
+                    },
+                );
+                if map_has_layers {
+                    if let Some(map_name) = self.map.as_ref().map(|m| m.name.clone()) {
+                        let layers = self.dod.layers_for(&map_name);
+                        let active = self.dod.layer(&map_name, self.settings.layer.as_deref());
+                        let active_id = active.map(|l| l.id.clone()).unwrap_or_default();
+                        let active_label =
+                            active.map_or_else(|| "NONE".to_owned(), |l| l.label.clone());
+                        let layer_entries: Vec<(String, String)> = layers
+                            .iter()
+                            .map(|layer| {
+                                let text = match (&layer.team1, &layer.team2) {
+                                    (Some(t1), Some(t2)) => format!(
+                                        "{}  ({} vs {})",
+                                        layer.label,
+                                        t1.to_ascii_uppercase(),
+                                        t2.to_ascii_uppercase()
+                                    ),
+                                    _ => layer.label.clone(),
+                                };
+                                (layer.id.clone(), text)
+                            })
+                            .collect();
+                        let layer_w = ((avail_w - gap) * 0.5).max(80.0);
+                        safe_combo(
+                            ui,
+                            "dod-layer",
+                            SafeCombo {
+                                selected_text: &active_label,
+                                button_width: layer_w,
+                                popup_width: 280.0,
+                                max_height: 320.0,
+                                close_behavior: PopupCloseBehavior::CloseOnClick,
+                                safe_insets,
+                                colours,
+                                narrow,
+                            },
+                            &mut self.open_popup_rect,
+                            |ui| {
+                                for (id, text) in &layer_entries {
+                                    if popup_option(ui, *id == active_id, text.as_str(), narrow)
+                                        .clicked()
+                                    {
+                                        picked_layer = Some(id.clone());
+                                    }
+                                }
+                            },
+                        );
+                    }
+                }
+            });
+            if let Some(name) = chosen {
+                self.prspy.synced_label = None;
+                self.pick_map(ui.ctx(), &name);
+            } else if let Some(id) = picked_layer {
+                self.select_layer(&id);
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
             let filter_text = &mut self.inputs.map_filter;
             let maps = &self.maps;
             safe_combo(
@@ -726,7 +1104,7 @@ impl CalcApp {
                 ui.label(
                     RichText::new(format!("{:.0} M", map.info.size))
                         .monospace()
-                        .size(12.5)
+                        .size(12.0)
                         .color(colours.muted),
                 );
             }
@@ -740,6 +1118,8 @@ impl CalcApp {
 
     fn prspy_drawer(&mut self, ui: &mut Ui, now_s: f64) {
         let colours = theme::palette(self.settings.dark);
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let btn_h = if narrow { 44.0 } else { 22.0 };
         let cooldown = self.prspy.cooldown_remaining_s(now_s);
         let mut chosen_server = None;
         let mut sync_top_clicked = false;
@@ -752,7 +1132,7 @@ impl CalcApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui
-                        .add(theme::action("TOP [ENG]", vec2(74.0, 22.0)))
+                        .add(theme::action("TOP [ENG]", vec2(74.0, btn_h)))
                         .on_hover_text("Load the most populated English PvP server")
                         .clicked()
                     {
@@ -760,15 +1140,14 @@ impl CalcApp {
                     }
                     let refresh_label = if self.prspy.in_flight {
                         "..."
-                    } else if cooldown > 0.5 && !self.prspy.servers.is_empty() {
+                    } else if cooldown > 0.5 {
                         "WAIT"
                     } else {
                         "REFRESH"
                     };
-                    let can_refresh =
-                        !self.prspy.in_flight && (self.prspy.servers.is_empty() || cooldown <= 0.0);
+                    let can_refresh = !self.prspy.in_flight && cooldown <= 0.0;
                     if ui
-                        .add_enabled(can_refresh, theme::action(refresh_label, vec2(62.0, 22.0)))
+                        .add_enabled(can_refresh, theme::action(refresh_label, vec2(62.0, btn_h)))
                         .on_hover_text(if cooldown > 0.5 {
                             format!("PRSPY cooldown: {:.0} s", cooldown.ceil())
                         } else {
@@ -793,33 +1172,22 @@ impl CalcApp {
                         ui.label(RichText::new("Fetching PRSPY...").size(11.5).color(colours.muted));
                     });
                 } else {
-                    let top_id = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
-                        .map(|s| s.id.clone());
-                    let ranked: Vec<_> = rank_servers(&self.prspy.servers, self.prspy.include_coop)
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    if ranked.is_empty() {
+                    let rows = self.prspy.display_rows(&self.maps, &self.catalog, &self.dod);
+                    if rows.is_empty() {
                         ui.label(
                             RichText::new("No populated servers matched.")
-                                .size(11.5)
+                                .size(11.0)
                                 .color(colours.muted),
                         );
                     } else {
                         ScrollArea::vertical()
                             .id_salt("prspy-servers")
-                            .max_height(155.0)
+                            .max_height(130.0)
                             .show(ui, |ui| {
-                                for server in &ranked {
-                                    let is_top = top_id.as_deref() == Some(server.id.as_str())
-                                        && is_english_server(server);
-                                    let has_pack = match_map_and_layer(
-                                        server,
-                                        &self.maps,
-                                        &self.catalog,
-                                        &self.dod,
-                                    )
-                                    .is_some();
+                                let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+                                let row_h = if narrow { 44.0 } else { 20.0 };
+                                for row in rows {
+                                    let server = &row.server;
                                     let layer_text = format!(
                                         "{} {}",
                                         server.mode_short(),
@@ -833,27 +1201,60 @@ impl CalcApp {
                                         server.map_name,
                                         layer_text.trim()
                                     );
-                                    let color = if !has_pack {
-                                        colours.muted
-                                    } else if is_top {
-                                        colours.friendly
+                                    if !row.has_pack {
+                                        // Avoid `add_enabled(false, ...)` so egui does not double-fade
+                                        // `colours.muted`; keep `[NO PACK]` pinned right of truncation.
+                                        ui.allocate_ui_with_layout(
+                                            vec2(ui.available_width(), row_h),
+                                            eframe::egui::Layout::right_to_left(
+                                                eframe::egui::Align::Center,
+                                            ),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new("[NO PACK]")
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(colours.muted),
+                                                );
+                                                ui.with_layout(
+                                                    eframe::egui::Layout::left_to_right(
+                                                        eframe::egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.add(
+                                                            eframe::egui::Label::new(
+                                                                RichText::new(row_text)
+                                                                    .monospace()
+                                                                    .size(11.0)
+                                                                    .color(colours.muted),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+                                            },
+                                        );
                                     } else {
-                                        colours.text
-                                    };
-                                    let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
-                                    let row_h = if narrow { 30.0 } else { 20.0 };
-                                    let label = RichText::new(row_text).monospace().size(11.0).color(color);
-                                    if ui
-                                        .add_enabled(
-                                            has_pack,
-                                            eframe::egui::Button::new(label)
-                                                .frame(false)
-                                                .min_size(vec2(ui.available_width(), row_h))
-                                                .truncate(),
-                                        )
-                                        .clicked()
-                                    {
-                                        chosen_server = Some(server.clone());
+                                        let color = if row.is_top {
+                                            colours.friendly
+                                        } else {
+                                            colours.text
+                                        };
+                                        let label = RichText::new(row_text)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(color);
+                                        if ui
+                                            .add(
+                                                eframe::egui::Button::new(label)
+                                                    .frame(false)
+                                                    .min_size(vec2(ui.available_width(), row_h))
+                                                    .truncate(),
+                                            )
+                                            .clicked()
+                                        {
+                                            chosen_server = Some(server.clone());
+                                        }
                                     }
                                 }
                             });
@@ -880,6 +1281,292 @@ impl CalcApp {
         }
     }
 
+    /// Permanent top `MAP LEGEND` dropdown bar for narrow (`< 720 pt`) screens.
+    /// Uses a dedicated `egui::Popup` (not `Role::ComboBox`) so it stays distinct
+    /// from map/layer/weapon combo boxes and gets free tap-outside click-blocking.
+    pub(crate) fn mobile_legend_bar(&mut self, ui: &mut Ui) {
+        const H: f32 = 32.0;
+        let colours = theme::palette(self.settings.dark);
+        let safe_insets = self.safe_insets();
+        let button_id = ui.make_persistent_id("mobile-map-legend");
+        let popup_id = button_id.with("popup");
+        let is_open = Popup::is_id_open(ui.ctx(), popup_id);
+
+        let (summary_text, has_dods, has_emplacements, team1, team2, assets, emplacement_summary) =
+            if let Some(map_name) = self.map.as_ref().map(|m| m.name.clone()) {
+                let active = self.dod.layer(&map_name, self.settings.layer.as_deref());
+                let pretty = pretty_map_name(&map_name);
+                let summary = match active {
+                    Some(layer) => format!("MAP LEGEND · {pretty} · {}", layer.label),
+                    None => format!("MAP LEGEND · {pretty}"),
+                };
+                let (has_dods, emp_summary, t1, t2, assets) = extract_layer_intel(active);
+                (
+                    summary,
+                    has_dods,
+                    !emp_summary.is_empty(),
+                    t1,
+                    t2,
+                    assets,
+                    emp_summary,
+                )
+            } else {
+                (
+                    "MAP LEGEND · NO MAP".to_owned(),
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                )
+            };
+
+        let bar_w = ui.available_width().max(80.0);
+        let (_auto_id, rect) = ui.allocate_space(vec2(bar_w, H));
+        let button_response = ui.interact(rect, button_id, Sense::click());
+        if ui.is_rect_visible(rect) {
+            let highlighted = is_open
+                || button_response.hovered()
+                || button_response.is_pointer_button_down_on();
+            let (fill, stroke, fg) = if highlighted {
+                (
+                    colours.inverted_bg,
+                    Stroke::new(1.0, colours.inverted_bg),
+                    colours.inverted_fg,
+                )
+            } else {
+                (
+                    colours.idle_fill,
+                    Stroke::new(1.0, colours.border),
+                    colours.text,
+                )
+            };
+            let painter = ui.painter();
+            painter.rect(rect, CornerRadius::ZERO, fill, stroke, StrokeKind::Inside);
+            let text_max_w = (rect.width() - 28.0).max(8.0);
+            let galley = painter.layout_no_wrap(
+                summary_text,
+                FontId::proportional(11.5),
+                fg,
+            );
+            let text_clip = Rect::from_min_max(
+                pos2(rect.left() + 8.0, rect.top()),
+                pos2(rect.left() + 8.0 + text_max_w, rect.bottom()),
+            );
+            let text_pos = pos2(
+                rect.left() + 8.0,
+                rect.center().y - galley.size().y * 0.5,
+            );
+            painter.with_clip_rect(text_clip).galley(text_pos, galley, fg);
+
+            let cx = rect.right() - 12.0;
+            let cy = rect.center().y;
+            let tri = if is_open {
+                vec![
+                    pos2(cx - 3.5, cy + 2.0),
+                    pos2(cx + 3.5, cy + 2.0),
+                    pos2(cx, cy - 2.5),
+                ]
+            } else {
+                vec![
+                    pos2(cx - 3.5, cy - 2.0),
+                    pos2(cx + 3.5, cy - 2.0),
+                    pos2(cx, cy + 2.5),
+                ]
+            };
+            painter.add(Shape::convex_polygon(tri, fg, Stroke::NONE));
+        }
+
+        let screen = ui.ctx().content_rect();
+        let safe_bottom = screen.bottom() - safe_insets.bottom - 8.0;
+        let safe_left = screen.left() + safe_insets.left + 8.0;
+        let safe_right = screen.right() - safe_insets.right - 8.0;
+        let safe_max_w = (safe_right - safe_left).max(120.0);
+        let popup_w = bar_w.min(safe_max_w);
+        let scroll_max_h = (safe_bottom - rect.bottom() - 20.0).clamp(60.0, 280.0);
+        let inner_w = (popup_w - 16.0).max(80.0);
+
+        let popup_frame = Frame::NONE
+            .fill(colours.popup_bg)
+            .stroke(Stroke::new(1.0, colours.popup_border))
+            .inner_margin(Margin::same(8))
+            .corner_radius(CornerRadius::ZERO)
+            .shadow(Shadow::NONE);
+
+        let shown = Popup::menu(&button_response)
+            .id(popup_id)
+            .align(RectAlign::BOTTOM_START)
+            .align_alternatives(&[])
+            .gap(2.0)
+            .width(popup_w)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .frame(popup_frame)
+            .show(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ScrollArea::vertical()
+                    .id_salt((popup_id, "scroll"))
+                    .max_height(scroll_max_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if has_dods || has_emplacements {
+                            ui.horizontal(|ui| {
+                                if has_dods
+                                    && theme::toggle_tile(
+                                        ui,
+                                        self.settings.dod,
+                                        "DOD",
+                                        colours,
+                                        vec2(64.0, 36.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings.dod = !self.settings.dod;
+                                }
+                                if has_emplacements
+                                    && theme::toggle_tile(
+                                        ui,
+                                        self.settings.emplacements,
+                                        "STATIC",
+                                        colours,
+                                        vec2(72.0, 36.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings.emplacements = !self.settings.emplacements;
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        if team1.is_some()
+                            || team2.is_some()
+                            || assets.is_some()
+                            || !emplacement_summary.is_empty()
+                        {
+                            self.render_layer_intel(
+                                ui,
+                                has_dods,
+                                team1.as_deref(),
+                                team2.as_deref(),
+                                assets.as_ref(),
+                                &emplacement_summary,
+                                colours,
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("NO LAYER INTEL")
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(colours.muted),
+                            );
+                        }
+                    });
+            });
+
+        if let Some(inner) = shown {
+            self.open_popup_rect = Some(inner.response.rect);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_layer_intel(
+        &self,
+        ui: &mut Ui,
+        has_dods: bool,
+        team1: Option<&str>,
+        team2: Option<&str>,
+        assets: Option<&pr_core::LayerAssets>,
+        emplacement_summary: &[String],
+        colours: &Palette,
+    ) {
+        if team1.is_some() || team2.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(t2) = team2 {
+                    let prefix = if self.settings.dod && has_dods {
+                        "BLUE DOD: "
+                    } else {
+                        "BLUE: "
+                    };
+                    ui.label(
+                        RichText::new(format!("{prefix}{}", t2.to_ascii_uppercase()))
+                            .family(semibold_family())
+                            .size(10.0)
+                            .color(colours.friendly),
+                    );
+                }
+                if let Some(t1) = team1 {
+                    let prefix = if self.settings.dod && has_dods {
+                        "RED DOD: "
+                    } else {
+                        "RED: "
+                    };
+                    ui.label(
+                        RichText::new(format!("{prefix}{}", t1.to_ascii_uppercase()))
+                            .family(semibold_family())
+                            .size(10.0)
+                            .color(colours.danger),
+                    );
+                }
+            });
+        }
+        if let Some(assets) = assets {
+            let mortar_text = match assets.mortars {
+                MortarStatus::Available => match assets.mortar_note.as_deref() {
+                    Some(note) => format!("MORTARS: {}", note.to_ascii_uppercase()),
+                    None => "MORTARS OK".to_owned(),
+                },
+                MortarStatus::DisabledByMapSize => "NO MORTARS (<2KM)".to_owned(),
+                MortarStatus::DisabledByLayerConfig => match assets.mortar_note.as_deref() {
+                    Some(note) => format!("NO MORTARS ({})", note.to_ascii_uppercase()),
+                    None => "NO MORTARS".to_owned(),
+                },
+                MortarStatus::NoLogistics => "NO MORTARS (NO LOGI)".to_owned(),
+                MortarStatus::Unknown => String::new(),
+            };
+            let vehicles_text: Vec<String> = assets
+                .vehicles
+                .iter()
+                .map(|spawn| {
+                    let short = self
+                        .weapons
+                        .by_id(&spawn.weapon_id)
+                        .map_or(spawn.weapon_id.as_str(), |w| w.name.as_str());
+                    format!("{short} ×{}", spawn.count).to_ascii_uppercase()
+                })
+                .collect();
+            if !mortar_text.is_empty() || !vehicles_text.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    if !mortar_text.is_empty() {
+                        let color = if assets.mortars == MortarStatus::Available {
+                            colours.muted
+                        } else {
+                            colours.danger
+                        };
+                        ui.label(RichText::new(&mortar_text).monospace().size(10.5).color(color));
+                    }
+                    if !vehicles_text.is_empty() {
+                        let sep = if mortar_text.is_empty() { "" } else { "·  " };
+                        ui.label(
+                            RichText::new(format!("{sep}{}", vehicles_text.join("  ·  ")))
+                                .monospace()
+                                .size(10.0)
+                                .color(colours.text),
+                        );
+                    }
+                });
+            }
+            if !emplacement_summary.is_empty() {
+                ui.label(
+                    RichText::new(format!("STATIC: {}", emplacement_summary.join(" · ")))
+                        .monospace()
+                        .size(10.0)
+                        .color(colours.friendly),
+                );
+            }
+        }
+    }
+
     fn layer_picker(&mut self, ui: &mut Ui) {
         let Some(map_name) = self.map.as_ref().map(|m| m.name.clone()) else {
             return;
@@ -891,23 +1578,8 @@ impl CalcApp {
         let active = self.dod.layer(&map_name, self.settings.layer.as_deref());
         let active_id = active.map(|l| l.id.clone()).unwrap_or_default();
         let active_label = active.map_or_else(|| "NONE".to_owned(), |l| l.label.clone());
-        let has_dods = active.is_some_and(pr_core::DodLayer::has_dods);
-        let emplacement_summary: Vec<String> = active.map_or_else(Vec::new, |layer| {
-            let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-            for emp in &layer.emplacements {
-                *counts
-                    .entry(crate::overlay::short_emplacement_tag(&emp.weapon_id))
-                    .or_insert(0) += 1;
-            }
-            counts
-                .into_iter()
-                .map(|(tag, n)| format!("{tag} ×{n}"))
-                .collect()
-        });
+        let (has_dods, emplacement_summary, team1, team2, assets) = extract_layer_intel(active);
         let has_emplacements = !emplacement_summary.is_empty();
-        let team1 = active.and_then(|l| l.team1.clone());
-        let team2 = active.and_then(|l| l.team2.clone());
-        let assets = active.map(|l| l.assets.clone());
         let colours = theme::palette(self.settings.dark);
         let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
         let safe_insets = self.safe_insets();
@@ -958,117 +1630,41 @@ impl CalcApp {
                 },
             );
             if has_dods
-                && ui
-                    .add(theme::tile(
-                        self.settings.dod,
-                        "DOD",
-                        colours,
-                        vec2(40.0, if narrow { 32.0 } else { 24.0 }),
-                    ))
-                    .on_hover_text("Toggle Dome of Death overlay (D)")
-                    .clicked()
+                && theme::toggle_tile(
+                    ui,
+                    self.settings.dod,
+                    "DOD",
+                    colours,
+                    vec2(40.0, if narrow { 32.0 } else { 24.0 }),
+                )
+                .on_hover_text("Toggle Dome of Death overlay (D)")
+                .clicked()
             {
                 self.settings.dod = !self.settings.dod;
             }
             if has_emplacements
-                && ui
-                    .add(theme::tile(
-                        self.settings.emplacements,
-                        "STATIC",
-                        colours,
-                        vec2(52.0, if narrow { 32.0 } else { 24.0 }),
-                    ))
-                    .on_hover_text("Toggle map-spawned static emplacements (E)")
-                    .clicked()
+                && theme::toggle_tile(
+                    ui,
+                    self.settings.emplacements,
+                    "STATIC",
+                    colours,
+                    vec2(52.0, if narrow { 32.0 } else { 24.0 }),
+                )
+                .on_hover_text("Toggle map-spawned static emplacements (E)")
+                .clicked()
             {
                 self.settings.emplacements = !self.settings.emplacements;
             }
         });
-        if team1.is_some() || team2.is_some() {
-            ui.horizontal_wrapped(|ui| {
-                if let Some(t2) = &team2 {
-                    let prefix = if self.settings.dod && has_dods {
-                        "BLUE DOD: "
-                    } else {
-                        "BLUE: "
-                    };
-                    ui.label(
-                        RichText::new(format!("{prefix}{}", t2.to_ascii_uppercase()))
-                            .family(semibold_family())
-                            .size(10.5)
-                            .color(colours.friendly),
-                    );
-                }
-                if let Some(t1) = &team1 {
-                    let prefix = if self.settings.dod && has_dods {
-                        "RED DOD: "
-                    } else {
-                        "RED: "
-                    };
-                    ui.label(
-                        RichText::new(format!("{prefix}{}", t1.to_ascii_uppercase()))
-                            .family(semibold_family())
-                            .size(10.5)
-                            .color(colours.danger),
-                    );
-                }
-            });
-        }
-        if let Some(assets) = assets {
-            let mortar_text = match assets.mortars {
-                MortarStatus::Available => match assets.mortar_note.as_deref() {
-                    Some(note) => format!("MORTARS: {}", note.to_ascii_uppercase()),
-                    None => "MORTARS OK".to_owned(),
-                },
-                MortarStatus::DisabledByMapSize => "NO MORTARS (<2KM)".to_owned(),
-                MortarStatus::DisabledByLayerConfig => match assets.mortar_note.as_deref() {
-                    Some(note) => format!("NO MORTARS ({})", note.to_ascii_uppercase()),
-                    None => "NO MORTARS".to_owned(),
-                },
-                MortarStatus::NoLogistics => "NO MORTARS (NO LOGI)".to_owned(),
-                MortarStatus::Unknown => String::new(),
-            };
-            let vehicles_text: Vec<String> = assets
-                .vehicles
-                .iter()
-                .map(|spawn| {
-                    let short = self
-                        .weapons
-                        .by_id(&spawn.weapon_id)
-                        .map_or(spawn.weapon_id.as_str(), |w| w.name.as_str());
-                    format!("{short} ×{}", spawn.count).to_ascii_uppercase()
-                })
-                .collect();
-            if !mortar_text.is_empty() || !vehicles_text.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    if !mortar_text.is_empty() {
-                        let color = if assets.mortars == MortarStatus::Available {
-                            colours.muted
-                        } else {
-                            colours.danger
-                        };
-                        ui.label(RichText::new(&mortar_text).monospace().size(10.5).color(color));
-                    }
-                    if !vehicles_text.is_empty() {
-                        let sep = if mortar_text.is_empty() { "" } else { "·  " };
-                        ui.label(
-                            RichText::new(format!("{sep}{}", vehicles_text.join("  ·  ")))
-                                .monospace()
-                                .size(10.5)
-                                .color(colours.text),
-                        );
-                    }
-                });
-            }
-            if !emplacement_summary.is_empty() {
-                ui.label(
-                    RichText::new(format!("STATIC: {}", emplacement_summary.join(" · ")))
-                        .monospace()
-                        .size(10.5)
-                        .color(colours.friendly),
-                );
-            }
-        }
+        self.render_layer_intel(
+            ui,
+            has_dods,
+            team1.as_deref(),
+            team2.as_deref(),
+            assets.as_ref(),
+            &emplacement_summary,
+            colours,
+        );
         if let Some(id) = picked {
             self.select_layer(&id);
         }
@@ -1096,39 +1692,26 @@ impl CalcApp {
         theme::section_header(ui, "BALLISTICS", colours);
         let current = self.weapon().clone();
         let mut category = current.category;
-        ui.horizontal_wrapped(|ui| {
-            for (value, label) in CATEGORIES {
-                let upper = label.to_ascii_uppercase();
-                let width = match value {
-                    WeaponCategory::Grenadier => 64.0,
-                    WeaponCategory::Vehicle => 48.0,
-                    WeaponCategory::Mortar => 46.0,
-                    WeaponCategory::Rocket => 46.0,
-                    WeaponCategory::Atgm => 38.0,
-                    WeaponCategory::Emplacement => 46.0,
-                };
-                if ui
-                    .add(theme::tile(category == value, &upper, colours, vec2(width, 26.0)))
-                    .clicked()
-                {
-                    category = value;
+        let col_w = ((ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0).max(76.0);
+        for row in CATEGORIES.chunks(3) {
+            ui.horizontal(|ui| {
+                for &(value, label) in row {
+                    let upper = label.to_ascii_uppercase();
+                    if ui
+                        .add(theme::tile(category == value, &upper, colours, vec2(col_w, 26.0)))
+                        .clicked()
+                    {
+                        category = value;
+                    }
                 }
-            }
-        });
+            });
+        }
         if category != current.category {
             self.choose_category(category);
             return;
         }
         self.weapon_list(ui, &current);
         ui.checkbox(&mut self.settings.all_factions, "All factions' weapons");
-        if let WeaponAvailability::Unavailable { reason, .. } = self.active_weapon_availability() {
-            ui.label(
-                RichText::new(reason)
-                    .family(semibold_family())
-                    .size(11.0)
-                    .color(colours.danger),
-            );
-        }
         let gravity = self.setup().base_gravity();
         if let Some((near, far)) = range_envelope(&current, gravity) {
             let specs = if current.is_guided() {
@@ -1288,14 +1871,16 @@ impl CalcApp {
                         .size(11.0)
                         .color(colours.muted),
                 );
+                let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+                let tile_h = if narrow { 36.0 } else { 24.0 };
                 if ui
-                    .add(theme::tile(arc == ArcMode::Low, "LOW", colours, vec2(52.0, 24.0)))
+                    .add(theme::tile(arc == ArcMode::Low, "LOW", colours, vec2(52.0, tile_h)))
                     .clicked()
                 {
                     arc = ArcMode::Low;
                 }
                 if ui
-                    .add(theme::tile(arc == ArcMode::High, "HIGH", colours, vec2(52.0, 24.0)))
+                    .add(theme::tile(arc == ArcMode::High, "HIGH", colours, vec2(52.0, tile_h)))
                     .clicked()
                 {
                     arc = ArcMode::High;
@@ -1305,7 +1890,8 @@ impl CalcApp {
                 self.settings.arc = Some(arc);
             }
         }
-        if current.category == WeaponCategory::Mortar {
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        if current.category == WeaponCategory::Mortar && !narrow {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("GRAVITY")
@@ -1353,15 +1939,15 @@ impl CalcApp {
             let steps = current.zero_steps();
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(theme::tile(
-                        self.settings.park_ring,
-                        "PARK RING",
-                        colours,
-                        vec2(76.0, h),
-                    ))
-                    .on_hover_text("Reverse-solve parking contour around T1 at locked angle (P)")
-                    .clicked()
+                if theme::toggle_tile(
+                    ui,
+                    self.settings.park_ring,
+                    "FIRE FROM",
+                    colours,
+                    vec2(76.0, h),
+                )
+                .on_hover_text("Reverse-solve parking contour around T1 at locked angle (P)")
+                .clicked()
                 {
                     self.settings.park_ring = !self.settings.park_ring;
                 }
@@ -1417,8 +2003,7 @@ impl CalcApp {
                     }
                     if current.follows_chassis() {
                         let slope_on = self.park_ring_include_slope();
-                        if ui
-                            .add(theme::tile(slope_on, "SLOPE", colours, vec2(54.0, h)))
+                        if theme::toggle_tile(ui, slope_on, "SLOPE", colours, vec2(54.0, h))
                             .on_hover_text(
                                 "Include chassis ground pitch along P -> T1 (turn off for flat roads)",
                             )
@@ -1441,7 +2026,7 @@ impl CalcApp {
         ui.label(
             RichText::new("YOU  (SHOOTER)")
                 .family(semibold_family())
-                .size(11.5)
+                .size(11.0)
                 .color(colours.friendly),
         );
         let safe_insets = self.safe_insets();
@@ -1473,7 +2058,7 @@ impl CalcApp {
         ui.label(
             RichText::new(format!("TARGET T{number}"))
                 .family(semibold_family())
-                .size(11.5)
+                .size(11.0)
                 .color(colours.danger),
         );
         let target = self.mission.active_target().map(|t| t.at);
@@ -1512,7 +2097,7 @@ impl CalcApp {
         if self.mission.launcher.is_none() || self.mission.active_target().is_none() {
             return;
         }
-        let h = if touch { 36.0 } else { 22.0 };
+        let h = if touch { 44.0 } else { 22.0 };
         let w = if touch { 68.0 } else { 58.0 };
         let colours = theme::palette(self.settings.dark);
         ui.add_space(4.0);
@@ -1548,7 +2133,7 @@ impl CalcApp {
         let Some(current_tag) = self.mission.active_target().map(|t| t.tag) else {
             return;
         };
-        let h = if touch { 36.0 } else { 22.0 };
+        let h = if touch { 44.0 } else { 22.0 };
         let w = if touch { 50.0 } else { 42.0 };
         let colours = theme::palette(self.settings.dark);
         ui.add_space(4.0);
@@ -1608,39 +2193,58 @@ impl CalcApp {
 
     fn target_list(&mut self, ui: &mut Ui, shots: &[Shot]) {
         let colours = theme::palette(self.settings.dark);
-        ui.horizontal(|ui| {
-            theme::section_header(ui, "FIRE MISSION", colours);
-            if !self.mission.targets.is_empty()
-                && ui.add(theme::action("CLEAR ALL", vec2(68.0, 22.0))).clicked()
-            {
-                self.mission.clear_targets();
-            }
-        });
+        theme::section_header(ui, "FIRE MISSION", colours);
         if self.mission.targets.is_empty() {
-            ui.weak("Click map to designate target. Ctrl+click adds more.");
+            ui.weak("Click map to designate target · Ctrl+click adds more");
             return;
         }
+        ui.with_layout(
+            eframe::egui::Layout::right_to_left(eframe::egui::Align::TOP),
+            |ui| {
+                if ui.add(theme::action("CLEAR ALL", vec2(68.0, 22.0))).clicked() {
+                    self.mission.clear_targets();
+                }
+            },
+        );
         let weapon = self.weapon().clone();
         let (mut select, mut remove) = (None, None);
         for (index, target) in self.mission.targets.iter().enumerate() {
+            let code = target.code(index + 1);
             let grid = self.grid_label(target.at);
-            let line = summary(&target.code(index + 1), &grid, &weapon, shots.get(index));
-            ui.horizontal(|ui| {
-                let active = index == self.mission.active;
-                if ui
-                    .add(theme::mono_tile(active, line, 13.0, colours, vec2(220.0, 24.0)))
+            let (az, elev, alert) = mission_row_cells(&weapon, shots.get(index));
+            // Place `×` first in right_to_left so padded button width never widens Panel::right.
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 24.0),
+                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                |ui| {
+                    if ui
+                        .add(theme::action("×", vec2(22.0, 22.0)))
+                        .on_hover_text("Remove (Delete)")
+                        .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                    let active = index == self.mission.active;
+                    let row_w = ui.available_width().max(120.0);
+                    if fire_mission_row(
+                        ui,
+                        MissionRow {
+                            active,
+                            code: &code,
+                            grid: &grid,
+                            az,
+                            elev,
+                            alert,
+                        },
+                        colours,
+                        vec2(row_w, 24.0),
+                    )
                     .clicked()
-                {
-                    select = Some(index);
-                }
-                if ui
-                    .add(theme::action("×", vec2(22.0, 22.0)))
-                    .on_hover_text("Remove (Delete)")
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
-            });
+                    {
+                        select = Some(index);
+                    }
+                },
+            );
         }
         if let Some(index) = select {
             self.mission.active = index;
@@ -1657,18 +2261,20 @@ impl CalcApp {
             return;
         }
         let splash_m = self.weapon().splash_m;
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let btn_h = if narrow { 44.0 } else { 24.0 };
         ui.horizontal_wrapped(|ui| {
             ui.add(DragValue::new(&mut self.inputs.line_rounds).range(2..=MAX_TARGETS));
             let label = format!("BARRAGE T1–T{count}");
             if ui
-                .add(theme::action(&label, vec2(118.0, 24.0)))
+                .add(theme::action(&label, vec2(118.0, btn_h)))
                 .on_hover_text("Evenly spaced rounds between T1 and last target")
                 .clicked()
             {
                 self.mission.line(self.inputs.line_rounds);
             }
             if ui
-                .add(theme::action("AUTO SHEAF", vec2(84.0, 24.0)))
+                .add(theme::action("AUTO SHEAF", vec2(84.0, btn_h)))
                 .on_hover_text(format!("Space rounds by splash radius ({splash_m:.0} m)"))
                 .clicked()
             {
@@ -1681,7 +2287,7 @@ impl CalcApp {
         CollapsingHeader::new(
             RichText::new("DISPLAY")
                 .family(semibold_family())
-                .size(11.5),
+                .size(11.0),
         )
         .show(ui, |ui| {
             ui.checkbox(&mut self.settings.dod, "Dome of Death zones (D)");
@@ -1698,7 +2304,7 @@ impl CalcApp {
             );
             ui.checkbox(&mut self.settings.dark, "Dark smoked-glass theme");
             ui.add(
-                Slider::new(&mut self.settings.contour_opacity, 0.2..=1.0)
+                Slider::new(&mut self.settings.contour_opacity, 0.15..=1.0)
                     .text("contour strength"),
             );
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -1709,19 +2315,86 @@ impl CalcApp {
                 self.send_window_level(ui.ctx());
             }
         });
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
-        if ui
-            .add(theme::action("COMPACT VIEW", vec2(114.0, 26.0)))
-            .on_hover_text("Floating HUD over the game with numbers only")
-            .clicked()
-        {
-            self.set_compact(ui.ctx(), true);
-        }
-        ui.weak(
-            "Shift+click: shooter/snap · Ctrl+click: add · Right-click: remove · \
-             F fit · G grid · L labels · D dod · E static · P park ring · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
-        );
+        let colours = theme::palette(self.settings.dark);
+        ui.horizontal(|ui| {
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            if ui
+                .add(theme::action("COMPACT VIEW", vec2(114.0, 26.0)))
+                .on_hover_text("Floating HUD over the game with numbers only")
+                .clicked()
+            {
+                self.set_compact(ui.ctx(), true);
+            }
+            let keys_resp = ui.add(theme::action("KEYS (?)", vec2(74.0, 26.0)));
+            let popup_frame = Frame::NONE
+                .fill(colours.popup_bg)
+                .stroke(Stroke::new(1.0, colours.popup_border))
+                .inner_margin(Margin::same(8))
+                .corner_radius(CornerRadius::ZERO)
+                .shadow(Shadow::NONE);
+            Popup::menu(&keys_resp)
+                .align(RectAlign::TOP_END)
+                .gap(4.0)
+                .width(264.0)
+                .frame(popup_frame)
+                .show(|ui| {
+                    const SHORTCUTS: [(&str, &str); 14] = [
+                        ("Shift+Click", "Shooter / snap"),
+                        ("Ctrl+Click", "Add target"),
+                        ("Right-Click", "Remove target"),
+                        ("F", "Fit map"),
+                        ("G", "Grid lines"),
+                        ("L", "Grid labels"),
+                        ("D", "DOD zones"),
+                        ("E", "Static guns"),
+                        ("P", "Fire-from ring"),
+                        ("C", "Contours"),
+                        ("R", "Reticle drop"),
+                        ("1–9 / [ ]", "Select target"),
+                        ("Del / Backspace", "Remove active"),
+                        ("Ctrl+C", "Copy call"),
+                    ];
+                    eframe::egui::Grid::new("shortcuts-grid")
+                        .num_columns(2)
+                        .spacing(vec2(10.0, 4.0))
+                        .show(ui, |ui| {
+                            for (key, desc) in SHORTCUTS {
+                                theme::keycap(ui, key, colours);
+                                ui.label(RichText::new(desc).size(11.0).color(colours.text));
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
     }
+}
+
+fn extract_layer_intel(
+    active: Option<&pr_core::DodLayer>,
+) -> (
+    bool,
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+    Option<pr_core::LayerAssets>,
+) {
+    let has_dods = active.is_some_and(pr_core::DodLayer::has_dods);
+    let emplacement_summary: Vec<String> = active.map_or_else(Vec::new, |layer| {
+        let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+        for emp in &layer.emplacements {
+            *counts
+                .entry(crate::overlay::short_emplacement_tag(&emp.weapon_id))
+                .or_insert(0) += 1;
+        }
+        counts
+            .into_iter()
+            .map(|(tag, n)| format!("{tag} ×{n}"))
+            .collect()
+    });
+    let team1 = active.and_then(|l| l.team1.clone());
+    let team2 = active.and_then(|l| l.team2.clone());
+    let assets = active.map(|l| l.assets.clone());
+    (has_dods, emplacement_summary, team1, team2, assets)
 }
 
 fn mobile_height_row(
@@ -1730,12 +2403,12 @@ fn mobile_height_row(
     offset_m: &mut f64,
     muted: eframe::egui::Color32,
 ) {
-    const H: f32 = 40.0;
-    ui.horizontal(|ui| {
+    const H: f32 = 44.0;
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(format!("GND {ground_m:.1} M +"))
                 .monospace()
-                .size(12.5)
+                .size(12.0)
                 .color(muted),
         );
         ui.add(
@@ -1745,10 +2418,10 @@ fn mobile_height_row(
                 .suffix(" m"),
         );
         if ui.add(theme::action("+FLOOR", vec2(62.0, H))).clicked() {
-            *offset_m += FLOOR_M;
+            *offset_m = (*offset_m + FLOOR_M).clamp(-30.0, 150.0);
         }
         if ui.add(theme::action("-FLOOR", vec2(62.0, H))).clicked() {
-            *offset_m -= FLOOR_M;
+            *offset_m = (*offset_m - FLOOR_M).clamp(-30.0, 150.0);
         }
     });
 }

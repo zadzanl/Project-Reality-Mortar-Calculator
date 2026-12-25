@@ -120,17 +120,35 @@ impl GridPicker {
             None => format!("{col}{row}-{kp}"),
         }
     }
+
+    /// Preferred vertical height (points) for the current picker step, derived from
+    /// `TOUCH_H`, row counts, and whether the optional `SUB-KP` row is visible.
+    pub(crate) fn preferred_height(&self) -> f32 {
+        let grid_rows: f32 = match self.step {
+            PickerStep::Column | PickerStep::Row => 3.0,
+            PickerStep::Keypad => {
+                if self.keypad.is_some() {
+                    4.0
+                } else {
+                    3.0
+                }
+            }
+        };
+        // Header + step tabs + grid rows + vertical spacing.
+        (2.0 + grid_rows) * TOUCH_H + (1.0 + grid_rows) * 4.0 + 16.0
+    }
 }
 
 /// Real PR numpad layout: 7-8-9 on top, 1-2-3 on bottom.
 const NUMPAD_ROWS: [[u8; 3]; 3] = [[7, 8, 9], [4, 5, 6], [1, 2, 3]];
 
-const TOUCH_H: f32 = 42.0;
+const TOUCH_H: f32 = 44.0;
 
 impl CalcApp {
     pub(crate) fn open_grid_picker(&mut self, target: PickerTarget) {
         let current = self.grid_for_picker(target);
         self.keypad.open_for(target, current);
+        self.mobile_tab = Some(crate::app::MobileTab::Keypad);
     }
 
     fn grid_for_picker(&self, target: PickerTarget) -> Option<GridRef> {
@@ -199,7 +217,7 @@ impl CalcApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(theme::action("DONE", vec2(58.0, TOUCH_H))).clicked() {
-                    self.keypad.close();
+                    self.close_grid_picker();
                 }
             });
         });

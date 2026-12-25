@@ -53,12 +53,14 @@ Fitted against:
 
 ## Weapons present in the game
 
-34 entries: four mortars (M252, PP-87, 2B14-1, insurgent), 21 grenade
-launchers and rifle grenades across the factions, and these mounts:
+`data/weapons.toml` holds **70** PR:BF2 v1.9.0.1 entries across **6** categories:
 
-AAVP-7A1 Mk 19, BMP-2M AG-30, Fennek 40 mm GMG, HMMWV Mk 19 (open and
-up-armoured), Land Rover GMG, RIB boat Mk 19, Stryker ICV Mk 19 and the UB-32
-rocket technical.
+- **4 mortars:** M252, PP-87, 2B14-1 Podnos, insurgent.
+- **21 grenade launchers and rifle grenades** across factions (17 with `.tweak`/`.baf` sight marks, 4 fixed-sight).
+- **8 vehicle AGL/GMG mounts:** AAVP-7A1 Mk 19, BMP-2M AG-30, Fennek 40 mm GMG, HMMWV Mk 19 (open and up-armoured), Land Rover GMG, RIB boat Mk 19, and Stryker ICV Mk 19.
+- **1 rocket technical:** UB-32-57 mm.
+- **8 SACLOS ATGMs:** TOW, Kornet, MILAN, HJ-8, Konkurs, Shturm, Malyutka, HJ-73C.
+- **28 static emplacement profiles** (14 dual-ammo pairs + 14 single-ammo guns/HMGs; see [EMPLACEMENTS_AUDIT.md](EMPLACEMENTS_AUDIT.md)).
 
 Not found in this version: M320, wz. 74 Pallad, BM-21 Grad.
 
@@ -75,6 +77,5 @@ A faction or vehicle is counted only if a map's game-mode layer spawns it
 - **Height:** `raw / 65535 * height_scale`; row 0 of the raw file is the south
   edge. Water raises anything below it to the water surface.
 - **Excluded:** `the_falklands` (its play area runs far past the map square).
-- **Stale in the repository:** `processed_maps/operation_thunder` differs from
-  the installed game; `pack-maps --game` takes the game's heightmap.
-- `processed_maps/andromeda` is no longer in the game and is not packed.
+- **Layer data (`data/dod_layers.bin`, 66,181 B):** covers **82** of the 84 maps in `data/maps.toml` (**727** layers, **1,293** static emplacement pins). GunGame-only `deagle5` and `shipment` have no non-GunGame/Tutorial layers.
+- **Legacy `processed_maps/`:** not tracked or used by the v2.0 build. Where local copies exist, `processed_maps/operation_thunder` differs from the installed game (`pack-maps --game` takes the game's heightmap) and `processed_maps/andromeda` is no longer in the game and is not packed.

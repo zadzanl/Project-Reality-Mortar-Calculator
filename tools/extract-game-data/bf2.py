@@ -61,8 +61,11 @@ class Template:
             return default
         # Distributions look like "CRD_NONE/30/0/0"; the value is the second field.
         if raw.startswith("CRD_"):
-            raw = raw.split("/")[1]
-        match = re.search(r"-?\d+(?:\.\d+)?", raw)
+            parts = raw.split("/")
+            if len(parts) < 2:
+                return default
+            raw = parts[1]
+        match = re.search(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", raw)
         return float(match.group()) if match else default
 
 
@@ -72,11 +75,12 @@ class TemplateDb:
         self.templates: dict[str, Template] = {}
         self._active: Template | None = None
         self._child: list | None = None
+        self._loaded_paths: set[str] = set()
 
     def load_all(self) -> None:
         for suffix in (".con", ".tweak"):
             for path in sorted(self.fs.files):
-                if path.endswith(suffix):
+                if path.endswith(suffix) and path not in self._loaded_paths:
                     self._active = None
                     self._child = None
                     self._run(path, [], 0)
@@ -87,6 +91,8 @@ class TemplateDb:
     def _run(self, path: str, args: list[str], depth: int) -> None:
         if depth > 6:
             return
+        if not args:
+            self._loaded_paths.add(path)
         # Stack of [this_branch_active, any_branch_taken, parent_active].
         stack: list[list[bool]] = []
         in_rem = False

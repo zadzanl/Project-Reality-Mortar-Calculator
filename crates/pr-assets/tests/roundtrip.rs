@@ -24,7 +24,7 @@ fn sample(resolution: usize) -> MapPack {
 #[test]
 fn packing_is_lossless_and_shrinks_terrain() {
     let pack = sample(129);
-    let bytes = pack.encode();
+    let bytes = pack.encode().unwrap();
     assert_eq!(MapPack::decode(&bytes).unwrap(), pack);
     assert!(bytes.len() < 129 * 129 * 2 / 10, "{} bytes", bytes.len());
 }
@@ -45,7 +45,7 @@ fn small_bumps_either_way_do_not_cost_a_second_byte_plane() {
         heights,
         minimap: Vec::new(),
     };
-    let bytes = pack.encode();
+    let bytes = pack.encode().unwrap();
     assert_eq!(MapPack::decode(&bytes).unwrap(), pack);
     // The noise itself is worth about 6200 bytes.
     assert!(bytes.len() < 7000, "{} bytes", bytes.len());
@@ -58,13 +58,13 @@ fn the_largest_possible_jumps_survive() {
         heights: vec![0, 32768, 65535, 32767, 1, 65534, 32769, 0, 65535],
         minimap: Vec::new(),
     };
-    assert_eq!(MapPack::decode(&pack.encode()).unwrap(), pack);
+    assert_eq!(MapPack::decode(&pack.encode().unwrap()).unwrap(), pack);
 }
 
 #[test]
 fn junk_and_cut_off_files_are_errors() {
     assert!(matches!(MapPack::decode(b"PNG something"), Err(PackError::NotAPack)));
-    let bytes = sample(33).encode();
+    let bytes = sample(33).encode().unwrap();
     for cut in [10, 20, bytes.len() - 3] {
         assert!(MapPack::decode(&bytes[..cut]).is_err(), "cut at {cut}");
     }
@@ -79,7 +79,7 @@ fn memory_and_dir_providers_list_and_load_packs() {
     use std::sync::mpsc::channel;
     use pr_assets::{candidate_map_dirs, DirMapProvider, MapProvider, MemoryMapProvider};
 
-    let bytes = sample(17).encode();
+    let bytes = sample(17).encode().unwrap();
     let mut mem = MemoryMapProvider::default();
     mem.insert("korengal", bytes.clone());
     mem.insert("adak", bytes.clone());
@@ -135,6 +135,48 @@ fn manifest_roundtrips_and_sorts_entries() {
     let json = manifest.to_json_pretty().unwrap();
     assert_eq!(MapManifest::from_json(&json).unwrap(), manifest);
     assert!(MapManifest::from_json(r#"{"version": 99, "maps": []}"#).is_err());
+    assert!(MapManifest::from_json(
+        r#"{"version": 1, "maps": [{"id":"../evil","name":"Evil","size":1024,"bytes":10}]}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn encode_and_decode_reject_bad_dimensions_trailing_bytes_and_traversal() {
+    use pr_assets::{is_valid_map_id, DirMapProvider, MapProvider};
+    use std::sync::mpsc::channel;
+
+    // Invalid encode inputs must return Err, never panic.
+    let zero = MapPack {
+        resolution: 0,
+        heights: vec![1, 2],
+        minimap: Vec::new(),
+    };
+    assert!(matches!(zero.encode(), Err(PackError::Corrupt(_))));
+    let mismatch = MapPack {
+        resolution: 4,
+        heights: vec![0; 15],
+        minimap: Vec::new(),
+    };
+    assert!(matches!(mismatch.encode(), Err(PackError::Corrupt(_))));
+
+    // Trailing bytes after heights must be rejected.
+    let mut bytes = sample(17).encode().unwrap();
+    bytes.push(0xAA);
+    assert!(matches!(MapPack::decode(&bytes), Err(PackError::Corrupt(_))));
+
+    // Path traversal map IDs rejected by validator and DirMapProvider.
+    for bad in ["", "../secret", "a/b", "a\\b", "C:foo", "Foo", "foo.prmap"] {
+        assert!(!is_valid_map_id(bad), "expected invalid: {bad:?}");
+    }
+    assert!(is_valid_map_id("muttrah_city_2"));
+    assert!(is_valid_map_id("kashan-desert"));
+
+    let dir_provider = DirMapProvider::new(std::env::temp_dir());
+    assert!(dir_provider.read_pack_sync("../evil").is_err());
+    let (tx, rx) = channel();
+    dir_provider.load_pack("../evil", Box::new(move |r| { let _ = tx.send(r); }));
+    assert!(rx.recv().unwrap().is_err());
 }
 
 #[test]
@@ -383,4 +425,46 @@ fn exhaustive_84_map_layer_and_weapon_sanity_check() {
             );
         }
     }
+}
+
+#[test]
+fn decode_rejects_oversized_image_len_and_manifest_rejects_duplicates() {
+    use pr_assets::{read_file_capped, DirMapProvider, MapManifest, MapProvider, MAX_PACK_BYTES};
+
+    // Craft header with image_len > MAX_IMAGE_LEN (32 MiB) without allocating the payload.
+    let mut header = Vec::new();
+    header.extend_from_slice(b"PRMAP\x01\0\0");
+    header.extend_from_slice(&2u32.to_le_bytes());
+    header.extend_from_slice(&(33u32 * 1024 * 1024).to_le_bytes());
+    header.extend_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(MapPack::decode(&header), Err(PackError::Corrupt(_))));
+
+    // Duplicate IDs in manifest.json must be rejected.
+    let dup = r#"{
+        "version": 1,
+        "maps": [
+            { "id": "adak", "name": "Adak", "size": 4096, "bytes": 100 },
+            { "id": "adak", "name": "Adak Dup", "size": 4096, "bytes": 200 }
+        ]
+    }"#;
+    assert!(MapManifest::from_json(dup).is_err());
+
+    // read_file_capped enforces the byte limit.
+    let tmp = std::env::temp_dir().join(format!("pr_cap_test_{}.bin", std::process::id()));
+    std::fs::write(&tmp, [0u8; 32]).unwrap();
+    assert!(read_file_capped(&tmp, 16).is_err());
+    assert_eq!(read_file_capped(&tmp, 32).unwrap().len(), 32);
+    let _ = std::fs::remove_file(&tmp);
+
+    // DirMapProvider::list_maps ignores filenames that fail is_valid_map_id.
+    let dir = std::env::temp_dir().join(format!("pr_list_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("valid_map.prmap"), b"x").unwrap();
+    std::fs::write(dir.join("BadName.prmap"), b"x").unwrap();
+    std::fs::write(dir.join("has space.prmap"), b"x").unwrap();
+    let list = DirMapProvider::new(dir.clone()).list_maps();
+    assert_eq!(list, vec!["valid_map".to_owned()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = MAX_PACK_BYTES;
 }
