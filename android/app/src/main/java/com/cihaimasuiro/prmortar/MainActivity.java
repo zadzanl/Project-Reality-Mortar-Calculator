@@ -1,4 +1,4 @@
-package com.cihaimasuiro.prfiresupport;
+package com.cihaimasuiro.prmortar;
 
 import android.app.NativeActivity;
 import android.graphics.Insets;
@@ -13,7 +13,7 @@ import android.view.WindowManager;
 
 public class MainActivity extends NativeActivity {
     static {
-        System.loadLibrary("pr_fire_support");
+        System.loadLibrary("pr_mortar");
     }
 
     private static native void nativeSetSafeInsets(int top, int right, int bottom, int left);

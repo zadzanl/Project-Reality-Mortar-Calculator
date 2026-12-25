@@ -1,4 +1,4 @@
-# PR Fire Support
+# PR Mortar Calculator
 
 Ultra-lightweight, offline-first native indirect-fire calculator for **Project Reality: BF2** written in **Rust** (`egui` / `eframe` on `glow`). Ships from a single codebase for **Windows**, **Linux**, **macOS**, **Android (`arm64-v8a`)**, and **Local Web / iOS (Offline WASM PWA)**.
 
@@ -27,7 +27,7 @@ Ultra-lightweight, offline-first native indirect-fire calculator for **Project R
 │   ├── pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, terrain raycast
 │   ├── pr-assets/      # .prmap codec, manifest.json, MapProvider (Desktop / Memory / WASM fetch)
 │   ├── pr-app/         # Shared egui/eframe BF5 HUD (Desktop + Mobile + WASM)
-│   └── pr-android/     # Android NativeActivity cdylib (libpr_fire_support.so) + AssetManager
+│   └── pr-android/     # Android NativeActivity cdylib (libpr_mortar.so) + AssetManager
 ├── tools/
 │   ├── pack-maps/      # Maintainer CLI: extracted maps -> packed_maps/*.prmap + manifest.json
 │   └── extract-game-data/ # Maintainer script extracting weapons.toml & maps.toml from PR:BF2
@@ -42,10 +42,10 @@ Ultra-lightweight, offline-first native indirect-fire calculator for **Project R
 To keep Git clones tiny (a few megabytes), `packed_maps/` is kept out of Git and distributed as `pr-maps-pack.zip` on the `maps-v1.9.0.1` GitHub Release.
 
 - **Users:** Download `pr-maps-pack.zip` from Releases and extract `packed_maps/` next to the binary or into your OS app-data directory:
-  - Windows: `%APPDATA%\pr-fire-support\packed_maps\`
-  - Linux: `~/.local/share/pr-fire-support/packed_maps/`
-  - macOS: `~/Library/Application Support/pr-fire-support/packed_maps/`
-  - Android Lite APK: `Android/data/com.cihaimasuiro.prfiresupport/files/packed_maps/`
+  - Windows: `%APPDATA%\pr-mortar\packed_maps\`
+  - Linux: `~/.local/share/pr-mortar/packed_maps/`
+  - macOS: `~/Library/Application Support/pr-mortar/packed_maps/`
+  - Android Lite APK: `Android/data/com.cihaimasuiro.prmortar/files/packed_maps/`
 - **Maintainers (re-packing future PR map updates):**
   ```sh
   cargo run --release -p pack-maps -- --input <extracted_maps_dir> --out packed_maps
@@ -55,8 +55,8 @@ To keep Git clones tiny (a few megabytes), `packed_maps/` is kept out of Git and
 
 ### Desktop (Windows / Linux / macOS)
 ```sh
-cargo build --release -p pr-app --bin pr-fire-support
-./target/release/pr-fire-support
+cargo build --release -p pr-app --bin pr-mortar
+./target/release/pr-mortar
 ```
 Pass `--maps <DIR>` to override automatic `packed_maps/` discovery.
 
@@ -66,7 +66,7 @@ Requires `rustup target add wasm32-unknown-unknown` and `trunk`:
 cd web
 trunk build --release --public-url ./
 ```
-Place `packed_maps/` inside `web/dist/packed_maps/` and serve `web/dist/` via any static HTTP server (e.g. `python3 -m http.server`). On iOS Safari, choose **Share → Add to Home Screen** for fullscreen offline play. For GitHub Pages, pass `--public-url /<repo-name>/` (CI sets this automatically from the repository name).
+Place `packed_maps/` inside `web/dist/packed_maps/` and serve `web/dist/` via any static HTTP server (e.g. `python3 -m http.server`). On iOS Safari, choose **Share → Add to Home Screen** for fullscreen offline play. For GitHub Pages on this repository, pass `--public-url /Project-Reality-Mortar-Calculator/` (configured automatically in `.github/workflows/build-native.yml`).
 
 ### Android (`arm64-v8a`, 16 KB Aligned)
 Requires Android SDK (`platforms;android-35`, `build-tools;35.0.1`), NDK, JDK 17+, `rustup target add aarch64-linux-android`, and `cargo-ndk`:

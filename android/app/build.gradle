@@ -6,12 +6,12 @@ def appVersionName = project.findProperty("versionName") ?: "0.1.0"
 def appVersionCode = (project.findProperty("versionCode") ?: "1").toInteger()
 
 android {
-    namespace "com.cihaimasuiro.prfiresupport"
+    namespace "com.cihaimasuiro.prmortar"
     compileSdk 35
     buildToolsVersion "35.0.1"
 
     defaultConfig {
-        applicationId "com.cihaimasuiro.prfiresupport"
+        applicationId "com.cihaimasuiro.prmortar"
         minSdk 24
         targetSdk 35
         versionCode appVersionCode

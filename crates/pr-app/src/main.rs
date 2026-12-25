@@ -33,7 +33,7 @@ fn main() -> eframe::Result {
         }
     };
     let mut viewport = ViewportBuilder::default()
-        .with_title("PR Fire Support")
+        .with_title("PR Mortar Calculator")
         .with_inner_size(args.window.unwrap_or([1280.0, 820.0]))
         .with_min_inner_size([360.0, 180.0]);
     if let Some(icon) = load_window_icon() {
@@ -46,7 +46,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "pr-fire-support",
+        "pr-mortar",
         options,
         Box::new(move |creation| Ok(Box::new(CalcApp::new(creation, args)?))),
     )
@@ -67,6 +67,6 @@ mod tests {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     wasm_bindgen_futures::spawn_local(async {
-        pr_app::web::start("pr_fire_support_canvas").await;
+        pr_app::web::start("pr_mortar_canvas").await;
     });
 }

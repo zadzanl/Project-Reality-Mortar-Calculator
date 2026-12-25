@@ -17,7 +17,7 @@ pub const PRSPY_API_URL: &str = "https://servers.realitymod.com/api/ServerInfo";
 pub const FETCH_COOLDOWN_S: f64 = 30.0;
 
 #[cfg(not(target_arch = "wasm32"))]
-const USER_AGENT: &str = "PR-Fire-Support/0.1";
+const USER_AGENT: &str = "PR-Mortar-Calculator/0.1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveServer {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fire::MortarGravity;
 
-pub const STORAGE_KEY: &str = "pr-fire-support-settings";
+pub const STORAGE_KEY: &str = "pr-mortar-settings";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

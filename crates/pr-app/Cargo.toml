@@ -3,13 +3,13 @@ name = "pr-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "PR Fire Support — indirect-fire ballistic calculator for Project Reality: BF2"
+description = "PR Mortar Calculator — indirect-fire ballistic calculator for Project Reality: BF2"
 
 [lib]
 name = "pr_app"
 
 [[bin]]
-name = "pr-fire-support"
+name = "pr-mortar"
 path = "src/main.rs"
 
 [features]

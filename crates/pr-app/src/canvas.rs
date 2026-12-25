@@ -267,11 +267,30 @@ impl CalcApp {
             .canvas
             .view
             .unwrap_or_else(|| MapView::fit(size, rect));
-        let view = Self::zoom(ui, &response, rect, view, size);
-        let view = self.drag(ui, &response, rect, view, size, grab_radius);
+        // If a dropdown popup is open (or was just dismissed by this tap), consume
+        // the pointer interaction without placing/dragging pins or panning underneath.
+        let popup_active = self.popup_was_open || eframe::egui::Popup::is_any_open(ui.ctx());
+        let view = if popup_active {
+            self.canvas.grab = None;
+            view
+        } else {
+            let view = Self::zoom(ui, &response, rect, view, size);
+            let view = self.drag(ui, &response, rect, view, size, grab_radius);
+            self.clicks(ui, &response, rect, view, size, grab_radius);
+            view
+        };
         self.canvas.view = Some(view);
-        self.clicks(ui, &response, rect, view, size, grab_radius);
-        self.paint_map(ui, rect, view, shots, response.hover_pos());
+        self.paint_map(
+            ui,
+            rect,
+            view,
+            shots,
+            if popup_active {
+                None
+            } else {
+                response.hover_pos()
+            },
+        );
     }
 
     fn empty_canvas(&mut self, ui: &mut Ui, rect: Rect) {
@@ -288,7 +307,7 @@ impl CalcApp {
             #[cfg(target_os = "android")]
             {
                 let folder = self.provider.as_deref().map_or_else(
-                    || "Android/data/com.cihaimasuiro.prfiresupport/files/packed_maps".to_owned(),
+                    || "Android/data/com.cihaimasuiro.prmortar/files/packed_maps".to_owned(),
                     pr_assets::MapProvider::describe,
                 );
                 format!(

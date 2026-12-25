@@ -693,3 +693,193 @@ fn lashkar_valley_defaults_to_ins_standard_with_fennek_and_syncs_on_layer_switch
     );
     assert!(app.canvas_rect().is_some());
 }
+
+#[test]
+fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
+    use std::sync::Arc;
+
+    use eframe::egui::Popup;
+    use pr_app::app::SafeInsets;
+    use pr_app::canvas::ClickMode;
+    use pr_assets::MemoryMapProvider;
+
+    let context = Context::default();
+    context.enable_accesskit();
+    let mut app = CalcApp::headless(Args {
+        map: Some("road_to_damascus".to_owned()),
+        ..Args::default()
+    })
+    .expect("app");
+    let catalog = MapCatalog::load_default().expect("maps");
+    let mut mem = MemoryMapProvider::default();
+    for map_id in catalog.maps.keys() {
+        mem.insert(map_id.clone(), Vec::new());
+    }
+    app.set_provider(Arc::new(mem));
+
+    // Use Road to Damascus (10 layers, long names like `COOP 16 (Inf) (FSA vs RU)`).
+    let info = catalog.get("road_to_damascus").expect("road_to_damascus").clone();
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![0; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "road_to_damascus".to_owned(),
+            info,
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+    let insets = SafeInsets {
+        top: 24.0,
+        right: 0.0,
+        bottom: 48.0,
+        left: 0.0,
+    };
+    app.set_safe_insets(insets);
+    app.set_sheet_open(true);
+    app.set_click_mode(ClickMode::Target);
+
+    let mobile_input = |events: Vec<Event>| RawInput {
+        screen_rect: Some(screen),
+        events,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        run(&mut app, &context, mobile_input(Vec::new()));
+    }
+
+    let mut combo_rects: Vec<(&str, Rect)> = Vec::new();
+    let output = context.run_ui(mobile_input(Vec::new()), |ui| app.draw(ui));
+    for (_id, widget) in output
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+    {
+        if widget.role() == eframe::egui::accesskit::Role::ComboBox {
+            if let Some(bounds) = widget.bounds() {
+                let rect = Rect::from_min_max(
+                    Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                    Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+                );
+                let val = widget.value().unwrap_or("");
+                if val.contains("Damascus") {
+                    combo_rects.push(("map", rect));
+                } else if val.contains("AAS") || val.contains("INS") {
+                    combo_rects.push(("layer", rect));
+                } else if val.contains("M252") || val.contains("mortar") {
+                    combo_rects.push(("weapon", rect));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        combo_rects.len(),
+        3,
+        "expected map, layer, and weapon combo boxes on mobile sheet, got: {combo_rects:?}"
+    );
+
+    let safe_top = screen.top() + insets.top;
+    let safe_bottom = screen.bottom() - insets.bottom;
+    let tap = |app: &mut CalcApp, pos: Pos2| {
+        for pressed in [true, false] {
+            run(
+                app,
+                &context,
+                mobile_input(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]),
+            );
+        }
+    };
+
+    // Open each dropdown (MAP with 84 maps, LAYER with 10 layers, WEAPON near bottom of sheet)
+    // and assert strict SafeInsets clearance, horizontal containment, and safe dismiss on map.
+    for (name, btn_rect) in &combo_rects {
+        tap(&mut app, btn_rect.center());
+        // Run one settle frame after initial sizing pass so the final painted popup rect is measured.
+        run(&mut app, &context, mobile_input(Vec::new()));
+        assert!(Popup::is_any_open(&context), "{name} popup should be open");
+        let popup_rect = app
+            .open_popup_rect()
+            .unwrap_or_else(|| panic!("{name} popup rect missing"));
+        assert!(
+            popup_rect.bottom() <= safe_bottom + 0.5,
+            "{name} popup bottom {:.1} overlapped SafeInsets.bottom (limit {:.1}): {popup_rect:?}",
+            popup_rect.bottom(),
+            safe_bottom
+        );
+        assert!(
+            popup_rect.top() >= safe_top - 0.5,
+            "{name} popup top {:.1} overlapped SafeInsets.top (limit {:.1}): {popup_rect:?}",
+            popup_rect.top(),
+            safe_top
+        );
+        assert!(
+            popup_rect.left() >= screen.left() && popup_rect.right() <= screen.right(),
+            "{name} popup clipped horizontally: {popup_rect:?}"
+        );
+        assert!(
+            popup_rect.width() <= screen.width() - 16.0 + 0.5,
+            "{name} popup width {:.1} exceeded screen_rect.width() - 16: {popup_rect:?}",
+            popup_rect.width()
+        );
+
+        // Tapping outside on the map canvas must close the dropdown WITHOUT placing a target pin.
+        let canvas = app.canvas_rect().expect("canvas visible above bottom sheet");
+        let before_targets = app.mission.targets.len();
+        let before_launcher = app.mission.launcher;
+        tap(&mut app, canvas.center());
+        run(&mut app, &context, mobile_input(Vec::new()));
+        assert!(
+            !Popup::is_any_open(&context),
+            "{name} popup should close after tapping outside on map"
+        );
+        assert_eq!(
+            app.mission.targets.len(),
+            before_targets,
+            "dismissing {name} dropdown on map must not place a target pin"
+        );
+        assert_eq!(
+            app.mission.launcher, before_launcher,
+            "dismissing {name} dropdown on map must not move launcher"
+        );
+    }
+
+    // Verify popup window_fill is 100% opaque (alpha 255) so underlying controls never bleed through.
+    assert_eq!(
+        context.global_style().visuals.window_fill.a(),
+        255,
+        "popup window_fill must be 100% opaque"
+    );
+
+    // Also verify the WEAPON dropdown (located low in the sheet where < 130 pt remains
+    // above SafeInsets.bottom) flips cleanly upward rather than colliding with Android nav bars.
+    let weapon_btn = combo_rects
+        .iter()
+        .find(|(name, _)| *name == "weapon")
+        .expect("weapon combo")
+        .1;
+    tap(&mut app, weapon_btn.center());
+    run(&mut app, &context, mobile_input(Vec::new()));
+    let weapon_popup = app.open_popup_rect().expect("weapon popup rect");
+    assert!(
+        weapon_popup.bottom() <= weapon_btn.top() + 1.0,
+        "low-on-sheet weapon popup should flip upward above button: popup={weapon_popup:?}, btn={weapon_btn:?}"
+    );
+    assert!(weapon_popup.bottom() <= safe_bottom + 0.5);
+    assert!(weapon_popup.top() >= safe_top - 0.5);
+    let canvas_center = app.canvas_rect().expect("canvas").center();
+    tap(&mut app, canvas_center);
+    run(&mut app, &context, mobile_input(Vec::new()));
+    assert!(!Popup::is_any_open(&context));
+}

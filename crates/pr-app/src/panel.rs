@@ -1,8 +1,12 @@
 //! BF5 control column and mobile bottom-sheet controls.
 
+use std::hash::Hash;
+
+use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    vec2, Button, CollapsingHeader, ComboBox, DragValue, PopupCloseBehavior, RichText, ScrollArea,
-    Slider, TextEdit, Ui,
+    pos2, vec2, Button, CollapsingHeader, Color32, CornerRadius, DragValue, FontId, Frame, Margin,
+    Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Role, ScrollArea, Sense,
+    Shadow, Shape, Slider, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo,
 };
 use pr_assets::pretty_map_name;
 use pr_core::{
@@ -10,14 +14,14 @@ use pr_core::{
     WeaponAvailability, WeaponCategory, WeaponProfile, GRID_COLUMNS,
 };
 
-use crate::app::CalcApp;
+use crate::app::{CalcApp, SafeInsets, MOBILE_WIDTH};
 use crate::arsenal::{offered_for_layer, CATEGORIES};
 use crate::canvas::ClickMode;
 use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
 use crate::mission::{TargetTag, MAX_TARGETS};
 use crate::prspy::{is_english_server, match_map_and_layer, rank_servers, select_top_english_server};
-use crate::theme::{self, semibold_family};
+use crate::theme::{self, semibold_family, Palette};
 
 /// One building floor (m).
 const FLOOR_M: f64 = 2.5;
@@ -57,8 +61,208 @@ pub(crate) fn pretty_name(map: &str) -> String {
     pretty_map_name(map)
 }
 
+struct SafeCombo<'a> {
+    selected_text: &'a str,
+    button_width: f32,
+    popup_width: f32,
+    max_height: f32,
+    close_behavior: PopupCloseBehavior,
+    safe_insets: SafeInsets,
+    colours: &'a Palette,
+    narrow: bool,
+}
+
+/// Flat BF5 dropdown option row with comfortable mobile touch height and crisp
+/// `#F5F7FA` / `#0A0D11` selected inversion (zero shadow/blur).
+fn popup_option(ui: &mut Ui, selected: bool, label: impl Into<String>, narrow: bool) -> Response {
+    let row_h = if narrow { 34.0 } else { 24.0 };
+    ui.add(
+        Button::selectable(selected, label.into())
+            .min_size(vec2(0.0, row_h))
+            .corner_radius(CornerRadius::ZERO)
+            .truncate(),
+    )
+}
+
+/// Safe-area-aware, 100% opaque BF5 dropdown menu.
+///
+/// Clamps popup height and width strictly inside the usable viewport above
+/// Android/iOS `SafeInsets` (flipping upward cleanly when little room remains
+/// below the button) so dropdown items never slide behind system navigation bars.
+fn safe_combo(
+    ui: &mut Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    spec: SafeCombo<'_>,
+    open_popup_rect: &mut Option<Rect>,
+    menu_contents: impl FnOnce(&mut Ui),
+) {
+    let button_id = ui.make_persistent_id(id_salt);
+    let popup_id = button_id.with("popup");
+    let is_open = Popup::is_id_open(ui.ctx(), popup_id);
+
+    let button_w = spec.button_width.min(ui.available_width().max(32.0));
+    let button_h = if spec.narrow { 32.0 } else { 24.0 };
+    let (_auto_id, rect) = ui.allocate_space(vec2(button_w, button_h));
+    let button_response = ui.interact(rect, button_id, Sense::click());
+    button_response.widget_info(|| {
+        let mut info = WidgetInfo::new(Role::ComboBox);
+        info.enabled = ui.is_enabled();
+        info.current_text_value = Some(spec.selected_text.to_owned());
+        info
+    });
+
+    // Compute real usable viewport bounds excluding display cutouts and Android/iOS nav bars.
+    let screen = ui.ctx().content_rect();
+    let safe_top = screen.top() + spec.safe_insets.top + 8.0;
+    let safe_bottom = screen.bottom() - spec.safe_insets.bottom - 8.0;
+    let safe_left = screen.left() + spec.safe_insets.left + 8.0;
+    let safe_right = screen.right() - spec.safe_insets.right - 8.0;
+    let safe_max_w = (safe_right - safe_left).max(120.0);
+
+    // Reserve exact popup vertical chrome: 6+6 inner margin + 2px stroke + 2px gap + 4px buffer.
+    const POPUP_CHROME_V: f32 = 20.0;
+    const MIN_DOWN_SPACE: f32 = 130.0;
+
+    let avail_below = (safe_bottom - rect.bottom() - POPUP_CHROME_V).max(0.0);
+    let avail_above = (rect.top() - safe_top - POPUP_CHROME_V).max(0.0);
+    let open_upward = avail_below < MIN_DOWN_SPACE && avail_above > avail_below;
+    let avail_v = if open_upward { avail_above } else { avail_below };
+    let scroll_max_h = avail_v.min(spec.max_height).max(40.0);
+
+    let avail_right = (safe_right - rect.left()).max(0.0);
+    let avail_left = (rect.right() - safe_left).max(0.0);
+    let align_end = avail_right < spec.popup_width.min(safe_max_w) && avail_left > avail_right;
+    let avail_h = if align_end { avail_left } else { avail_right };
+    let popup_w = spec
+        .popup_width
+        .max(button_w)
+        .min(avail_h.min(safe_max_w).max(button_w.min(safe_max_w)));
+
+    let align = match (open_upward, align_end) {
+        (false, false) => RectAlign::BOTTOM_START,
+        (false, true) => RectAlign::BOTTOM_END,
+        (true, false) => RectAlign::TOP_START,
+        (true, true) => RectAlign::TOP_END,
+    };
+
+    // Paint razor-sharp 0px BF5 combo button (white-inverted when open/hovered/pressed).
+    if ui.is_rect_visible(rect) {
+        let highlighted = is_open || button_response.hovered() || button_response.is_pointer_button_down_on();
+        let (fill, stroke, fg) = if highlighted {
+            (
+                spec.colours.inverted_bg,
+                Stroke::new(1.0, spec.colours.inverted_bg),
+                spec.colours.inverted_fg,
+            )
+        } else {
+            (
+                spec.colours.idle_fill,
+                Stroke::new(1.0, spec.colours.border),
+                spec.colours.text,
+            )
+        };
+        let painter = ui.painter();
+        painter.rect(rect, CornerRadius::ZERO, fill, stroke, StrokeKind::Inside);
+
+        let text_max_w = (rect.width() - 26.0).max(8.0);
+        let font = FontId::proportional(13.5);
+        let galley = painter.layout_no_wrap(spec.selected_text.to_owned(), font, fg);
+        let text_clip = Rect::from_min_max(
+            pos2(rect.left() + 8.0, rect.top()),
+            pos2(rect.left() + 8.0 + text_max_w, rect.bottom()),
+        );
+        let text_pos = pos2(
+            rect.left() + 8.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.with_clip_rect(text_clip).galley(text_pos, galley, fg);
+
+        let cx = rect.right() - 11.0;
+        let cy = rect.center().y;
+        let tri = if is_open && open_upward {
+            vec![
+                pos2(cx - 3.5, cy + 2.0),
+                pos2(cx + 3.5, cy + 2.0),
+                pos2(cx, cy - 2.5),
+            ]
+        } else {
+            vec![
+                pos2(cx - 3.5, cy - 2.0),
+                pos2(cx + 3.5, cy - 2.0),
+                pos2(cx, cy + 2.5),
+            ]
+        };
+        painter.add(Shape::convex_polygon(tri, fg, Stroke::NONE));
+    }
+
+    let popup_frame = Frame::NONE
+        .fill(spec.colours.popup_bg)
+        .stroke(Stroke::new(1.0, spec.colours.popup_border))
+        .inner_margin(Margin::same(6))
+        .corner_radius(CornerRadius::ZERO)
+        .shadow(Shadow::NONE);
+    let inner_w = (popup_w - 14.0).max(60.0);
+
+    let shown = Popup::menu(&button_response)
+        .id(popup_id)
+        .align(align)
+        .align_alternatives(&[])
+        .gap(2.0)
+        .width(popup_w)
+        .close_behavior(spec.close_behavior)
+        .frame(popup_frame)
+        .show(|ui| {
+            let style = ui.style_mut();
+            style.spacing.button_padding = vec2(8.0, 4.0);
+            style.spacing.item_spacing = vec2(4.0, 2.0);
+            style.spacing.scroll.fade.strength = 0.0;
+            style.spacing.scroll.floating = false;
+            style.spacing.scroll.bar_width = 5.0;
+            style.spacing.scroll.bar_inner_margin = 4.0;
+            style.visuals.selection.bg_fill = spec.colours.inverted_bg;
+            style.visuals.selection.stroke = Stroke::new(1.0, spec.colours.inverted_fg);
+            // `bg_fill` paints the scrollbar thumb; `weak_bg_fill` paints inactive menu rows.
+            style.visuals.widgets.inactive.bg_fill = spec.colours.popup_border;
+            style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+            style.visuals.widgets.hovered.bg_fill = spec.colours.inverted_bg;
+            style.visuals.widgets.hovered.weak_bg_fill = spec.colours.inverted_bg;
+            style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, spec.colours.inverted_fg);
+            style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+            style.visuals.widgets.active.bg_fill = spec.colours.inverted_bg;
+            style.visuals.widgets.active.weak_bg_fill = spec.colours.inverted_bg;
+            style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, spec.colours.inverted_fg);
+            style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            ScrollArea::vertical()
+                .id_salt((popup_id, "scroll"))
+                .max_height(scroll_max_h)
+                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    menu_contents(ui);
+                });
+        });
+
+    if let Some(inner) = shown {
+        *open_popup_rect = Some(inner.response.rect);
+        ui.ctx().accesskit_node_builder(popup_id, |node| {
+            node.set_role(Role::ListBox);
+        });
+    }
+}
+
+struct PopupEnv<'a> {
+    safe_insets: SafeInsets,
+    colours: &'a Palette,
+    open_rect: &'a mut Option<Rect>,
+}
+
 /// Column, row and keypad lists. Sets `picked` when one is chosen.
-fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>) {
+fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>, env: &mut PopupEnv<'_>) {
     let base = picked.unwrap_or(GridRef {
         column: 'A',
         row: 1,
@@ -69,36 +273,75 @@ fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>) {
     let mut touched = false;
     let set = picked.is_some();
     let shown = |value: String| if set { value } else { "-".to_owned() };
-    ComboBox::from_id_salt((salt, "column"))
-        .width(34.0)
-        .selected_text(shown(column.to_string()))
-        .show_ui(ui, |ui| {
+    let col_label = shown(column.to_string());
+    safe_combo(
+        ui,
+        (salt, "column"),
+        SafeCombo {
+            selected_text: &col_label,
+            button_width: 42.0,
+            popup_width: 64.0,
+            max_height: 320.0,
+            close_behavior: PopupCloseBehavior::CloseOnClick,
+            safe_insets: env.safe_insets,
+            colours: env.colours,
+            narrow: false,
+        },
+        env.open_rect,
+        |ui| {
             for letter in GRID_COLUMNS {
-                if ui.selectable_label(column == letter, letter.to_string()).clicked() {
+                if popup_option(ui, column == letter, letter.to_string(), false).clicked() {
                     (column, touched) = (letter, true);
                 }
             }
-        });
-    ComboBox::from_id_salt((salt, "row"))
-        .width(34.0)
-        .selected_text(shown(row.to_string()))
-        .show_ui(ui, |ui| {
+        },
+    );
+    let row_label = shown(row.to_string());
+    safe_combo(
+        ui,
+        (salt, "row"),
+        SafeCombo {
+            selected_text: &row_label,
+            button_width: 42.0,
+            popup_width: 64.0,
+            max_height: 320.0,
+            close_behavior: PopupCloseBehavior::CloseOnClick,
+            safe_insets: env.safe_insets,
+            colours: env.colours,
+            narrow: false,
+        },
+        env.open_rect,
+        |ui| {
             for number in 1..=13 {
-                if ui.selectable_label(row == number, number.to_string()).clicked() {
+                if popup_option(ui, row == number, number.to_string(), false).clicked() {
                     (row, touched) = (number, true);
                 }
             }
-        });
-    ComboBox::from_id_salt((salt, "keypad"))
-        .width(46.0)
-        .selected_text(shown(format!("KP {keypad}")))
-        .show_ui(ui, |ui| {
+        },
+    );
+    let kp_label = shown(format!("KP {keypad}"));
+    safe_combo(
+        ui,
+        (salt, "keypad"),
+        SafeCombo {
+            selected_text: &kp_label,
+            button_width: 56.0,
+            popup_width: 72.0,
+            max_height: 260.0,
+            close_behavior: PopupCloseBehavior::CloseOnClick,
+            safe_insets: env.safe_insets,
+            colours: env.colours,
+            narrow: false,
+        },
+        env.open_rect,
+        |ui| {
             for number in [7, 8, 9, 4, 5, 6, 1, 2, 3] {
-                if ui.selectable_label(keypad == number, number.to_string()).clicked() {
+                if popup_option(ui, keypad == number, number.to_string(), false).clicked() {
                     (keypad, touched) = (number, true);
                 }
             }
-        });
+        },
+    );
     if touched {
         *picked = GridRef::new(column, row, keypad).ok();
     }
@@ -112,6 +355,7 @@ fn position_row(
     size: f64,
     text: &mut String,
     current: Option<Vec2>,
+    env: &mut PopupEnv<'_>,
 ) -> Option<Result<Vec2, String>> {
     let grid = current.and_then(|p| xy_to_grid(p.x, p.y, size).ok());
     let mut picked = grid;
@@ -125,7 +369,7 @@ fn position_row(
             TextEdit::singleline(text)
                 .id(id)
                 .hint_text("D6-7")
-                .desired_width(68.0),
+                .desired_width(64.0),
         );
         if field.lost_focus() && !text.trim().is_empty() {
             match parse_grid_ref(text) {
@@ -133,7 +377,7 @@ fn position_row(
                 Err(reason) => error = Some(reason.to_string()),
             }
         }
-        grid_lists(ui, salt, &mut picked);
+        grid_lists(ui, salt, &mut picked, env);
     });
     if let Some(error) = error {
         return Some(Err(error));
@@ -235,6 +479,7 @@ impl CalcApp {
                 self.mobile_targets(ui, shots);
                 ui.separator();
                 self.mobile_display_options(ui);
+                ui.add_space(12.0);
             });
     }
 
@@ -340,8 +585,9 @@ impl CalcApp {
             let line = summary(&target.code(index + 1), &grid, &weapon, shots.get(index));
             ui.horizontal(|ui| {
                 let active = index == self.mission.active;
+                let row_w = (ui.available_width() - 48.0).max(140.0);
                 if ui
-                    .add(theme::mono_tile(active, line, 13.5, colours, vec2(220.0, H)))
+                    .add(theme::mono_tile(active, line, 13.5, colours, vec2(row_w, H)).truncate())
                     .clicked()
                 {
                     select = Some(index);
@@ -429,6 +675,8 @@ impl CalcApp {
             self.prspy_drawer(ui, now_s);
         }
         let current = self.settings.map.clone().unwrap_or_default();
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let safe_insets = self.safe_insets();
         let mut chosen = None;
         ui.horizontal(|ui| {
             let title = if current.is_empty() {
@@ -436,26 +684,40 @@ impl CalcApp {
             } else {
                 pretty_name(&current)
             };
-            ComboBox::from_id_salt("map")
-                .selected_text(title)
-                .width(210.0)
-                .height(420.0)
-                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .show_ui(ui, |ui| {
-                    let filter = TextEdit::singleline(&mut self.inputs.map_filter)
-                        .hint_text("Filter maps...");
+            let filter_text = &mut self.inputs.map_filter;
+            let maps = &self.maps;
+            safe_combo(
+                ui,
+                "map",
+                SafeCombo {
+                    selected_text: &title,
+                    button_width: 210.0,
+                    popup_width: 280.0,
+                    max_height: 420.0,
+                    close_behavior: PopupCloseBehavior::CloseOnClickOutside,
+                    safe_insets,
+                    colours,
+                    narrow,
+                },
+                &mut self.open_popup_rect,
+                |ui| {
+                    let filter = TextEdit::singleline(filter_text)
+                        .hint_text("Filter maps...")
+                        .desired_width(f32::INFINITY);
                     ui.add(filter);
-                    let wanted = self.inputs.map_filter.trim().to_lowercase();
-                    for name in &self.maps {
+                    ui.add_space(2.0);
+                    let wanted = filter_text.trim().to_lowercase();
+                    for name in maps {
                         let title = pretty_name(name);
                         if title.to_lowercase().contains(&wanted)
-                            && ui.selectable_label(*name == current, title).clicked()
+                            && popup_option(ui, *name == current, title, narrow).clicked()
                         {
                             chosen = Some(name.clone());
                             ui.close();
                         }
                     }
-                });
+                },
+            );
             if self.loader.is_loading() {
                 ui.spinner();
             } else if let Some(map) = &self.map {
@@ -576,12 +838,15 @@ impl CalcApp {
                                     } else {
                                         colours.text
                                     };
+                                    let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+                                    let row_h = if narrow { 30.0 } else { 20.0 };
                                     let label = RichText::new(row_text).monospace().size(11.0).color(color);
                                     if ui
                                         .add_enabled(
                                             has_pack,
                                             eframe::egui::Button::new(label)
                                                 .frame(false)
+                                                .min_size(vec2(ui.available_width(), row_h))
                                                 .truncate(),
                                         )
                                         .clicked()
@@ -629,7 +894,24 @@ impl CalcApp {
         let team2 = active.and_then(|l| l.team2.clone());
         let assets = active.map(|l| l.assets.clone());
         let colours = theme::palette(self.settings.dark);
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let safe_insets = self.safe_insets();
         let mut picked = None;
+        let layer_entries: Vec<(String, String)> = layers
+            .iter()
+            .map(|layer| {
+                let text = match (&layer.team1, &layer.team2) {
+                    (Some(t1), Some(t2)) => format!(
+                        "{}  ({} vs {})",
+                        layer.label,
+                        t1.to_ascii_uppercase(),
+                        t2.to_ascii_uppercase()
+                    ),
+                    _ => layer.label.clone(),
+                };
+                (layer.id.clone(), text)
+            })
+            .collect();
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             ui.label(
@@ -638,29 +920,36 @@ impl CalcApp {
                     .size(11.0)
                     .color(colours.muted),
             );
-            ComboBox::from_id_salt("dod-layer")
-                .selected_text(active_label)
-                .width(172.0)
-                .height(320.0)
-                .show_ui(ui, |ui| {
-                    for layer in layers {
-                        let text = match (&layer.team1, &layer.team2) {
-                            (Some(t1), Some(t2)) => format!(
-                                "{}  ({} vs {})",
-                                layer.label,
-                                t1.to_ascii_uppercase(),
-                                t2.to_ascii_uppercase()
-                            ),
-                            _ => layer.label.clone(),
-                        };
-                        if ui.selectable_label(layer.id == active_id, text).clicked() {
-                            picked = Some(layer.id.clone());
+            safe_combo(
+                ui,
+                "dod-layer",
+                SafeCombo {
+                    selected_text: &active_label,
+                    button_width: 172.0,
+                    popup_width: 280.0,
+                    max_height: 320.0,
+                    close_behavior: PopupCloseBehavior::CloseOnClick,
+                    safe_insets,
+                    colours,
+                    narrow,
+                },
+                &mut self.open_popup_rect,
+                |ui| {
+                    for (id, text) in &layer_entries {
+                        if popup_option(ui, *id == active_id, text.as_str(), narrow).clicked() {
+                            picked = Some(id.clone());
                         }
                     }
-                });
+                },
+            );
             if has_dods
                 && ui
-                    .add(theme::tile(self.settings.dod, "DOD", colours, vec2(42.0, 22.0)))
+                    .add(theme::tile(
+                        self.settings.dod,
+                        "DOD",
+                        colours,
+                        vec2(44.0, if narrow { 32.0 } else { 24.0 }),
+                    ))
                     .on_hover_text("Toggle Dome of Death overlay (D)")
                     .clicked()
             {
@@ -841,33 +1130,52 @@ impl CalcApp {
         } else {
             filtered
         };
+        let colours = theme::palette(self.settings.dark);
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let safe_insets = self.safe_insets();
+        let entries: Vec<(String, String, String)> = list
+            .into_iter()
+            .map(|weapon| {
+                let available = layer.is_none_or(|l| l.is_weapon_available(weapon));
+                let label = if available {
+                    weapon.name.clone()
+                } else {
+                    format!("{}  [NOT ON LAYER]", weapon.name)
+                };
+                let factions: Vec<&str> = weapon
+                    .factions
+                    .iter()
+                    .filter_map(|code| self.weapons.factions.get(code))
+                    .map(String::as_str)
+                    .collect();
+                (weapon.id.clone(), label, factions.join("\n"))
+            })
+            .collect();
         let mut chosen = None;
-        ComboBox::from_id_salt("weapon")
-            .selected_text(current.name.as_str())
-            .width(268.0)
-            .height(360.0)
-            .show_ui(ui, |ui| {
-                for weapon in list {
-                    let available = layer.is_none_or(|l| l.is_weapon_available(weapon));
-                    let label = if available {
-                        weapon.name.clone()
-                    } else {
-                        format!("{}  [NOT ON LAYER]", weapon.name)
-                    };
-                    let factions: Vec<&str> = weapon
-                        .factions
-                        .iter()
-                        .filter_map(|code| self.weapons.factions.get(code))
-                        .map(String::as_str)
-                        .collect();
-                    let row = ui
-                        .selectable_label(weapon.id == current.id, label)
-                        .on_hover_text(factions.join("\n"));
+        safe_combo(
+            ui,
+            "weapon",
+            SafeCombo {
+                selected_text: current.name.as_str(),
+                button_width: 268.0,
+                popup_width: 300.0,
+                max_height: 360.0,
+                close_behavior: PopupCloseBehavior::CloseOnClick,
+                safe_insets,
+                colours,
+                narrow,
+            },
+            &mut self.open_popup_rect,
+            |ui| {
+                for (id, label, factions) in &entries {
+                    let row = popup_option(ui, *id == current.id, label.as_str(), narrow)
+                        .on_hover_text(factions.as_str());
                     if row.clicked() {
-                        chosen = Some(weapon.id.clone());
+                        chosen = Some(id.clone());
                     }
                 }
-            });
+            },
+        );
         if let Some(id) = chosen {
             self.select_weapon(&id);
         }
@@ -957,9 +1265,15 @@ impl CalcApp {
                 .size(11.5)
                 .color(colours.friendly),
         );
+        let safe_insets = self.safe_insets();
         let shooter = self.mission.launcher;
         let text = &mut self.inputs.shooter_grid;
-        match position_row(ui, "shooter", size, text, shooter) {
+        let mut popup_env = PopupEnv {
+            safe_insets,
+            colours,
+            open_rect: &mut self.open_popup_rect,
+        };
+        match position_row(ui, "shooter", size, text, shooter, &mut popup_env) {
             Some(Ok(spot)) => {
                 self.mission.launcher = Some(spot);
                 self.message = None;
@@ -984,7 +1298,12 @@ impl CalcApp {
         );
         let target = self.mission.active_target().map(|t| t.at);
         let text = &mut self.inputs.target_grid;
-        match position_row(ui, "target", size, text, target) {
+        let mut popup_env = PopupEnv {
+            safe_insets,
+            colours,
+            open_rect: &mut self.open_popup_rect,
+        };
+        match position_row(ui, "target", size, text, target, &mut popup_env) {
             Some(Ok(spot)) => {
                 self.mission.aim_at(spot);
                 self.message = None;

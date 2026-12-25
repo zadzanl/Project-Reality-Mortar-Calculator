@@ -96,22 +96,22 @@ jobs:
           - os: windows-latest
             platform: Windows-x86_64
             target: x86_64-pc-windows-msvc
-            archive: pr-fire-support-windows-x86_64.zip
+            archive: pr-mortar-windows-x86_64.zip
             kind: windows
           - os: ubuntu-22.04
             platform: Linux-x86_64
             target: x86_64-unknown-linux-gnu
-            archive: pr-fire-support-linux-x86_64.tar.gz
+            archive: pr-mortar-linux-x86_64.tar.gz
             kind: linux
           - os: macos-14
             platform: macOS-arm64
             target: aarch64-apple-darwin
-            archive: pr-fire-support-macos-arm64.zip
+            archive: pr-mortar-macos-arm64.zip
             kind: macos
           - os: macos-14
             platform: macOS-x86_64
             target: x86_64-apple-darwin
-            archive: pr-fire-support-macos-x86_64.zip
+            archive: pr-mortar-macos-x86_64.zip
             kind: macos
     steps:
       - uses: actions/checkout@v4
@@ -125,32 +125,32 @@ jobs:
         if: matrix.kind == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
       - name: Build stripped release binary
-        run: cargo build --release -p pr-app --bin pr-fire-support --target ${{ matrix.target }}
+        run: cargo build --release -p pr-app --bin pr-mortar --target ${{ matrix.target }}
       - name: Package Windows ZIP
         if: matrix.kind == 'windows'
         shell: powershell
         run: |
-          New-Item -ItemType Directory -Force dist\pr-fire-support | Out-Null
-          Copy-Item target\${{ matrix.target }}\release\pr-fire-support.exe dist\pr-fire-support\
+          New-Item -ItemType Directory -Force dist\pr-mortar | Out-Null
+          Copy-Item target\${{ matrix.target }}\release\pr-mortar.exe dist\pr-mortar\
           @"
-          PR Fire Support (Windows x86_64)
-          --------------------------------
-          Extract pr-maps-pack.zip so `packed_maps\` sits next to `pr-fire-support.exe`
-          (or in `%APPDATA%\pr-fire-support\packed_maps\`), then double-click `pr-fire-support.exe`.
-          "@ | Set-Content -Encoding UTF8 dist\pr-fire-support\README.txt
-          Compress-Archive -Path dist\pr-fire-support\* -DestinationPath dist\${{ matrix.archive }} -CompressionLevel Optimal -Force
+          PR Mortar Calculator (Windows x86_64)
+          -------------------------------------
+          Extract pr-maps-pack.zip so `packed_maps\` sits next to `pr-mortar.exe`
+          (or in `%APPDATA%\pr-mortar\packed_maps\`), then double-click `pr-mortar.exe`.
+          "@ | Set-Content -Encoding UTF8 dist\pr-mortar\README.txt
+          Compress-Archive -Path dist\pr-mortar\* -DestinationPath dist\${{ matrix.archive }} -CompressionLevel Optimal -Force
       - name: Package Linux tar.gz
         if: matrix.kind == 'linux'
         run: |
-          mkdir -p dist/pr-fire-support
-          cp target/${{ matrix.target }}/release/pr-fire-support dist/pr-fire-support/
-          cat <<'EOF' > dist/pr-fire-support/README.txt
-          PR Fire Support (Linux x86_64, glibc 2.35+)
-          -------------------------------------------
-          Extract pr-maps-pack.zip so `packed_maps/` sits next to `pr-fire-support`
-          (or in `~/.local/share/pr-fire-support/packed_maps/`), then run `./pr-fire-support`.
+          mkdir -p dist/pr-mortar
+          cp target/${{ matrix.target }}/release/pr-mortar dist/pr-mortar/
+          cat <<'EOF' > dist/pr-mortar/README.txt
+          PR Mortar Calculator (Linux x86_64, glibc 2.35+)
+          ------------------------------------------------
+          Extract pr-maps-pack.zip so `packed_maps/` sits next to `pr-mortar`
+          (or in `~/.local/share/pr-mortar/packed_maps/`), then run `./pr-mortar`.
           EOF
-          tar -czf dist/${{ matrix.archive }} -C dist pr-fire-support
+          tar -czf dist/${{ matrix.archive }} -C dist pr-mortar
       - name: Package macOS .app bundle
         if: matrix.kind == 'macos'
         run: |
@@ -160,10 +160,10 @@ jobs:
             VERSION="${VERSION#v}"
           fi
           VERSION="${VERSION:-0.1.0}"
-          APP="dist/PR Fire Support.app"
+          APP="dist/PR Mortar Calculator.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/pr-fire-support" "$APP/Contents/MacOS/pr-fire-support"
-          chmod +x "$APP/Contents/MacOS/pr-fire-support"
+          cp "target/${{ matrix.target }}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
+          chmod +x "$APP/Contents/MacOS/pr-mortar"
           ICONSET="dist/AppIcon.iconset"
           mkdir -p "$ICONSET"
           sips -z 16 16     assets/logo.png --out "$ICONSET/icon_16x16.png" >/dev/null
@@ -183,12 +183,12 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>CFBundleDevelopmentRegion</key><string>en</string>
-            <key>CFBundleExecutable</key><string>pr-fire-support</string>
+            <key>CFBundleExecutable</key><string>pr-mortar</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
-            <key>CFBundleIdentifier</key><string>com.cihaimasuiro.prfiresupport</string>
+            <key>CFBundleIdentifier</key><string>com.cihaimasuiro.prmortar</string>
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-            <key>CFBundleName</key><string>PR Fire Support</string>
-            <key>CFBundleDisplayName</key><string>PR Fire Support</string>
+            <key>CFBundleName</key><string>PR Mortar Calculator</string>
+            <key>CFBundleDisplayName</key><string>PR Mortar Calculator</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundleVersion</key><string>${VERSION}</string>
@@ -197,10 +197,10 @@ jobs:
           </dict>
           </plist>
           EOF
-          (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Fire Support.app" "${{ matrix.archive }}")
+          (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Mortar Calculator.app" "${{ matrix.archive }}")
       - uses: actions/upload-artifact@v4
         with:
-          name: pr-fire-support-${{ matrix.platform }}
+          name: pr-mortar-${{ matrix.platform }}
           path: dist/${{ matrix.archive }}
 
   build-wasm:
@@ -230,7 +230,7 @@ jobs:
         run: |
           trunk build --release --public-url ./
           rm -f dist/.trunk-lock
-          WASM_FILE="dist/pr-fire-support_bg.wasm"
+          WASM_FILE="dist/pr-mortar_bg.wasm"
           RAW_BYTES=$(stat -c%s "$WASM_FILE")
           GZ_BYTES=$(gzip -9 -c "$WASM_FILE" | wc -c)
           echo "WASM raw: ${RAW_BYTES} bytes, gzip: ${GZ_BYTES} bytes"
@@ -238,17 +238,17 @@ jobs:
       - name: Package portable Web PWA shell ZIP
         run: |
           mkdir -p dist
-          (cd web/dist && zip -9 -r ../../dist/pr-fire-support-web-pwa.zip .)
-          ls -lh dist/pr-fire-support-web-pwa.zip
+          (cd web/dist && zip -9 -r ../../dist/pr-mortar-web-pwa.zip .)
+          ls -lh dist/pr-mortar-web-pwa.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: pr-fire-support-web-pwa
-          path: dist/pr-fire-support-web-pwa.zip
+          name: pr-mortar-web-pwa
+          path: dist/pr-mortar-web-pwa.zip
       - name: Build GitHub Pages bundle with repository base URL
         if: needs.fetch-maps.outputs.has_maps == 'true'
         working-directory: web
         run: |
-          trunk build --release --public-url "/${{ github.event.repository.name }}/"
+          trunk build --release --public-url /Project-Reality-Mortar-Calculator/
           rm -f dist/.trunk-lock
       - name: Download release map pack for GitHub Pages
         if: needs.fetch-maps.outputs.has_maps == 'true'
@@ -311,12 +311,12 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" >/dev/null 2>&1 || true
       - name: Check Android clippy
         run: cargo ndk -t arm64-v8a -P 24 clippy -p pr-android -- -D warnings
-      - name: Build 16 KB aligned arm64-v8a libpr_fire_support.so
+      - name: Build 16 KB aligned arm64-v8a libpr_mortar.so
         env:
           RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
         run: |
           cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release -p pr-android
-          SO="android/app/src/main/jniLibs/arm64-v8a/libpr_fire_support.so"
+          SO="android/app/src/main/jniLibs/arm64-v8a/libpr_mortar.so"
           ls -lh "$SO"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           "$READELF" -l "$SO" | grep LOAD | tee /tmp/load_segs.txt
@@ -360,16 +360,16 @@ jobs:
           ZIPALIGN=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -n1)
           LITE_APK=$(ls android/app/build/outputs/apk/lite/release/*.apk | head -n1)
           "$ZIPALIGN" -c -P 16 4 "$LITE_APK"
-          cp "$LITE_APK" dist/pr-fire-support-android-arm64-lite.apk
+          cp "$LITE_APK" dist/pr-mortar-android-arm64-lite.apk
           if [ "$HAS_MAPS" = "true" ]; then
             FULL_APK=$(ls android/app/build/outputs/apk/full/release/*.apk | head -n1)
             "$ZIPALIGN" -c -P 16 4 "$FULL_APK"
-            cp "$FULL_APK" dist/pr-fire-support-android-arm64-full.apk
+            cp "$FULL_APK" dist/pr-mortar-android-arm64-full.apk
           fi
           ls -lh dist/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: pr-fire-support-android
+          name: pr-mortar-android
           path: dist/*.apk
 
   release:
@@ -402,26 +402,26 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
-          name: PR Fire Support ${{ steps.tag.outputs.name }}
+          name: PR Mortar Calculator ${{ steps.tag.outputs.name }}
           generate_release_notes: true
           body: |
             ### Quick Start (Desktop)
-            1. Download your platform archive (`pr-fire-support-*.zip` / `.tar.gz`) and `pr-maps-pack.zip` (also hosted under `${{ needs.fetch-maps.outputs.maps_tag }}`).
-            2. Extract `pr-maps-pack.zip` so `packed_maps/` sits next to `pr-fire-support` (or in your OS app-data folder: `%APPDATA%\pr-fire-support\packed_maps`, `~/.local/share/pr-fire-support/packed_maps`, or `~/Library/Application Support/pr-fire-support/packed_maps`).
-            3. Launch `pr-fire-support` (no `--maps` flag needed).
+            1. Download your platform archive (`pr-mortar-*.zip` / `.tar.gz`) and `pr-maps-pack.zip` (also hosted under `${{ needs.fetch-maps.outputs.maps_tag }}`).
+            2. Extract `pr-maps-pack.zip` so `packed_maps/` sits next to `pr-mortar` (or in your OS app-data folder: `%APPDATA%\pr-mortar\packed_maps`, `~/.local/share/pr-mortar/packed_maps`, or `~/Library/Application Support/pr-mortar/packed_maps`).
+            3. Launch `pr-mortar` (no `--maps` flag needed).
 
             ### Android (`arm64-v8a`, 16 KB Page Aligned)
-            - **Full Offline APK** (`pr-fire-support-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
-            - **Lite APK** (`pr-fire-support-android-arm64-lite.apk`): tiny ~3.7 MB core app; copy desired `.prmap` files into `Android/data/com.cihaimasuiro.prfiresupport/files/packed_maps/` and tap **RELOAD MAPS**.
+            - **Full Offline APK** (`pr-mortar-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
+            - **Lite APK** (`pr-mortar-android-arm64-lite.apk`): tiny ~5 MB core app; copy desired `.prmap` files into `Android/data/com.cihaimasuiro.prmortar/files/packed_maps/` and tap **RELOAD MAPS**.
 
             ### Local Web / iOS Offline PWA
             - Open the hosted GitHub Pages URL in Safari on iOS → **Share → Add to Home Screen** (each map caches offline automatically on first open).
-            - Or unzip `pr-fire-support-web-pwa.zip` + `pr-maps-pack.zip` together and serve with any static HTTP server (e.g. `python3 -m http.server`).
+            - Or unzip `pr-mortar-web-pwa.zip` + `pr-maps-pack.zip` together and serve with any static HTTP server (e.g. `python3 -m http.server`).
 
             ### macOS First Launch (Unsigned Build)
-            Right-click **PR Fire Support.app** → **Open**, or run:
+            Right-click **PR Mortar Calculator.app** → **Open**, or run:
             ```sh
-            xattr -cr "PR Fire Support.app"
+            xattr -cr "PR Mortar Calculator.app"
             ```
           files: |
             release-artifacts/*.zip

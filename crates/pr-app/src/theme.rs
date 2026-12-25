@@ -25,6 +25,10 @@ pub struct Palette {
     pub background: Color32,
     /// Smoked-glass panel fill.
     pub panel: Color32,
+    /// 100% opaque dropdown / popup backdrop (zero bleed-through).
+    pub popup_bg: Color32,
+    /// Crisp 1px popup border stroke (`#3A434E` on dark).
+    pub popup_border: Color32,
     /// Recessed profile / well fill.
     pub inset: Color32,
     /// Idle control tile fill.
@@ -53,7 +57,9 @@ pub struct Palette {
 pub const DARK: Palette = Palette {
     background: Color32::from_rgb(0x08, 0x0B, 0x0E),
     panel: Color32::from_rgba_premultiplied(10, 14, 18, 232),
-    inset: Color32::from_rgba_premultiplied(6, 8, 12, 240),
+    popup_bg: Color32::from_rgb(0x08, 0x0B, 0x0E),
+    popup_border: Color32::from_rgb(0x3A, 0x43, 0x4E),
+    inset: Color32::from_rgb(0x06, 0x08, 0x0C),
     idle_fill: Color32::from_rgba_premultiplied(13, 13, 13, 13),
     hairline: Color32::from_rgba_premultiplied(36, 36, 36, 36),
     border: Color32::from_rgba_premultiplied(42, 42, 42, 42),
@@ -70,6 +76,8 @@ pub const DARK: Palette = Palette {
 pub const LIGHT: Palette = Palette {
     background: Color32::from_rgb(0xEA, 0xEE, 0xF2),
     panel: Color32::from_rgb(0xF7, 0xF9, 0xFB),
+    popup_bg: Color32::from_rgb(0xF7, 0xF9, 0xFB),
+    popup_border: Color32::from_rgb(0x8A, 0x96, 0xA3),
     inset: Color32::from_rgb(0xFF, 0xFF, 0xFF),
     idle_fill: Color32::from_black_alpha(13),
     hairline: Color32::from_black_alpha(38),
@@ -120,7 +128,9 @@ fn install_fonts(context: &Context) {
 
 fn visuals(colours: &Palette, mut base: Visuals) -> Visuals {
     base.panel_fill = colours.panel;
-    base.window_fill = colours.panel;
+    // Popups, dropdown menus, and tooltips use a 100% opaque fill + crisp 1px border
+    // so underlying controls never bleed through.
+    base.window_fill = colours.popup_bg;
     base.extreme_bg_color = colours.inset;
     base.faint_bg_color = colours.idle_fill;
     // Leave `override_text_color` unset so active/hovered tiles invert text cleanly to near-black.
@@ -129,13 +139,13 @@ fn visuals(colours: &Palette, mut base: Visuals) -> Visuals {
     // Strictly 0px Swiss-military corners and flat hairline borders everywhere.
     base.window_corner_radius = CornerRadius::ZERO;
     base.menu_corner_radius = CornerRadius::ZERO;
-    base.window_stroke = Stroke::new(1.0, colours.hairline);
+    base.window_stroke = Stroke::new(1.0, colours.popup_border);
     base.window_shadow = Shadow::NONE;
     base.popup_shadow = Shadow::NONE;
 
     // Signature BF5 stark white fill + near-black text for active/selected states.
     base.selection.bg_fill = colours.inverted_bg;
-    base.selection.stroke = Stroke::new(1.5, colours.inverted_fg);
+    base.selection.stroke = Stroke::new(1.0, colours.inverted_fg);
 
     let w = &mut base.widgets;
     w.noninteractive.corner_radius = CornerRadius::ZERO;
@@ -182,6 +192,8 @@ pub fn install(context: &Context) {
         style.spacing.item_spacing = vec2(6.0, 5.0);
         style.spacing.button_padding = vec2(8.0, 4.0);
         style.spacing.combo_height = 360.0;
+        // Disable soft edge-fade gradients inside scroll areas so BF5 tiles stay razor-flat.
+        style.spacing.scroll.fade.strength = 0.0;
         style
             .text_styles
             .insert(TextStyle::Small, FontId::proportional(11.5));

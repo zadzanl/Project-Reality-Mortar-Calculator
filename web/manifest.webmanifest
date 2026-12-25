@@ -1,6 +1,6 @@
 {
-  "name": "PR Fire Support",
-  "short_name": "PR Fire",
+  "name": "PR Mortar Calculator",
+  "short_name": "PR Mortar",
   "description": "Offline ballistic calculator for Project Reality: BF2 mortars, grenadiers, vehicle AGLs, and rocket technicals.",
   "start_url": "./",
   "scope": "./",

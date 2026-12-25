@@ -114,6 +114,11 @@ pub struct CalcApp {
     mobile_mode_initialized: bool,
     /// Ensures bundled BF5 fonts & visuals are installed (including headless tests).
     theme_installed: bool,
+    /// True if any popup (e.g. dropdown menu) was open at the start of the current frame,
+    /// so tapping outside on the map closes the popup without placing a pin underneath.
+    pub(crate) popup_was_open: bool,
+    /// Screen rect of the currently rendered dropdown popup (if any), for verification tests.
+    pub(crate) open_popup_rect: Option<egui::Rect>,
     /// Last viewport size observed, to refresh web safe-area insets on rotation.
     #[cfg(target_arch = "wasm32")]
     last_viewport_size: Option<Vec2>,
@@ -219,6 +224,8 @@ impl CalcApp {
             sheet_open: false,
             mobile_mode_initialized: false,
             theme_installed: false,
+            popup_was_open: false,
+            open_popup_rect: None,
             #[cfg(target_arch = "wasm32")]
             last_viewport_size: None,
         })
@@ -232,8 +239,19 @@ impl CalcApp {
         self.safe_insets
     }
 
+    /// Screen rect of the currently open dropdown popup, if any.
+    pub fn open_popup_rect(&self) -> Option<egui::Rect> {
+        self.open_popup_rect
+    }
+
     pub fn set_message(&mut self, message: String) {
         self.message = Some(message);
+    }
+
+    /// Replace the map provider and refresh the list of available maps.
+    pub fn set_provider(&mut self, provider: Arc<dyn MapProvider>) {
+        self.maps = available_maps(provider.as_ref(), &self.catalog);
+        self.provider = Some(provider);
     }
 
     pub fn click_mode(&self) -> ClickMode {
@@ -767,6 +785,8 @@ impl CalcApp {
     /// Draw one frame into the window's root `ui`.
     pub fn draw(&mut self, ui: &mut Ui) {
         let context = ui.ctx().clone();
+        self.popup_was_open = egui::Popup::is_any_open(&context);
+        self.open_popup_rect = None;
         if !self.theme_installed {
             theme::install(&context);
             self.theme_installed = true;
@@ -869,7 +889,7 @@ impl CalcApp {
             .stroke(Stroke::new(1.0, colours.hairline))
             .inner_margin(Margin {
                 top: 6,
-                bottom: clamp_margin(insets.bottom + 6.0),
+                bottom: clamp_margin(insets.bottom + 8.0),
                 left: clamp_margin(insets.left + 8.0),
                 right: clamp_margin(insets.right + 8.0),
             });
@@ -891,7 +911,8 @@ impl CalcApp {
                     self.grid_picker_ui(ui);
                 } else if self.sheet_open {
                     ui.separator();
-                    let body_max_h = (viewport_h * 0.46).clamp(180.0, 420.0);
+                    let safe_cap = (viewport_h - insets.top - insets.bottom - 240.0).max(140.0);
+                    let body_max_h = (viewport_h * 0.46).clamp(160.0, 420.0).min(safe_cap);
                     self.mobile_sheet_body(ui, shots, body_max_h);
                 }
             });
