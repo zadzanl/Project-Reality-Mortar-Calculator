@@ -4,7 +4,7 @@
 //! ranks populated PvP English servers, and maps `(mapname, gametype, bf2_mapsize)`
 //! deterministically to our 84-map catalog and `dod_layers.bin` layer IDs.
 
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use eframe::egui::Context;
 use pr_core::{DodCatalog, MapCatalog};
@@ -17,7 +17,7 @@ pub const PRSPY_API_URL: &str = "https://servers.realitymod.com/api/ServerInfo";
 pub const FETCH_COOLDOWN_S: f64 = 30.0;
 
 #[cfg(not(target_arch = "wasm32"))]
-const USER_AGENT: &str = "PR-Mortar-Calculator/0.1";
+const USER_AGENT: &str = concat!("PR-Mortar-Calculator/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveServer {
@@ -371,7 +371,11 @@ pub fn match_map_and_layer(
     Some(MatchedMapLayer { map_id, layer_id })
 }
 
-type FetchSlot = Arc<Mutex<Option<Result<Vec<LiveServer>, String>>>>;
+/// Maximum PRSPY JSON payload accepted by native/WASM fetchers (10 MiB).
+#[cfg(target_arch = "wasm32")]
+const MAX_PRSPY_BYTES: usize = 10 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const FETCH_TIMEOUT_MS: i32 = 10_000;
 
 /// Non-blocking PRSPY client with polite `30 s` cooldown and zero startup stalling.
 #[derive(Default)]
@@ -385,7 +389,7 @@ pub struct PrspyClient {
     /// When true, applies the top English server automatically once this fetch finishes.
     pub apply_top_on_finish: bool,
     last_fetch_time_s: Option<f64>,
-    slot: FetchSlot,
+    pending: Option<Receiver<Result<Vec<LiveServer>, String>>>,
 }
 
 impl PrspyClient {
@@ -410,26 +414,23 @@ impl PrspyClient {
         self.error = None;
         self.last_fetch_time_s = Some(now_s);
         self.apply_top_on_finish |= apply_top;
-        if let Ok(mut guard) = self.slot.lock() {
-            *guard = None;
-        }
-        spawn_fetch(ctx.clone(), Arc::clone(&self.slot));
+        let (tx, rx) = channel();
+        self.pending = Some(rx);
+        spawn_fetch(ctx.clone(), tx);
         true
     }
 
     /// Poll for a completed background fetch. Returns `true` when new data arrived.
     pub fn poll(&mut self) -> bool {
-        if !self.in_flight {
-            return false;
-        }
-        let finished = self
-            .slot
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
-        let Some(result) = finished else {
+        let Some(rx) = self.pending.as_ref() else {
             return false;
         };
+        let result = match rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("PRSPY fetch worker stopped unexpectedly".to_owned()),
+        };
+        self.pending = None;
         self.in_flight = false;
         match result {
             Ok(servers) => {
@@ -447,12 +448,10 @@ impl PrspyClient {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_fetch(ctx: Context, slot: FetchSlot) {
+fn spawn_fetch(ctx: Context, tx: std::sync::mpsc::Sender<Result<Vec<LiveServer>, String>>) {
     std::thread::spawn(move || {
         let outcome = fetch_blocking();
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(outcome);
-        }
+        let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 }
@@ -474,38 +473,72 @@ fn fetch_blocking() -> Result<Vec<LiveServer>, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn spawn_fetch(ctx: Context, slot: FetchSlot) {
+fn spawn_fetch(ctx: Context, tx: std::sync::mpsc::Sender<Result<Vec<LiveServer>, String>>) {
     wasm_bindgen_futures::spawn_local(async move {
         let outcome = fetch_wasm().await;
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(outcome);
-        }
+        let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 }
 
 #[cfg(target_arch = "wasm32")]
 async fn fetch_wasm() -> Result<Vec<LiveServer>, String> {
+    use eframe::wasm_bindgen::closure::Closure;
     use eframe::wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
     let window = web_sys::window().ok_or_else(|| "No browser window".to_owned())?;
-    let value = JsFuture::from(window.fetch_with_str(PRSPY_API_URL))
-        .await
-        .map_err(|_| "PRSPY offline or blocked".to_owned())?;
-    let response: web_sys::Response = value
-        .dyn_into()
-        .map_err(|_| "Unexpected fetch response".to_owned())?;
-    if !response.ok() {
-        return Err(format!("PRSPY HTTP {}", response.status()));
+    let controller = web_sys::AbortController::new()
+        .map_err(|_| "AbortController unavailable".to_owned())?;
+    let signal = controller.signal();
+    let abort_ctrl = controller.clone();
+    let abort_cb = Closure::once(move || abort_ctrl.abort());
+    let timer_id = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            abort_cb.as_ref().unchecked_ref(),
+            FETCH_TIMEOUT_MS,
+        )
+        .ok();
+
+    let init = web_sys::RequestInit::new();
+    init.set_method("GET");
+    init.set_signal(Some(&signal));
+
+    let fetched = async {
+        let value = JsFuture::from(window.fetch_with_str_and_init(PRSPY_API_URL, &init))
+            .await
+            .map_err(|_| "PRSPY offline or blocked".to_owned())?;
+        let response: web_sys::Response = value
+            .dyn_into()
+            .map_err(|_| "Unexpected fetch response".to_owned())?;
+        if !response.ok() {
+            return Err(format!("PRSPY HTTP {}", response.status()));
+        }
+        if let Ok(Some(len_hdr)) = response.headers().get("content-length") {
+            if let Ok(len) = len_hdr.parse::<u64>() {
+                if len > MAX_PRSPY_BYTES as u64 {
+                    return Err("PRSPY response too large".to_owned());
+                }
+            }
+        }
+        let text_promise = response
+            .text()
+            .map_err(|_| "Failed to read PRSPY body".to_owned())?;
+        let text = JsFuture::from(text_promise)
+            .await
+            .map_err(|_| "Failed awaiting PRSPY body".to_owned())?
+            .as_string()
+            .ok_or_else(|| "Non-text PRSPY response".to_owned())?;
+        if text.len() > MAX_PRSPY_BYTES {
+            return Err("PRSPY response exceeded size limit".to_owned());
+        }
+        parse_server_info(&text)
     }
-    let text_promise = response
-        .text()
-        .map_err(|_| "Failed to read PRSPY body".to_owned())?;
-    let text = JsFuture::from(text_promise)
-        .await
-        .map_err(|_| "Failed awaiting PRSPY body".to_owned())?
-        .as_string()
-        .ok_or_else(|| "Non-text PRSPY response".to_owned())?;
-    parse_server_info(&text)
+    .await;
+
+    if let Some(id) = timer_id {
+        window.clear_timeout_with_handle(id);
+    }
+    drop(abort_cb);
+    fetched
 }

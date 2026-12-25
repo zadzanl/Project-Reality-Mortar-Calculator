@@ -49,6 +49,8 @@ pub struct Palette {
     pub friendly: Color32,
     /// Target / danger / dispersion / `BLOCKED` ONLY (`#E84545`).
     pub danger: Color32,
+    /// High-contrast light foreground placed on top of `danger` fills.
+    pub on_danger: Color32,
     /// Trajectory vector and crisp map reticles.
     pub vector: Color32,
 }
@@ -69,6 +71,7 @@ pub const DARK: Palette = Palette {
     muted: Color32::from_rgb(0x8A, 0x96, 0xA3),
     friendly: Color32::from_rgb(0x4D, 0xB8, 0xFF),
     danger: Color32::from_rgb(0xE8, 0x45, 0x45),
+    on_danger: Color32::from_rgb(0xF5, 0xF7, 0xFA),
     vector: Color32::from_rgba_premultiplied(208, 210, 213, 217),
 };
 
@@ -88,6 +91,7 @@ pub const LIGHT: Palette = Palette {
     muted: Color32::from_rgb(0x52, 0x5E, 0x6B),
     friendly: Color32::from_rgb(0x00, 0x72, 0xC6),
     danger: Color32::from_rgb(0xC9, 0x2A, 0x2A),
+    on_danger: Color32::from_rgb(0xF5, 0xF7, 0xFA),
     vector: Color32::from_rgba_premultiplied(9, 11, 15, 217),
 };
 

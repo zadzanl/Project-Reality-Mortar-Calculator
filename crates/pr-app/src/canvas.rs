@@ -217,7 +217,7 @@ impl CalcApp {
     pub(crate) fn mobile_tap_bar(&mut self, ui: &mut Ui) {
         const H: f32 = 40.0;
         let colours = theme::palette(self.settings.dark);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.canvas.crosshair {
                 if ui
                     .add(theme::tile(true, "LOCK", colours, vec2(52.0, H)))
@@ -294,14 +294,20 @@ impl CalcApp {
         // If a dropdown popup is open (or was just dismissed by this tap), consume
         // the pointer interaction without placing/dragging pins or panning underneath.
         let popup_active = self.popup_was_open || eframe::egui::Popup::is_any_open(ui.ctx());
+        let multi_touch = ui.input(|i| i.multi_touch());
         let view = if popup_active {
             self.canvas.grab = None;
             view
         } else {
             let view = Self::zoom(ui, &response, rect, view, size);
-            let view = self.drag(ui, &response, rect, view, size, grab_radius);
-            self.clicks(ui, &response, rect, view, size, grab_radius);
-            view
+            if multi_touch.is_some() {
+                self.canvas.grab = None;
+                view
+            } else {
+                let view = self.drag(ui, &response, rect, view, size, grab_radius);
+                self.clicks(ui, &response, rect, view, size, grab_radius);
+                view
+            }
         };
         self.canvas.view = Some(view);
         self.paint_map(
@@ -374,21 +380,40 @@ impl CalcApp {
     }
 
     fn zoom(ui: &Ui, response: &Response, rect: Rect, view: MapView, size: f64) -> MapView {
-        let (scroll, pinch, interact) = ui.input(|i| {
+        let (scroll, pinch, multi, interact) = ui.input(|i| {
             (
                 i.smooth_scroll_delta().y,
                 i.zoom_delta(),
+                i.multi_touch(),
                 i.pointer.interact_pos(),
             )
         });
         let hover = response.hover_pos();
-        // Mouse wheel only zooms while hovering the map; touch pinch works without hover.
+        // Mouse wheel only zooms while hovering the map; touch pinch only applies
+        // when the gesture center lies inside the map rect.
         let wheel = if hover.is_some() { scroll } else { 0.0 };
-        let factor = f64::from((wheel / 240.0).exp() * pinch);
+        let pinch_center = multi
+            .map(|m| m.center_pos)
+            .filter(|pos| rect.contains(*pos));
+        let eff_pinch = if multi.is_some() {
+            if pinch_center.is_some() {
+                pinch
+            } else {
+                1.0
+            }
+        } else if hover.is_some() {
+            pinch
+        } else {
+            1.0
+        };
+        let factor = f64::from((wheel / 240.0).exp() * eff_pinch);
         if (factor - 1.0).abs() < 1e-6 {
             return view;
         }
-        let anchor = hover.or(interact).unwrap_or_else(|| rect.center());
+        let anchor = pinch_center
+            .or(hover)
+            .or(interact)
+            .unwrap_or_else(|| rect.center());
         view.zoomed(rect, anchor, factor, size)
     }
 

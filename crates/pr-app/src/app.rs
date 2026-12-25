@@ -16,9 +16,9 @@ use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
 use pr_core::{
     calculate_azimuth, check_traverse, compute_fire_from_ring, default_locked_elev_deg,
     grid_to_xy, parking_delta_for_shooter, range_envelope, terrain_range_envelope,
-    zero_locked_elev_deg, DodCatalog, DodLayer, DodTeam, FireFromOptions, FireFromRing, GridRef,
-    Heightmap, LayerEmplacement, MapCatalog, MapInfo, NearObstacle, ParkingDelta, TraverseCheck,
-    WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
+    zero_locked_elev_deg, triangulate_polygon, DodCatalog, DodLayer, DodTeam, FireFromOptions,
+    FireFromRing, GridRef, Heightmap, LayerEmplacement, MapCatalog, MapInfo, NearObstacle,
+    ParkingDelta, TraverseCheck, WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
 };
 
 use crate::arsenal::{offered_for_layer, on_map};
@@ -103,6 +103,18 @@ pub(crate) struct CachedParkRing {
     pub locked_label: String,
 }
 
+pub(crate) struct CachedDodZone {
+    pub team: DodTeam,
+    pub map_pts: Vec<pr_core::Vec2>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+pub(crate) struct CachedDodLayer {
+    map_name: String,
+    layer_id: String,
+    pub zones: Vec<CachedDodZone>,
+}
+
 pub(crate) struct ActiveMap {
     pub name: String,
     pub info: MapInfo,
@@ -132,11 +144,13 @@ pub struct CalcApp {
     pub(crate) map: Option<ActiveMap>,
     pub(crate) envelope_cache: Option<CachedEnvelope>,
     pub(crate) park_ring_cache: Option<CachedParkRing>,
+    pub(crate) dod_cache: Option<CachedDodLayer>,
     pub(crate) snapped: Option<SnappedEmplacement>,
     pub(crate) prspy: PrspyClient,
     pending_layer: Option<String>,
     auto_sync_triggered: bool,
     had_cli_map: bool,
+    had_cli_weapon: bool,
     pub(crate) canvas: CanvasState,
     pub(crate) inputs: Inputs,
     pub(crate) message: Option<String>,
@@ -214,6 +228,7 @@ impl CalcApp {
         let weapons = WeaponsConfig::load_default()?;
         let catalog = MapCatalog::load_default()?;
         let dod = load_default_dod_catalog()?;
+        let had_cli_weapon = args.weapon.is_some();
         if let Some(id) = &args.weapon {
             weapons
                 .by_id(id)
@@ -249,11 +264,13 @@ impl CalcApp {
             map: None,
             envelope_cache: None,
             park_ring_cache: None,
+            dod_cache: None,
             snapped: None,
             prspy: PrspyClient::default(),
             pending_layer: None,
             auto_sync_triggered: false,
             had_cli_map,
+            had_cli_weapon,
             canvas: CanvasState::default(),
             inputs: Inputs::default(),
             message: None,
@@ -385,12 +402,18 @@ impl CalcApp {
     }
 
     pub(crate) fn pick_map(&mut self, context: &Context, name: &str) {
+        self.pick_map_inner(context, name, false);
+    }
+
+    fn pick_map_inner(&mut self, context: &Context, name: &str, keep_pending_layer: bool) {
         let (Some(provider), Some(info)) = (&self.provider, self.catalog.get(name)) else {
             return;
         };
+        if !keep_pending_layer {
+            self.pending_layer = None;
+        }
         self.loader
             .start(context, provider, name.to_owned(), info.clone());
-        self.settings.map = Some(name.to_owned());
     }
 
     /// Re-query the active [`MapProvider`] for available maps (e.g. after a
@@ -514,12 +537,21 @@ impl CalcApp {
         self.snapped = None;
     }
 
-    /// Currently snapped emplacement if `YOU` is still sitting on that pin & layer.
+    /// Currently snapped emplacement if `YOU` is still sitting on that pin, layer, and weapon pair.
     pub fn snapped_emplacement(&self) -> Option<&LayerEmplacement> {
         let snapped = self.snapped.as_ref()?;
         let map = self.map.as_ref()?;
         let layer = self.active_dod_layer()?;
         if layer.id != snapped.layer_id {
+            return None;
+        }
+        let matches_weapon = self.settings.weapon == snapped.emplacement.weapon_id
+            || snapped
+                .emplacement
+                .alt_weapon_id
+                .as_deref()
+                .is_some_and(|alt| self.settings.weapon == alt);
+        if !matches_weapon {
             return None;
         }
         let launcher = self.mission.launcher?;
@@ -796,14 +828,21 @@ impl CalcApp {
             }
         } else {
             self.pending_layer = matched.layer_id;
-            self.pick_map(context, &matched.map_id);
+            self.pick_map_inner(context, &matched.map_id, true);
         }
+    }
+
+    fn has_scripted_pins(&self) -> bool {
+        self.scripted
+            .as_ref()
+            .is_some_and(|s| s.launcher.is_some() || !s.targets.is_empty() || s.snap_emplacement.is_some())
     }
 
     fn poll_prspy(&mut self, context: &Context, now_s: f64) {
         if self.settings.auto_sync_prspy
             && !self.auto_sync_triggered
             && !self.had_cli_map
+            && !self.has_scripted_pins()
             && !self.maps.is_empty()
             && self.mission.launcher.is_none()
             && self.mission.targets.is_empty()
@@ -813,7 +852,9 @@ impl CalcApp {
         }
         if self.prspy.poll() && self.prspy.apply_top_on_finish {
             self.prspy.apply_top_on_finish = false;
-            let pins_empty = self.mission.launcher.is_none() && self.mission.targets.is_empty();
+            let pins_empty = self.mission.launcher.is_none()
+                && self.mission.targets.is_empty()
+                && !self.has_scripted_pins();
             if pins_empty || self.prspy.open {
                 let top = select_top_english_server(&self.prspy.servers, self.prspy.include_coop)
                     .cloned();
@@ -832,7 +873,9 @@ impl CalcApp {
         };
         let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
         let changed_map = self.map.as_ref().is_some_and(|m| m.name != loaded.name);
+        let was_empty = self.map.is_none();
         let pending = self.pending_layer.take();
+        self.settings.map = Some(loaded.name.clone());
         // Positions and vehicle tilt tweaks belong to the map they were placed on.
         if changed_map {
             self.mission = Mission::default();
@@ -844,7 +887,7 @@ impl CalcApp {
                 .and_then(|id| self.dod.layer(&loaded.name, Some(id)))
                 .or_else(|| self.dod.layers_for(&loaded.name).first())
                 .map(|l| l.id.clone());
-        } else if self.map.is_none() {
+        } else if was_empty {
             self.settings.layer = pending
                 .as_deref()
                 .or(self.settings.layer.as_deref())
@@ -854,6 +897,7 @@ impl CalcApp {
         }
         if switching {
             self.canvas.reset();
+            self.dod_cache = None;
         }
         self.map = Some(ActiveMap {
             minimap: context.load_texture("minimap", loaded.minimap, options),
@@ -862,8 +906,12 @@ impl CalcApp {
             info: loaded.info,
             ground: loaded.ground,
         });
+        let had_snap = self
+            .scripted
+            .as_ref()
+            .is_some_and(|s| s.snap_emplacement.is_some());
         self.place_scripted();
-        if changed_map {
+        if changed_map || (was_empty && !self.had_cli_weapon && !had_snap) {
             self.sync_weapon_to_layer();
         }
     }
@@ -898,10 +946,24 @@ impl CalcApp {
         self.weapons.weapons.iter().map(|w| w.id.clone()).collect()
     }
 
+    pub fn active_weapon_id(&self) -> &str {
+        &self.settings.weapon
+    }
+
     pub fn select_weapon(&mut self, id: &str) {
         if self.weapons.by_id(id).is_some() {
             if self.settings.weapon != id {
                 self.inputs.manual_zero_m = None;
+                let keep_snap = self.snapped.as_ref().is_some_and(|s| {
+                    s.emplacement.weapon_id == id
+                        || s.emplacement
+                            .alt_weapon_id
+                            .as_deref()
+                            .is_some_and(|alt| alt == id)
+                });
+                if !keep_snap {
+                    self.snapped = None;
+                }
             }
             id.clone_into(&mut self.settings.weapon);
         }
@@ -932,6 +994,7 @@ impl CalcApp {
     /// shooter, map, weapon, gravity, or offsets actually changed.
     fn refresh_envelope_cache(&mut self) {
         if !self.settings.rings {
+            self.envelope_cache = None;
             return;
         }
         let (Some(map), Some(launcher)) = (&self.map, self.mission.launcher) else {
@@ -998,10 +1061,56 @@ impl CalcApp {
             .collect()
     }
 
+    fn refresh_dod_cache(&mut self) {
+        if !self.settings.dod {
+            return;
+        }
+        let Some(map) = &self.map else {
+            self.dod_cache = None;
+            return;
+        };
+        let Some(layer) = self.dod.layer(&map.name, self.settings.layer.as_deref()) else {
+            self.dod_cache = None;
+            return;
+        };
+        if self
+            .dod_cache
+            .as_ref()
+            .is_some_and(|c| c.map_name == map.name && c.layer_id == layer.id)
+        {
+            return;
+        }
+        let size = map.info.size;
+        let zones = layer
+            .zones
+            .iter()
+            .filter_map(|zone| {
+                let map_pts = zone.map_points(size);
+                if map_pts.len() < 3 {
+                    return None;
+                }
+                let triangles = triangulate_polygon(&map_pts);
+                Some(CachedDodZone {
+                    team: zone.team,
+                    map_pts,
+                    triangles,
+                })
+            })
+            .collect();
+        self.dod_cache = Some(CachedDodLayer {
+            map_name: map.name.clone(),
+            layer_id: layer.id.clone(),
+            zones,
+        });
+    }
+
     fn finish_loading(&mut self, context: &Context) {
         match self.loader.poll() {
             Some(Ok(loaded)) => self.install_map(context, loaded),
-            Some(Err(error)) => self.message = Some(error),
+            Some(Err(error)) => {
+                self.pending_layer = None;
+                self.message = Some(error);
+            }
             None => {}
         }
     }
@@ -1107,6 +1216,7 @@ impl CalcApp {
         self.finish_loading(&context);
         let now_s = ui.input(|i| i.time);
         self.poll_prspy(&context, now_s);
+        self.refresh_dod_cache();
         self.refresh_envelope_cache();
         self.refresh_park_ring_cache();
         self.salvos.prune(now_s);
@@ -1214,7 +1324,11 @@ impl CalcApp {
                 self.mobile_sheet_handle(ui);
                 if self.keypad.open {
                     ui.separator();
-                    self.grid_picker_ui(ui);
+                    let safe_cap = (viewport_h - insets.top - insets.bottom - 180.0).max(160.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("mobile-grid-picker-scroll")
+                        .max_height(safe_cap)
+                        .show(ui, |ui| self.grid_picker_ui(ui));
                 } else if self.sheet_open {
                     ui.separator();
                     let safe_cap = (viewport_h - insets.top - insets.bottom - 240.0).max(140.0);

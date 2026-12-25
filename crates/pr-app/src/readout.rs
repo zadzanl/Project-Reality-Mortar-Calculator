@@ -97,7 +97,7 @@ fn blocked_banner(ui: &mut Ui, text: &str, colours: &Palette) {
                 RichText::new(text)
                     .family(semibold_family())
                     .size(12.5)
-                    .color(colours.inverted_bg),
+                    .color(colours.on_danger),
             );
         });
 }
@@ -106,8 +106,13 @@ fn driver_cue_text(
     locked_label: &str,
     delta: &ParkingDelta,
     follows_chassis: bool,
+    colours: &Palette,
 ) -> (String, Color32) {
-    const AMBER: Color32 = Color32::from_rgb(0xF5, 0xA6, 0x23);
+    let amber = if colours.background.r() > 128 {
+        Color32::from_rgb(0x9A, 0x5B, 0x00)
+    } else {
+        Color32::from_rgb(0xF5, 0xA6, 0x23)
+    };
     let move_cmd = if delta.drive_forward_m > 10.0 {
         format!("DRIVE FWD {:.0}M", delta.drive_forward_m)
     } else if delta.drive_forward_m < -10.0 {
@@ -116,15 +121,15 @@ fn driver_cue_text(
         "ON RING · FIRE".to_owned()
     };
     let (suffix, color) = if delta.ring_status == ParkStatus::BlockedOrDod {
-        (" · BLOCKED/DOD".to_owned(), Color32::from_rgb(0xE8, 0x45, 0x45))
+        (" · BLOCKED/DOD".to_owned(), colours.danger)
     } else if follows_chassis && delta.roll_deg.abs() >= 3.0 {
-        (format!(" · ROLL {:+.1}°", delta.roll_deg), AMBER)
+        (format!(" · ROLL {:+.1}°", delta.roll_deg), amber)
     } else if delta.ring_status == ParkStatus::Sloped {
-        (" · SLOPED".to_owned(), AMBER)
+        (" · SLOPED".to_owned(), amber)
     } else if delta.drive_forward_m.abs() <= 10.0 {
-        (String::new(), Color32::from_rgb(0x4D, 0xB8, 0xFF))
+        (String::new(), colours.friendly)
     } else {
-        (String::new(), Color32::from_rgb(0xF5, 0xF7, 0xFA))
+        (String::new(), colours.text)
     };
     (format!("{locked_label} · {move_cmd}{suffix}"), color)
 }
@@ -401,13 +406,8 @@ impl CalcApp {
                 .as_ref()
                 .map(|c| c.locked_label.clone())
                 .unwrap_or_else(|| self.park_ring_locked_angle().1);
-            let (line, col) = driver_cue_text(&locked, &delta, weapon.follows_chassis());
-            let fg = if !self.settings.dark && col == Color32::from_rgb(0xF5, 0xF7, 0xFA) {
-                colours.text
-            } else {
-                col
-            };
-            (line, fg)
+            let (line, col) = driver_cue_text(&locked, &delta, weapon.follows_chassis(), colours);
+            (line, col)
         } else if let Some(cached) = &self.park_ring_cache {
             let slope_note = if weapon.follows_chassis() {
                 if cached.ring.include_terrain_slope {
@@ -511,7 +511,7 @@ impl CalcApp {
                         colours.inverted_bg
                     };
                     let fg = if pulse {
-                        colours.inverted_bg
+                        colours.on_danger
                     } else {
                         colours.inverted_fg
                     };
@@ -595,12 +595,9 @@ impl CalcApp {
                     .as_ref()
                     .map(|c| c.locked_label.clone())
                     .unwrap_or_else(|| self.park_ring_locked_angle().1);
-                let (cue, col) = driver_cue_text(&locked, &delta, self.weapon().follows_chassis());
-                let fg = if !self.settings.dark && col == Color32::from_rgb(0xF5, 0xF7, 0xFA) {
-                    colours.text
-                } else {
-                    col
-                };
+                let (cue, col) =
+                    driver_cue_text(&locked, &delta, self.weapon().follows_chassis(), colours);
+                let fg = col;
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), 34.0),
                     Layout::left_to_right(Align::Center),
@@ -640,7 +637,7 @@ impl CalcApp {
                                 RichText::new(text)
                                     .family(semibold_family())
                                     .size(10.5)
-                                    .color(colours.inverted_bg),
+                                    .color(colours.on_danger),
                             );
                         });
                 }
@@ -689,45 +686,57 @@ impl CalcApp {
                         } else {
                             dod_badge.or(weapon_badge)
                         };
-                        ui.label(
-                            RichText::new(format!("{:.1}°", solution.azimuth_deg))
-                                .monospace()
-                                .size(19.0)
-                                .color(colours.text),
-                        );
-                        ui.label(
-                            RichText::new(elev_primary.to_ascii_uppercase())
-                                .monospace()
-                                .size(19.0)
-                                .color(colours.text),
-                        );
-                        if badge.is_none() {
-                            ui.label(
-                                RichText::new(elev_secondary.to_ascii_uppercase())
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(colours.muted),
-                            );
-                        }
-                        ui.label(
-                            RichText::new(format!("{:.0}M", solution.distance))
-                                .monospace()
-                                .size(12.0)
-                                .color(colours.muted),
-                        );
-                        if let Some(label) = badge {
-                            Frame::NONE
-                                .fill(colours.danger)
-                                .inner_margin(Margin::symmetric(4, 2))
-                                .show(ui, |ui| {
+                        let avail_w = ui.available_width();
+                        let btns_w = 96.0;
+                        let left_w = (avail_w - btns_w).max(120.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, 34.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                                ui.label(
+                                    RichText::new(format!("{:.1}°", solution.azimuth_deg))
+                                        .monospace()
+                                        .size(18.0)
+                                        .color(colours.text),
+                                );
+                                ui.label(
+                                    RichText::new(elev_primary.to_ascii_uppercase())
+                                        .monospace()
+                                        .size(18.0)
+                                        .color(colours.text),
+                                );
+                                if badge.is_none() && left_w >= 260.0 {
                                     ui.label(
-                                        RichText::new(label)
-                                            .family(semibold_family())
-                                            .size(10.5)
-                                            .color(colours.inverted_bg),
+                                        RichText::new(elev_secondary.to_ascii_uppercase())
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(colours.muted),
                                     );
-                                });
-                        }
+                                }
+                                if left_w >= 210.0 {
+                                    ui.label(
+                                        RichText::new(format!("{:.0}M", solution.distance))
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(colours.muted),
+                                    );
+                                }
+                                if let Some(label) = badge {
+                                    Frame::NONE
+                                        .fill(colours.danger)
+                                        .inner_margin(Margin::symmetric(4, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(label)
+                                                    .family(semibold_family())
+                                                    .size(10.0)
+                                                    .color(colours.on_danger),
+                                            );
+                                        });
+                                }
+                            },
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.add(theme::action("COPY", vec2(44.0, 34.0))).clicked() {
                                 copy_clicked = true;
@@ -760,7 +769,7 @@ impl CalcApp {
                                         RichText::new(label)
                                             .family(semibold_family())
                                             .size(10.5)
-                                            .color(colours.inverted_bg),
+                                            .color(colours.on_danger),
                                     );
                                 });
                         }

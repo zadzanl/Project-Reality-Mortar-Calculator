@@ -862,3 +862,59 @@ fn decode_webp_rejects_oversized_vp8x_header() {
         .expect("oversized WebP must error");
     assert!(err.contains("exceed limit") || err.contains("map image"), "{err}");
 }
+
+#[test]
+fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
+    use eframe::egui::{ColorImage, Context};
+    use pr_app::app::CalcApp;
+    use pr_app::cli::Args;
+    use pr_app::library::LoadedMap;
+    use pr_core::{Heightmap, MapCatalog};
+
+    let ctx = Context::default();
+    let catalog = MapCatalog::load_default().expect("maps.toml");
+
+    // S3-001: Switching away from a dual-ammo snapped emplacement clears snapped state.
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = catalog.get("kafar_halab").expect("kafar_halab").clone();
+    let res = 17;
+    app.install_map(
+        &ctx,
+        LoadedMap {
+            name: "kafar_halab".into(),
+            info: info.clone(),
+            ground: Heightmap::new(res, info.size, info.height_scale, vec![0; res * res]).unwrap(),
+            minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
+            contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+        },
+    );
+    app.select_layer("gpm_cq/64");
+    assert!(app.snap_to_emplacement(0));
+    assert!(app.snapped_emplacement().is_some());
+    app.select_weapon("mortar_m252");
+    assert!(app.snapped_emplacement().is_none());
+
+    // S3-003: Initial install_map on Al Basrah Insurgency syncs default mortar_m252 -> mortar_insurgent.
+    let mut app2 = CalcApp::headless(Args {
+        layer: Some("gpm_insurgency/64".into()),
+        ..Args::default()
+    })
+    .expect("app2");
+    let b_info = catalog.get("albasrah_2").expect("albasrah_2").clone();
+    app2.install_map(
+        &ctx,
+        LoadedMap {
+            name: "albasrah_2".into(),
+            info: b_info.clone(),
+            ground: Heightmap::new(res, b_info.size, b_info.height_scale, vec![0; res * res]).unwrap(),
+            minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
+            contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+        },
+    );
+    assert!(
+        app2.active_weapon_availability().is_available(),
+        "expected initial layer weapon sync on albasrah_2 ins64, got {:?}",
+        app2.active_weapon_availability()
+    );
+    assert_eq!(app2.active_weapon_id(), "mortar_insurgent");
+}

@@ -8,12 +8,12 @@ use eframe::egui::{
     Vec2 as Offset,
 };
 use pr_core::{
-    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, triangulate_polygon,
+    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, range_envelope,
     xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus, Vec2, WeaponsConfig,
     GRID_COLUMNS,
 };
 
-use crate::app::{ActiveMap, CachedEnvelope, CalcApp};
+use crate::app::{ActiveMap, CachedDodLayer, CachedEnvelope, CalcApp};
 use crate::fire::Shot;
 use crate::theme::{semibold_family, DARK};
 use crate::view::MapView;
@@ -172,9 +172,9 @@ impl Sheet<'_> {
         }
     }
 
-    /// BF5 translucent Dome of Death (DOD) polygons triangulated via ear clipping
-    /// so concave BF2 polygons render cleanly with zero fan-fill glitches.
-    fn dod_zones(&self, layer: &DodLayer) {
+    /// BF5 translucent Dome of Death (DOD) polygons using cached ear-clipping triangles
+    /// so concave BF2 polygons render cleanly with zero per-frame triangulation work.
+    fn dod_zones(&self, cached: &CachedDodLayer) {
         let size = self.map.info.size;
         let whole = Rect::from_min_max(
             self.at(Vec2::new(0.0, 0.0)),
@@ -185,9 +185,8 @@ impl Sheet<'_> {
             return;
         }
         let painter = self.painter.with_clip_rect(clip);
-        for zone in &layer.zones {
-            let map_pts = zone.map_points(size);
-            if map_pts.len() < 3 {
+        for zone in &cached.zones {
+            if zone.map_pts.len() < 3 {
                 continue;
             }
             let base = match zone.team {
@@ -196,16 +195,15 @@ impl Sheet<'_> {
             };
             let fill = faded(base, 31); // ~12% translucent BF5 wash
             let border = Stroke::new(1.5, faded(base, 195));
-            let screen_pts: Vec<Pos2> = map_pts.iter().map(|&p| self.at(p)).collect();
-            let triangles = triangulate_polygon(&map_pts);
-            if !triangles.is_empty() {
+            let screen_pts: Vec<Pos2> = zone.map_pts.iter().map(|&p| self.at(p)).collect();
+            if !zone.triangles.is_empty() {
                 let mut mesh = Mesh::default();
                 mesh.vertices.reserve(screen_pts.len());
                 for &pos in &screen_pts {
                     mesh.colored_vertex(pos, fill);
                 }
-                mesh.indices.reserve(triangles.len() * 3);
-                for [a, b, c] in triangles {
+                mesh.indices.reserve(zone.triangles.len() * 3);
+                for &[a, b, c] in &zone.triangles {
                     mesh.add_triangle(a as u32, b as u32, c as u32);
                 }
                 painter.add(Shape::mesh(mesh));
@@ -765,8 +763,8 @@ impl CalcApp {
         };
         sheet.base(self.settings.contours, self.settings.contour_opacity);
         if self.settings.dod {
-            if let Some(layer) = self.active_dod_layer() {
-                sheet.dod_zones(layer);
+            if let Some(cached) = &self.dod_cache {
+                sheet.dod_zones(cached);
             }
         }
         if self.settings.grid {
@@ -774,7 +772,11 @@ impl CalcApp {
         }
         if self.settings.emplacements {
             if let Some(layer) = self.active_dod_layer() {
-                let snapped_range = self.envelope_cache.as_ref().map(|e| e.far_flat);
+                let snapped_range = self.envelope_cache.as_ref().map(|e| e.far_flat).or_else(|| {
+                    self.snapped_emplacement().and_then(|_| {
+                        range_envelope(self.weapon(), self.setup().base_gravity()).map(|(_, far)| far)
+                    })
+                });
                 sheet.emplacements(layer, &self.weapons, self.snapped_index(), snapped_range);
             }
         }
