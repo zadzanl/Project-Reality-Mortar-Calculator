@@ -103,12 +103,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             archive: pr-mortar-linux-x86_64.tar.gz
             kind: linux
-          - os: macos-14
+          - os: macos-latest
             platform: macOS-arm64
             target: aarch64-apple-darwin
             archive: pr-mortar-macos-arm64.zip
             kind: macos
-          - os: macos-14
+          - os: macos-latest
             platform: macOS-x86_64
             target: x86_64-apple-darwin
             archive: pr-mortar-macos-x86_64.zip
@@ -302,7 +302,12 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install prebuilt cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: |
+          mkdir -p /tmp/cargo-ndk
+          curl -fsSL https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-musl-v4.1.2.tgz \
+            | tar -xz -C /tmp/cargo-ndk
+          install -m 0755 "$(find /tmp/cargo-ndk -name cargo-ndk -type f | head -n1)" /usr/local/bin/cargo-ndk
+          cargo ndk --version
       - name: Locate Android NDK and build-tools
         run: |
           NDK_DIR="${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)}"
