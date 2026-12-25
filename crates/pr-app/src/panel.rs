@@ -91,12 +91,12 @@ fn popup_option(ui: &mut Ui, selected: bool, label: impl Into<String>, narrow: b
 /// below the button) so dropdown items never slide behind system navigation bars.
 fn safe_combo(
     ui: &mut Ui,
-    id_salt: impl Hash + std::fmt::Debug,
+    id_source: impl Hash + std::fmt::Debug,
     spec: SafeCombo<'_>,
     open_popup_rect: &mut Option<Rect>,
     menu_contents: impl FnOnce(&mut Ui),
 ) {
-    let button_id = ui.make_persistent_id(id_salt);
+    let button_id = ui.make_persistent_id(id_source);
     let popup_id = button_id.with("popup");
     let is_open = Popup::is_id_open(ui.ctx(), popup_id);
 
@@ -262,7 +262,7 @@ struct PopupEnv<'a> {
 }
 
 /// Column, row and keypad lists. Sets `picked` when one is chosen.
-fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>, env: &mut PopupEnv<'_>) {
+fn grid_lists(ui: &mut Ui, id_prefix: &str, picked: &mut Option<GridRef>, env: &mut PopupEnv<'_>) {
     let base = picked.unwrap_or(GridRef {
         column: 'A',
         row: 1,
@@ -276,7 +276,7 @@ fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>, env: &mut P
     let col_label = shown(column.to_string());
     safe_combo(
         ui,
-        (salt, "column"),
+        (id_prefix, "column"),
         SafeCombo {
             selected_text: &col_label,
             button_width: 42.0,
@@ -299,7 +299,7 @@ fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>, env: &mut P
     let row_label = shown(row.to_string());
     safe_combo(
         ui,
-        (salt, "row"),
+        (id_prefix, "row"),
         SafeCombo {
             selected_text: &row_label,
             button_width: 42.0,
@@ -322,7 +322,7 @@ fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>, env: &mut P
     let kp_label = shown(format!("KP {keypad}"));
     safe_combo(
         ui,
-        (salt, "keypad"),
+        (id_prefix, "keypad"),
         SafeCombo {
             selected_text: &kp_label,
             button_width: 56.0,
@@ -351,7 +351,7 @@ fn grid_lists(ui: &mut Ui, salt: &str, picked: &mut Option<GridRef>, env: &mut P
 /// square, or why the typed one is not a square.
 fn position_row(
     ui: &mut Ui,
-    salt: &str,
+    id_prefix: &str,
     size: f64,
     text: &mut String,
     current: Option<Vec2>,
@@ -361,7 +361,7 @@ fn position_row(
     let mut picked = grid;
     let mut error = None;
     ui.horizontal(|ui| {
-        let id = ui.make_persistent_id((salt, "text"));
+        let id = ui.make_persistent_id((id_prefix, "text"));
         if !ui.memory(|memory| memory.has_focus(id)) {
             *text = grid.map(|g| g.to_string()).unwrap_or_default();
         }
@@ -377,7 +377,7 @@ fn position_row(
                 Err(reason) => error = Some(reason.to_string()),
             }
         }
-        grid_lists(ui, salt, &mut picked, env);
+        grid_lists(ui, id_prefix, &mut picked, env);
     });
     if let Some(error) = error {
         return Some(Err(error));
