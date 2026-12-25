@@ -693,6 +693,11 @@ impl CalcApp {
                         } else {
                             left_w >= 210.0
                         };
+                        let hero_sz = if badge.is_some() && left_w < 220.0 {
+                            16.5
+                        } else {
+                            18.0
+                        };
                         ui.allocate_ui_with_layout(
                             vec2(left_w, 36.0),
                             Layout::left_to_right(Align::Center),
@@ -701,13 +706,13 @@ impl CalcApp {
                                 ui.label(
                                     RichText::new(format!("{:.1}°", solution.azimuth_deg))
                                         .monospace()
-                                        .size(18.0)
+                                        .size(hero_sz)
                                         .color(colours.text),
                                 );
                                 ui.label(
                                     RichText::new(elev_primary.to_ascii_uppercase())
                                         .monospace()
-                                        .size(18.0)
+                                        .size(hero_sz)
                                         .color(colours.text),
                                 );
                                 if badge.is_none() && left_w >= 260.0 {

@@ -1124,12 +1124,12 @@ fn mobile_360pt_readout_bar_and_landscape_keypad_render_without_overlap() {
 
     let context = Context::default();
     let mut app = CalcApp::headless(Args::default()).expect("app");
+    // `fallujah_west` (< 2 km) forces the `NO MORTAR` badge on the default M252 weapon.
     app.install_map(&context, flat_map());
     app.mission.launcher = Some(Vec2::new(500.0, 500.0));
     app.mission.aim_at(Vec2::new(900.0, 500.0));
 
     let phone = vec2(360.0, 800.0);
-    // Warm up layout, then inspect text/button rects for COPY, FIRED, and badge on 360 pt.
     let mut last_out = None;
     for _ in 0..2 {
         let mut out = context.run_ui(
@@ -1143,36 +1143,51 @@ fn mobile_360pt_readout_bar_and_landscape_keypad_render_without_overlap() {
         last_out = Some(out);
     }
     let out = last_out.expect("frame");
-    let mut rects: Vec<(String, Rect)> = Vec::new();
+    let mut items: Vec<(String, Rect, Rect)> = Vec::new();
     for clipped in &out.shapes {
         if let Shape::Text(t) = &clipped.shape {
             let txt = t.galley.text().to_owned();
             if matches!(txt.as_str(), "COPY" | "FIRED" | "NO MORTAR") {
-                rects.push((txt, Rect::from_min_size(t.pos, t.galley.size())));
+                items.push((txt, Rect::from_min_size(t.pos, t.galley.size()), clipped.clip_rect));
             }
         }
     }
-    let find = |needle: &str| rects.iter().find(|(s, _)| s == needle).map(|(_, r)| *r);
-    let copy_r = find("COPY").expect("COPY button visible at 360 pt");
-    let fired_r = find("FIRED").expect("FIRED button visible at 360 pt");
-    assert!(copy_r.max.x <= 360.0, "COPY clipped: {copy_r:?}");
+    let find = |needle: &str| {
+        items
+            .iter()
+            .find(|(s, _, _)| s == needle)
+            .map(|(_, r, clip)| (*r, *clip))
+    };
+    let (copy_r, copy_clip) = find("COPY").expect("COPY button visible at 360 pt");
+    let (fired_r, fired_clip) = find("FIRED").expect("FIRED button visible at 360 pt");
+    let (badge_r, badge_clip) = find("NO MORTAR").expect("NO MORTAR badge visible on fallujah_west");
+    assert!(copy_r.max.x <= copy_clip.max.x.min(360.0) + 0.5, "COPY clipped: {copy_r:?} in {copy_clip:?}");
+    assert!(fired_r.max.x <= fired_clip.max.x + 0.5, "FIRED clipped: {fired_r:?} in {fired_clip:?}");
+    assert!(badge_r.max.x <= badge_clip.max.x + 0.5, "NO MORTAR clipped: {badge_r:?} in {badge_clip:?}");
     assert!(fired_r.max.x <= copy_r.min.x + 1.0, "FIRED overlaps COPY: {fired_r:?} vs {copy_r:?}");
-    if let Some(badge_r) = find("NO MORTAR") {
-        assert!(
-            badge_r.max.x <= fired_r.min.x + 1.0,
-            "NO MORTAR badge overlaps FIRED: {badge_r:?} vs {fired_r:?}"
-        );
-    }
-
-    // Also render landscape viewport with GridPicker open inside its ScrollArea.
-    app.keypad.open_for(pr_app::keypad::PickerTarget::Target, None);
-    run(
-        &mut app,
-        &context,
-        RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 360.0))),
-            ..Default::default()
-        },
+    assert!(
+        badge_r.max.x <= fired_r.min.x + 1.0,
+        "NO MORTAR badge overlaps FIRED: {badge_r:?} vs {fired_r:?}"
     );
-    assert!(app.canvas_rect().is_some());
+
+    // Render 640x360 landscape with GridPicker open inside its ScrollArea and verify it fits.
+    app.keypad.open_for(pr_app::keypad::PickerTarget::Target, None);
+    let mut ls_out = None;
+    for _ in 0..2 {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 360.0))),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        ls_out = Some(out);
+    }
+    let ls_out = ls_out.expect("landscape frame");
+    let has_shooter_tab = ls_out.shapes.iter().any(|c| {
+        matches!(&c.shape, Shape::Text(t) if t.galley.text() == "SHOOTER" && t.pos.y >= 0.0 && t.pos.y < 360.0)
+    });
+    assert!(has_shooter_tab, "expected SHOOTER tab visible in 640x360 landscape keypad");
+    assert!(app.canvas_rect().is_some_and(|r| r.height() > 0.0 && r.max.y <= 360.0));
 }

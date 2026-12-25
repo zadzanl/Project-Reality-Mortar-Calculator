@@ -1441,7 +1441,7 @@ fn fire_from_scan_cap(
         }
     }
     let diag = heightmap.map_size * std::f64::consts::SQRT_2;
-    (flat_range_m, r_cap.clamp(30.0, diag))
+    (flat_range_m, r_cap.clamp(30.0_f64.min(diag), diag))
 }
 
 /// Reverse-solve a terrain-aware **Fire-From Ring** around `target_xy` for a

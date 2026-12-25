@@ -495,7 +495,7 @@ async fn fetch_wasm() -> Result<Vec<LiveServer>, String> {
     let bytes =
         pr_assets::wasm_fetch_bytes(PRSPY_API_URL, MAX_PRSPY_BYTES, FETCH_TIMEOUT_MS, false)
             .await
-            .map_err(|_| "PRSPY offline or blocked".to_owned())?;
+            .map_err(|e| format!("PRSPY offline or blocked ({e})"))?;
     let text = String::from_utf8(bytes).map_err(|_| "Non-text PRSPY response".to_owned())?;
     parse_server_info(&text)
 }
