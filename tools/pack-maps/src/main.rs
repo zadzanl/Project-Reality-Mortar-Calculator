@@ -164,21 +164,30 @@ fn read_png(path: &Path) -> Result<Image> {
 /// between them. Near 1 means the lines are not where the app will draw them.
 fn grid_line_contrast(image: &Image) -> f64 {
     let size = image.width.min(image.height);
+    if size < 2 * LINE_NEIGHBOUR + 3 {
+        return 0.0;
+    }
     let luma = |x: usize, y: usize| {
         let at = (y * image.width + x) * 3;
         f64::from(image.rgb[at]) + f64::from(image.rgb[at + 1]) + f64::from(image.rgb[at + 2])
     };
     // Change across column (or row) `p`, sampled along the other axis.
     let edge = |p: usize, vertical: bool| {
+        if p < LINE_NEIGHBOUR || p + LINE_NEIGHBOUR >= size {
+            return 0.0;
+        }
         let samples = (0..size).step_by(7);
+        let count = samples.clone().count();
+        if count == 0 {
+            return 0.0;
+        }
         let total: f64 = samples
-            .clone()
             .map(|other| {
                 let at = |q: usize| if vertical { luma(q, other) } else { luma(other, q) };
                 (at(p) - 0.5 * (at(p - LINE_NEIGHBOUR) + at(p + LINE_NEIGHBOUR))).abs()
             })
             .sum();
-        total / samples.count() as f64
+        total / count as f64
     };
     let offset = pr_grid_offset(size as f64);
     let cell = pr_grid_scale(size as f64);
@@ -186,8 +195,14 @@ fn grid_line_contrast(image: &Image) -> f64 {
         (1..13)
             .flat_map(|line| [true, false].map(|vertical| (line, vertical)))
             .map(|(line, vertical)| {
-                let centre = (offset + (f64::from(line) + shift) * cell).round() as usize;
-                (centre - 1..=centre + 1)
+                let raw = (offset + (f64::from(line) + shift) * cell).round();
+                if !raw.is_finite() || raw < 0.0 {
+                    return 0.0;
+                }
+                let centre = (raw as usize).min(size - 1);
+                let lo = centre.saturating_sub(1);
+                let hi = (centre + 1).min(size - 1);
+                (lo..=hi)
                     .map(|p| edge(p, vertical))
                     .fold(0.0, f64::max)
             })
@@ -333,14 +348,13 @@ fn main() -> Result<()> {
             Err(error) => failed.push(error),
         }
     }
+    if !failed.is_empty() {
+        return Err(format!("failed (manifest not updated):\n  {}", failed.join("\n  ")).into());
+    }
     let indexed = write_manifest(&args.out, &catalog)?;
     println!(
         "packed {packed} maps, {:.1} MB (manifest: {indexed} maps)",
         total as f64 / 1e6
     );
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("failed:\n  {}", failed.join("\n  ")).into())
-    }
+    Ok(())
 }
