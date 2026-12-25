@@ -103,12 +103,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             archive: pr-mortar-linux-x86_64.tar.gz
             kind: linux
-          - os: macos-latest
+          - os: macos-15-intel
             platform: macOS-arm64
             target: aarch64-apple-darwin
             archive: pr-mortar-macos-arm64.zip
             kind: macos
-          - os: macos-latest
+          - os: macos-15-intel
             platform: macOS-x86_64
             target: x86_64-apple-darwin
             archive: pr-mortar-macos-x86_64.zip
@@ -355,7 +355,7 @@ jobs:
           IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$BASE_VER"
           VERSION_CODE=$(( ${V_MAJ:-2} * 10000 + ${V_MIN:-0} * 100 + ${V_PAT:-0} ))
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > /tmp/release.keystore
             export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
             APK_SUFFIX=""
           else
