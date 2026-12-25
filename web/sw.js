@@ -4,7 +4,7 @@
 // - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
 //   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
 
-const SHELL_CACHE = "pr-mortar-shell-v3";
+const SHELL_CACHE = "pr-mortar-shell-v4";
 const MAPS_CACHE = "pr-mortar-maps-v1";
 
 const SHELL_ASSETS = [
@@ -23,7 +23,19 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then((cache) =>
+        Promise.all(
+          SHELL_ASSETS.map((asset) =>
+            cache.add(new Request(asset, { cache: "reload" }))
+          )
+        ).then(() =>
+          // Best-effort precache of the map catalog so first-install offline
+          // launches have the map list without failing mapless local shells.
+          cache
+            .add(new Request("./packed_maps/manifest.json", { cache: "reload" }))
+            .catch(() => {})
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -56,11 +68,15 @@ self.addEventListener("fetch", (event) => {
       caches.open(MAPS_CACHE).then(async (cache) => {
         const cached = await cache.match(request);
         if (cached) return cached;
-        const response = await fetch(request);
-        if (response.ok) {
-          cache.put(request, response.clone());
+        try {
+          const response = await fetch(request);
+          if (response.ok) {
+            cache.put(request, response.clone());
+          }
+          return response;
+        } catch (_) {
+          return new Response("Map offline and not cached", { status: 503 });
         }
-        return response;
       })
     );
     return;

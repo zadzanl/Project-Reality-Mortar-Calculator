@@ -65,12 +65,17 @@ jobs:
         id: download
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_MAPS_TAG: ${{ inputs.maps_tag }}
+          REPO: ${{ github.repository }}
         run: |
-          TAG="${{ inputs.maps_tag }}"
-          TAG="${TAG:-$DEFAULT_MAPS_TAG}"
+          TAG="${INPUT_MAPS_TAG:-$DEFAULT_MAPS_TAG}"
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid maps_tag: ${TAG}" >&2
+            exit 1
+          fi
           echo "maps_tag=${TAG}" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          if gh release download "$TAG" --repo "${{ github.repository }}" -p "pr-maps-pack.zip" -D dist 2>/dev/null; then
+          if gh release download "$TAG" --repo "$REPO" -p "pr-maps-pack.zip" -D dist 2>/dev/null; then
             ls -lh dist/pr-maps-pack.zip
             echo "has_maps=true" >> "$GITHUB_OUTPUT"
           else
@@ -153,13 +158,21 @@ jobs:
           tar -czf dist/${{ matrix.archive }} -C dist pr-mortar
       - name: Package macOS .app bundle
         if: matrix.kind == 'macos'
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ -z "$VERSION" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.version }}"
-            VERSION="${VERSION#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="2.0.0"
           fi
-          VERSION="${VERSION:-2.0.0}"
+          BASE_VER="${VERSION%%-*}"
+          if [[ ! "$BASE_VER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Invalid version string: ${VERSION}" >&2
+            exit 1
+          fi
           APP="dist/PR Mortar Calculator.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
@@ -344,22 +357,45 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ -z "$VERSION" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            VERSION="${{ inputs.version }}"
-            VERSION="${VERSION#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="2.0.0"
           fi
-          VERSION="${VERSION:-2.0.0}"
           BASE_VER="${VERSION%%-*}"
+          if [[ ! "$BASE_VER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Invalid version string: ${VERSION}" >&2
+            exit 1
+          fi
           IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$BASE_VER"
-          VERSION_CODE=$(( ${V_MAJ:-2} * 10000 + ${V_MIN:-0} * 100 + ${V_PAT:-0} ))
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          VERSION_CODE=$(( 10#${V_MAJ:-2} * 10000 + 10#${V_MIN:-0} * 100 + 10#${V_PAT:-0} ))
+          SIGN_COUNT=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && SIGN_COUNT=$((SIGN_COUNT + 1))
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && SIGN_COUNT=$((SIGN_COUNT + 1))
+          [ -n "$ANDROID_KEY_ALIAS" ] && SIGN_COUNT=$((SIGN_COUNT + 1))
+          [ -n "$ANDROID_KEY_PASSWORD" ] && SIGN_COUNT=$((SIGN_COUNT + 1))
+          IS_RELEASE=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] || [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
+            IS_RELEASE=true
+          fi
+          if [ "$SIGN_COUNT" -gt 0 ] && [ "$SIGN_COUNT" -lt 4 ]; then
+            echo "::error::Partial Android signing secrets configured (${SIGN_COUNT}/4); set all 4 ANDROID_KEYSTORE_*/ANDROID_KEY_* secrets." >&2
+            exit 1
+          fi
+          if [ "$SIGN_COUNT" -eq 4 ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \r\n\t' | base64 -d > /tmp/release.keystore
             export ANDROID_KEYSTORE_PATH=/tmp/release.keystore
             APK_SUFFIX=""
+          elif [ "$IS_RELEASE" = "true" ]; then
+            echo "::error::Refusing to publish unsigned APKs for a release build; configure ANDROID_KEYSTORE_* secrets." >&2
+            exit 1
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; publishing unsigned APKs."
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; building unsigned APKs for non-release verification."
             APK_SUFFIX="-unsigned"
           fi
           chmod +x android/gradlew
@@ -404,37 +440,56 @@ jobs:
           cat SHA256SUMS.txt
       - name: Determine release tag
         id: tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
+          MAPS_TAG: ${{ needs.fetch-maps.outputs.maps_tag }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            TAG_NAME="${INPUT_VERSION}"
           else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            TAG_NAME="${GITHUB_REF_NAME}"
           fi
+          if [[ ! "$TAG_NAME" =~ ^v[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::Invalid release tag name: ${TAG_NAME}" >&2
+            exit 1
+          fi
+          echo "name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Quick Start (Desktop)"
+            echo "1. Download your platform archive (\`pr-mortar-*.zip\` / \`.tar.gz\`) and \`pr-maps-pack.zip\` (hosted under \`${MAPS_TAG}\`)."
+            echo "2. Extract \`pr-maps-pack.zip\` so \`packed_maps/\` sits next to \`pr-mortar\` (or in your OS app-data folder: \`%APPDATA%\\pr-mortar\\packed_maps\`, \`~/.local/share/pr-mortar/packed_maps\`, or \`~/Library/Application Support/pr-mortar/packed_maps\`)."
+            echo "3. Launch \`pr-mortar\` (no \`--maps\` flag needed)."
+            echo ""
+            echo "### Android (\`arm64-v8a\`, 16 KB Page Aligned)"
+            if [ "$HAS_MAPS" = "true" ]; then
+              echo "- **Full Offline APK** (\`pr-mortar-android-arm64-full.apk\`): includes all 84 \`.prmap\` files ready offline on first launch."
+            else
+              echo "- **Full Offline APK:** *not built for this release* (\`${MAPS_TAG}\` map pack was unavailable)."
+            fi
+            echo "- **Lite APK** (\`pr-mortar-android-arm64-lite.apk\`): tiny ~5 MB core app; copy desired \`.prmap\` files into \`Android/data/com.projectreality.mortarcalculator/files/packed_maps/\` and tap **RELOAD MAPS**."
+            echo ""
+            echo "### Local Web / iOS Offline PWA"
+            if [ "$HAS_MAPS" = "true" ]; then
+              echo "- Open the hosted GitHub Pages URL in Safari on iOS → **Share → Add to Home Screen** (each map caches offline automatically on first open)."
+            else
+              echo "- Hosted GitHub Pages map bundle was skipped because \`${MAPS_TAG}\` was unavailable."
+            fi
+            echo "- Or unzip \`pr-mortar-web-pwa.zip\` + \`pr-maps-pack.zip\` together and serve with any static HTTP server (e.g. \`python3 -m http.server\`)."
+            echo ""
+            echo "### macOS First Launch (Unsigned Build)"
+            echo "Right-click **PR Mortar Calculator.app** → **Open**, or run:"
+            echo '```sh'
+            echo 'xattr -cr "PR Mortar Calculator.app"'
+            echo '```'
+          } > release-body.md
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
           name: PR Mortar Calculator ${{ steps.tag.outputs.name }}
           generate_release_notes: true
-          body: |
-            ### Quick Start (Desktop)
-            1. Download your platform archive (`pr-mortar-*.zip` / `.tar.gz`) and `pr-maps-pack.zip` (also hosted under `${{ needs.fetch-maps.outputs.maps_tag }}`).
-            2. Extract `pr-maps-pack.zip` so `packed_maps/` sits next to `pr-mortar` (or in your OS app-data folder: `%APPDATA%\pr-mortar\packed_maps`, `~/.local/share/pr-mortar/packed_maps`, or `~/Library/Application Support/pr-mortar/packed_maps`).
-            3. Launch `pr-mortar` (no `--maps` flag needed).
-
-            ### Android (`arm64-v8a`, 16 KB Page Aligned)
-            - **Full Offline APK** (`pr-mortar-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
-            - **Lite APK** (`pr-mortar-android-arm64-lite.apk`): tiny ~5 MB core app; copy desired `.prmap` files into `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` and tap **RELOAD MAPS**.
-
-            ### Local Web / iOS Offline PWA
-            - Open the hosted GitHub Pages URL in Safari on iOS → **Share → Add to Home Screen** (each map caches offline automatically on first open).
-            - Or unzip `pr-mortar-web-pwa.zip` + `pr-maps-pack.zip` together and serve with any static HTTP server (e.g. `python3 -m http.server`).
-
-            ### macOS First Launch (Unsigned Build)
-            Right-click **PR Mortar Calculator.app** → **Open**, or run:
-            ```sh
-            xattr -cr "PR Mortar Calculator.app"
-            ```
+          body_path: release-body.md
           files: |
             release-artifacts/*.zip
             release-artifacts/*.tar.gz
