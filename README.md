@@ -4,20 +4,23 @@ Ultra-lightweight, offline-first native indirect-fire calculator for **Project R
 
 ## Highlights
 
-- **34 PR:BF2 v1.9.0.1 `.tweak`-verified weapons:** Deployable Mortars (`M252`, `2B14-1 Podnos`, `PP-87`), Man-Handled Grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`, etc.), Vehicle AGL/GMGs (`Mk 19`, `L134A1`, `BMP-2M AG-17`, Fennek, RIB), and the `UB-32-57` Rocket Technical.
-- **Exact PR ballistics:** Closed-form linear drag (`k = drag / (32 * mass)`), calibrated range-sight advice, terrain obstruction raycast, vehicle chassis slope compensation, dispersion ellipse + splash ring, and 16-bit bilinear heightmap sampling (supporting both legacy `14.86` and PR game-table `14.73` mortar gravity).
-- **80 maps / 663 PR:BF2 Dome of Death (DOD) layers (45 KB bundled):** Per-layer selector (`AAS 128`, `AAS 64`, `INS`, `SKIRMISH`, `COOP`), ear-clipped concave BF5 overlays (Blue Team 2 / Red Team 1), `D` toggle hotkey, and active `IN DOD` / `TARGET IN DOD` point-in-polygon warnings.
-- **84 PR 1.9 maps packed into 92.75 MB** (down from 351 MB): custom `.prmap` archive format (lossy WebP minimap + lossless 2D-predictor deflate `u16` heightmap) with runtime contours and single-active-map memory management.
-- **Battlefield V–inspired Deploy-Map HUD:** Cold smoked glass (`#080B0E`), `0px` corners, `1px` crisp hairlines, bundled SIL-OFL `Jost` + `Barlow Semi Condensed` typography, stark white-on-black active inversions, multi-target fire missions (`T1..T12`) with tactical tags (`FOB`, `HAB`, `TOW`, `ROOF`, `INF`) + barrage / splash-spaced auto-sheaf, `28×` zoom + center-reticle placement (`R` / `LOCK`), relative Spotter Correction pad (`ADD/DROP`, `LEFT/RIGHT`), near-obstacle clearance check, live multi-salvo `FIRED` countdown timer, 2D elevation profile, desktop `--compact` overlay, and `< 720 pt` mobile bottom-sheet + built-in touch Grid/Keypad picker.
+- **70 PR:BF2 v1.9.0.1 `.tweak`-verified weapons:** Deployable Mortars (`M252`, `2B14-1 Podnos`, `PP-87`, Insurgent), Man-Handled Grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`, etc.), Vehicle AGL/GMGs (`Mk 19`, `L134A1`, `BMP-2M AG-30`, Fennek, RIB), `UB-32-57` Rocket Technical, SACLOS ATGMs (`TOW`, `Kornet`, `MILAN`, `HJ-8`, `Konkurs`, `Shturm`, `Malyutka`, `HJ-73C`), and 28 map-spawned Static Emplacements (`ZiS-3`, `PaK 40`, `ZPU-4`, `ZU-23-2`, `8.8 cm FlaK 18`, `SPG-9`, `M167 VADS`, `Rh 202`, bunker MGs).
+- **Exact PR ballistics:** Closed-form linear drag (`k = drag / (32 * mass)`), calibrated range-sight advice, terrain obstruction & direct-LOS raycasts, vehicle chassis slope compensation, reverse-solved **Fire-From Ring (`PARK RING`)** parking contours, dispersion ellipse + splash ring, and 16-bit bilinear heightmap sampling (both legacy `14.86` and PR game-table `14.73` mortar gravity).
+- **82 maps / 727 layers (`64.6 KB` bundled):** Per-layer Dome of Death (DOD) polygons (`D`), layer weapon availability warnings, and **1,293** map-spawned static emplacement pins (`E`) with 1-click snapping, `HE/AP` (`FRAG/HEAT`) ammo switcher, and horizontal traverse cone warnings.
+- **4 Procedural In-Game Sights (`dial.rs`):** Mortar `BARREL ELEVATION` 6400-mil/degree drum + `DEFLECTION` tape, `+100m` ladder zeroing sight, FOV-scaled optic reticle hold-over, and UB-32 timed `Hold S → Hold W` + roll warning.
+- **84 PR 1.9 maps packed into 92.75 MB** (down from 351 MB): custom `.prmap` archive format (WebP minimap + lossless 2D-predictor deflate `u16` heightmap) with runtime contours and single-active-map memory management.
+- **Battlefield V–inspired Deploy-Map HUD & PRSPY Sync:** Cold smoked glass (`#080B0E`), `0px` corners, bundled SIL-OFL `Jost` + `Barlow Semi Condensed` typography, multi-target fire missions (`T1..T12`) with tactical tags + barrage / auto-sheaf, `28×` zoom + center-reticle placement (`R`), Spotter Correction pad, near-obstacle check, live multi-salvo `FIRED` countdown timer, 1-tap **PRSPY `LIVE`** server sync, desktop `--compact` overlay, and `< 720 pt` mobile bottom-sheet + touch Grid/Keypad picker.
 
-## Verified Release Footprint
+## Verified `v2.0.0` Release Footprint
 
 | Target | Artifact Size | Notes |
 | --- | --- | --- |
-| **Windows / Linux / macOS** | **~4.6 MB** stripped | Single native binary; auto-discovers `packed_maps/` |
-| **Web / iOS Offline PWA** | **1.40 MB** gzipped (`3.36 MB` raw) | Two-tier Service Worker caches each `.prmap` on demand |
-| **Android Lite APK (`arm64-v8a`)** | **~3.7 MB** (`3.72 MB` `.so`) | 16 KB page aligned (`minSdk 24`, `targetSdk 35`) |
-| **Android Full Offline APK** | **96.51 MB** | All 84 `.prmap` files bundled uncompressed; 70.1 MB PSS RAM on Android 15 |
+| **Windows (`x86_64`)** | **2.90 MB** ZIP (`5.98 MB` `.exe`) | Single native binary; auto-discovers `packed_maps/` |
+| **Linux (`x86_64`)** | **3.58 MB** `.tar.gz` | Built on `ubuntu-22.04` (glibc 2.35+) |
+| **macOS (`arm64` / `x86_64`)** | **5.18 MB** / **5.45 MB** `.zip` | Native `.app` bundles |
+| **Web / iOS Offline PWA** | **1.48 MB** gzipped (`3.53 MB` raw) | Two-tier Service Worker caches each `.prmap` on demand |
+| **Android Lite APK (`arm64-v8a`)** | **5.33 MB** | Signed, 16 KB page aligned (`minSdk 24`, `targetSdk 35`) |
+| **Android Full Offline APK** | **98.09 MB** | All 84 `.prmap` files bundled uncompressed (down from 359 MB) |
 | **Release Map Pack (`pr-maps-pack.zip`)** | **92.77 MB** | Hosted separately under release tag `maps-v1.9.0.1` |
 
 ## Workspace Layout
@@ -45,7 +48,7 @@ To keep Git clones tiny (a few megabytes), `packed_maps/` is kept out of Git and
   - Windows: `%APPDATA%\pr-mortar\packed_maps\`
   - Linux: `~/.local/share/pr-mortar/packed_maps/`
   - macOS: `~/Library/Application Support/pr-mortar/packed_maps/`
-  - Android Lite APK: `Android/data/com.cihaimasuiro.prmortar/files/packed_maps/`
+  - Android Lite APK: `Android/data/com.projectreality.mortarcalculator/files/packed_maps/`
 - **Maintainers (re-packing future PR map updates):**
   ```sh
   cargo run --release -p pack-maps -- --input <extracted_maps_dir> --out packed_maps
@@ -87,6 +90,6 @@ cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown -
 ```
 
 ## Credits & Origin
-- Originally inspired by and mathematically verified against [zadzanl/Project-Reality-Mortar-Calculator](https://github.com/zadzanl/Project-Reality-Mortar-Calculator) by **Zaki Sutrisno** (all 27 parity vectors preserved in `docs/golden_tests.json`).
+- Created by **Zaki Sutrisno** ([zadzanl/Project-Reality-Mortar-Calculator](https://github.com/zadzanl/Project-Reality-Mortar-Calculator)) and contributors; the v2.0 native Rust rewrite preserves all 27 v1.x mortar/grid/map parity vectors in `docs/golden_tests.json`.
 - Bundled `Jost` and `Barlow Semi Condensed` fonts are licensed under the SIL Open Font License 1.1.
 - Released under the [MIT License](LICENSE).

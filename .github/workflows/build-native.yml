@@ -185,7 +185,7 @@ jobs:
             <key>CFBundleDevelopmentRegion</key><string>en</string>
             <key>CFBundleExecutable</key><string>pr-mortar</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
-            <key>CFBundleIdentifier</key><string>com.cihaimasuiro.prmortar</string>
+            <key>CFBundleIdentifier</key><string>com.projectreality.mortarcalculator</string>
             <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
             <key>CFBundleName</key><string>PR Mortar Calculator</string>
             <key>CFBundleDisplayName</key><string>PR Mortar Calculator</string>
@@ -248,7 +248,7 @@ jobs:
         if: needs.fetch-maps.outputs.has_maps == 'true'
         working-directory: web
         run: |
-          trunk build --release --public-url /Project-Reality-Mortar-Calculator/
+          trunk build --release --public-url "/${GITHUB_REPOSITORY#*/}/"
           rm -f dist/.trunk-lock
       - name: Download release map pack for GitHub Pages
         if: needs.fetch-maps.outputs.has_maps == 'true'
@@ -424,7 +424,7 @@ jobs:
 
             ### Android (`arm64-v8a`, 16 KB Page Aligned)
             - **Full Offline APK** (`pr-mortar-android-arm64-full.apk`): includes all 84 `.prmap` files ready offline on first launch.
-            - **Lite APK** (`pr-mortar-android-arm64-lite.apk`): tiny ~5 MB core app; copy desired `.prmap` files into `Android/data/com.cihaimasuiro.prmortar/files/packed_maps/` and tap **RELOAD MAPS**.
+            - **Lite APK** (`pr-mortar-android-arm64-lite.apk`): tiny ~5 MB core app; copy desired `.prmap` files into `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` and tap **RELOAD MAPS**.
 
             ### Local Web / iOS Offline PWA
             - Open the hosted GitHub Pages URL in Safari on iOS → **Share → Add to Home Screen** (each map caches offline automatically on first open).

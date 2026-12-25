@@ -1,4 +1,4 @@
-package com.cihaimasuiro.prmortar;
+package com.projectreality.mortarcalculator;
 
 import android.app.NativeActivity;
 import android.graphics.Insets;

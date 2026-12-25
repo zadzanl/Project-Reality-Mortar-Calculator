@@ -331,7 +331,7 @@ impl CalcApp {
             #[cfg(target_os = "android")]
             {
                 let folder = self.provider.as_deref().map_or_else(
-                    || "Android/data/com.cihaimasuiro.prmortar/files/packed_maps".to_owned(),
+                    || "Android/data/com.projectreality.mortarcalculator/files/packed_maps".to_owned(),
                     pr_assets::MapProvider::describe,
                 );
                 format!(

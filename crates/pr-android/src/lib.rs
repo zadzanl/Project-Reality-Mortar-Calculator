@@ -32,7 +32,7 @@ mod android_impl {
     static HAS_PAUSED: AtomicBool = AtomicBool::new(false);
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn Java_com_cihaimasuiro_prmortar_MainActivity_nativeSetSafeInsets(
+    pub extern "C" fn Java_com_projectreality_mortarcalculator_MainActivity_nativeSetSafeInsets(
         _env: *mut c_void,
         _class: *mut c_void,
         top: i32,
@@ -47,7 +47,7 @@ mod android_impl {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn Java_com_cihaimasuiro_prmortar_MainActivity_nativeOnPause(
+    pub extern "C" fn Java_com_projectreality_mortarcalculator_MainActivity_nativeOnPause(
         _env: *mut c_void,
         _class: *mut c_void,
     ) {
@@ -55,7 +55,7 @@ mod android_impl {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn Java_com_cihaimasuiro_prmortar_MainActivity_nativeOnResume(
+    pub extern "C" fn Java_com_projectreality_mortarcalculator_MainActivity_nativeOnResume(
         _env: *mut c_void,
         _class: *mut c_void,
     ) {
@@ -86,7 +86,7 @@ mod android_impl {
         fn new(app: AndroidApp) -> Self {
             let mut storage_dirs = Vec::new();
             let mut display_dir =
-                "Android/data/com.cihaimasuiro.prmortar/files/packed_maps".to_owned();
+                "Android/data/com.projectreality.mortarcalculator/files/packed_maps".to_owned();
 
             if let Some(ext) = app.external_data_path() {
                 let dir = ext.join("packed_maps");
