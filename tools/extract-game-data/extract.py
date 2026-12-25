@@ -273,8 +273,6 @@ def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
 
 def _read_con_expanded(text_fn, names: dict[str, str], path: str, depth: int = 0) -> str:
     content = text_fn(path)
-    if depth >= 3:
-        return content
     base_dir = path.rsplit("/", 1)[0] if "/" in path else ""
     out: list[str] = []
     in_rem = False
@@ -291,6 +289,8 @@ def _read_con_expanded(text_fn, names: dict[str, str], path: str, depth: int = 0
         if low.startswith("rem ") or low == "rem":
             continue
         out.append(raw)
+        if depth >= 3:
+            continue
         inc = re.match(r'(?i)(?:run|include)\s+"?([^"\s]+\.con)"?', trimmed)
         if inc:
             target = inc.group(1).lower().replace("\\", "/")

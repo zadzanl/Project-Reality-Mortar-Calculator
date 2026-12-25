@@ -4,7 +4,7 @@
 // - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
 //   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
 
-const SHELL_CACHE = "pr-mortar-shell-v4";
+const SHELL_CACHE = "pr-mortar-shell-v5";
 const MAPS_CACHE = "pr-mortar-maps-v1";
 
 const SHELL_ASSETS = [
@@ -70,7 +70,7 @@ self.addEventListener("fetch", (event) => {
         if (cached) return cached;
         try {
           const response = await fetch(request);
-          if (response.ok) {
+          if (response.ok && response.type === "basic") {
             cache.put(request, response.clone());
           }
           return response;
@@ -88,7 +88,7 @@ self.addEventListener("fetch", (event) => {
     caches.open(SHELL_CACHE).then(async (cache) => {
       try {
         const response = await fetch(request);
-        if (response.ok) {
+        if (response.ok && response.type === "basic") {
           cache.put(request, response.clone());
         }
         return response;

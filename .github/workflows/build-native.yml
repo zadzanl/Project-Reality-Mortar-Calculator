@@ -169,7 +169,7 @@ jobs:
             VERSION="2.0.0"
           fi
           BASE_VER="${VERSION%%-*}"
-          if [[ ! "$BASE_VER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
             echo "::error::Invalid version string: ${VERSION}" >&2
             exit 1
           fi
@@ -368,12 +368,13 @@ jobs:
             VERSION="2.0.0"
           fi
           BASE_VER="${VERSION%%-*}"
-          if [[ ! "$BASE_VER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
             echo "::error::Invalid version string: ${VERSION}" >&2
             exit 1
           fi
           IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$BASE_VER"
           VERSION_CODE=$(( 10#${V_MAJ:-2} * 10000 + 10#${V_MIN:-0} * 100 + 10#${V_PAT:-0} ))
+          trap 'rm -f /tmp/release.keystore' EXIT
           SIGN_COUNT=0
           [ -n "$ANDROID_KEYSTORE_BASE64" ] && SIGN_COUNT=$((SIGN_COUNT + 1))
           [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && SIGN_COUNT=$((SIGN_COUNT + 1))
