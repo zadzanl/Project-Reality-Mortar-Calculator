@@ -881,6 +881,7 @@ impl CalcApp {
             self.mission = Mission::default();
             self.snapped = None;
             self.salvos.clear();
+            self.keypad.close();
             self.inputs.pitch_offset_deg = 0.0;
             self.settings.layer = pending
                 .as_deref()
@@ -1063,6 +1064,7 @@ impl CalcApp {
 
     fn refresh_dod_cache(&mut self) {
         if !self.settings.dod {
+            self.dod_cache = None;
             return;
         }
         let Some(map) = &self.map else {

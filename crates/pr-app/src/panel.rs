@@ -740,6 +740,8 @@ impl CalcApp {
 
     fn prspy_drawer(&mut self, ui: &mut Ui, now_s: f64) {
         let colours = theme::palette(self.settings.dark);
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let btn_h = if narrow { 36.0 } else { 22.0 };
         let cooldown = self.prspy.cooldown_remaining_s(now_s);
         let mut chosen_server = None;
         let mut sync_top_clicked = false;
@@ -752,7 +754,7 @@ impl CalcApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui
-                        .add(theme::action("TOP [ENG]", vec2(74.0, 22.0)))
+                        .add(theme::action("TOP [ENG]", vec2(74.0, btn_h)))
                         .on_hover_text("Load the most populated English PvP server")
                         .clicked()
                     {
@@ -768,7 +770,7 @@ impl CalcApp {
                     let can_refresh =
                         !self.prspy.in_flight && (self.prspy.servers.is_empty() || cooldown <= 0.0);
                     if ui
-                        .add_enabled(can_refresh, theme::action(refresh_label, vec2(62.0, 22.0)))
+                        .add_enabled(can_refresh, theme::action(refresh_label, vec2(62.0, btn_h)))
                         .on_hover_text(if cooldown > 0.5 {
                             format!("PRSPY cooldown: {:.0} s", cooldown.ceil())
                         } else {
@@ -1288,14 +1290,16 @@ impl CalcApp {
                         .size(11.0)
                         .color(colours.muted),
                 );
+                let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+                let tile_h = if narrow { 36.0 } else { 24.0 };
                 if ui
-                    .add(theme::tile(arc == ArcMode::Low, "LOW", colours, vec2(52.0, 24.0)))
+                    .add(theme::tile(arc == ArcMode::Low, "LOW", colours, vec2(52.0, tile_h)))
                     .clicked()
                 {
                     arc = ArcMode::Low;
                 }
                 if ui
-                    .add(theme::tile(arc == ArcMode::High, "HIGH", colours, vec2(52.0, 24.0)))
+                    .add(theme::tile(arc == ArcMode::High, "HIGH", colours, vec2(52.0, tile_h)))
                     .clicked()
                 {
                     arc = ArcMode::High;
@@ -1306,6 +1310,8 @@ impl CalcApp {
             }
         }
         if current.category == WeaponCategory::Mortar {
+            let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+            let tile_h = if narrow { 36.0 } else { 24.0 };
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("GRAVITY")
@@ -1319,7 +1325,7 @@ impl CalcApp {
                         *g == MortarGravity::Project,
                         "14.86",
                         colours,
-                        vec2(52.0, 24.0),
+                        vec2(52.0, tile_h),
                     ))
                     .on_hover_text("As the original web calculator")
                     .clicked()
@@ -1331,7 +1337,7 @@ impl CalcApp {
                         *g == MortarGravity::Game,
                         "14.73 TABLE",
                         colours,
-                        vec2(84.0, 24.0),
+                        vec2(84.0, tile_h),
                     ))
                     .on_hover_text("Reproduces the game's own M252 range table")
                     .clicked()
@@ -1657,18 +1663,20 @@ impl CalcApp {
             return;
         }
         let splash_m = self.weapon().splash_m;
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let btn_h = if narrow { 36.0 } else { 24.0 };
         ui.horizontal_wrapped(|ui| {
             ui.add(DragValue::new(&mut self.inputs.line_rounds).range(2..=MAX_TARGETS));
             let label = format!("BARRAGE T1–T{count}");
             if ui
-                .add(theme::action(&label, vec2(118.0, 24.0)))
+                .add(theme::action(&label, vec2(118.0, btn_h)))
                 .on_hover_text("Evenly spaced rounds between T1 and last target")
                 .clicked()
             {
                 self.mission.line(self.inputs.line_rounds);
             }
             if ui
-                .add(theme::action("AUTO SHEAF", vec2(84.0, 24.0)))
+                .add(theme::action("AUTO SHEAF", vec2(84.0, btn_h)))
                 .on_hover_text(format!("Space rounds by splash radius ({splash_m:.0} m)"))
                 .clicked()
             {

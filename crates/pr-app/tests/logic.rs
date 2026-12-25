@@ -919,4 +919,20 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
         app2.active_weapon_availability()
     );
     assert_eq!(app2.active_weapon_id(), "mortar_insurgent");
+
+    // R1-B-005: Switching maps closes an open mobile keypad so old grid state never lingers.
+    app2.keypad.open_for(pr_app::keypad::PickerTarget::Target, None);
+    assert!(app2.keypad.open);
+    let k_info = catalog.get("kafar_halab").expect("kafar_halab").clone();
+    app2.install_map(
+        &ctx,
+        LoadedMap {
+            name: "kafar_halab".into(),
+            info: k_info.clone(),
+            ground: Heightmap::new(res, k_info.size, k_info.height_scale, vec![0; res * res]).unwrap(),
+            minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
+            contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+        },
+    );
+    assert!(!app2.keypad.open);
 }

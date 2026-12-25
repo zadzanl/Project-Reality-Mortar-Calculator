@@ -249,12 +249,6 @@ pub fn solve_firing_solution(
     opts: SolveOptions,
 ) -> Result<FiringSolution, SolutionError> {
     let distance = calculate_distance(launcher.x, launcher.y, target.x, target.y);
-    if distance < 1.0 {
-        return Err(SolutionError::OutOfRangeMin {
-            distance,
-            min_distance: 1.0,
-        });
-    }
     if !distance.is_finite()
         || !launcher.x.is_finite()
         || !launcher.y.is_finite()
@@ -270,6 +264,12 @@ pub fn solve_firing_solution(
         return Err(SolutionError::InvalidCoordinate(
             "non-finite coordinates/options or non-positive gravity".into(),
         ));
+    }
+    if distance < 1.0 {
+        return Err(SolutionError::OutOfRangeMin {
+            distance,
+            min_distance: 1.0,
+        });
     }
     let height_delta = target.z + opts.target_height_offset_m - launcher.z;
     let unreachable = SolutionError::OutOfRangeMax {
@@ -1411,18 +1411,22 @@ fn fire_from_scan_cap(
     traj: &Trajectory,
     opts: &FireFromOptions<'_>,
 ) -> (f64, f64) {
-    if !opts.locked_elev_deg.is_finite() || opts.locked_elev_deg <= 0.0 {
+    if !opts.locked_elev_deg.is_finite() {
         let diag = heightmap.map_size * std::f64::consts::SQRT_2;
         return (0.0, 30.0_f64.min(diag));
     }
-    let locked_rad = opts.locked_elev_deg.clamp(0.01, 89.0).to_radians();
-    let flat_raw = traj.range_to_height(locked_rad, 0.0).unwrap_or(0.0);
-    let flat_ttl = ttl_horizontal_limit(traj, locked_rad, weapon.ttl_s);
-    let flat_range_m = if flat_raw <= flat_ttl { flat_raw } else { 0.0 };
+    let flat_range_m = if opts.locked_elev_deg > 0.0 {
+        let locked_rad = opts.locked_elev_deg.clamp(0.01, 89.0).to_radians();
+        let flat_raw = traj.range_to_height(locked_rad, 0.0).unwrap_or(0.0);
+        let flat_ttl = ttl_horizontal_limit(traj, locked_rad, weapon.ttl_s);
+        if flat_raw <= flat_ttl { flat_raw } else { 0.0 }
+    } else {
+        0.0
+    };
 
     let drop_floor = z_target - (heightmap.height_scale + opts.muzzle_above_ground_m);
     let slope_margin = if opts.include_terrain_slope { 18.0 } else { 0.0 };
-    let lo_deg = (opts.locked_elev_deg - slope_margin).clamp(0.01, 88.5);
+    let lo_deg = (opts.locked_elev_deg - slope_margin).clamp(-80.0, 88.5);
     let hi_deg = (opts.locked_elev_deg + slope_margin).clamp(lo_deg, 88.5);
 
     let mut r_cap = flat_range_m * 1.25;

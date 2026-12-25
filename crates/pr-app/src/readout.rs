@@ -597,9 +597,8 @@ impl CalcApp {
                     .unwrap_or_else(|| self.park_ring_locked_angle().1);
                 let (cue, col) =
                     driver_cue_text(&locked, &delta, self.weapon().follows_chassis(), colours);
-                let fg = col;
                 ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 34.0),
+                    vec2(ui.available_width(), 36.0),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.label(
@@ -613,7 +612,7 @@ impl CalcApp {
                                 RichText::new(cue)
                                     .family(semibold_family())
                                     .size(12.5)
-                                    .color(fg),
+                                    .color(col),
                             )
                             .truncate(),
                         );
@@ -663,7 +662,7 @@ impl CalcApp {
         let mut fired_clicked = false;
         let now_s = ui.input(|i| i.time);
         ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 34.0),
+            vec2(ui.available_width(), 36.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 match &shot.solution {
@@ -688,9 +687,14 @@ impl CalcApp {
                         };
                         let avail_w = ui.available_width();
                         let btns_w = 96.0;
-                        let left_w = (avail_w - btns_w).max(120.0);
+                        let left_w = (avail_w - btns_w).max(0.0);
+                        let show_distance = if badge.is_some() {
+                            left_w >= 270.0
+                        } else {
+                            left_w >= 210.0
+                        };
                         ui.allocate_ui_with_layout(
-                            vec2(left_w, 34.0),
+                            vec2(left_w, 36.0),
                             Layout::left_to_right(Align::Center),
                             |ui| {
                                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
@@ -714,7 +718,7 @@ impl CalcApp {
                                             .color(colours.muted),
                                     );
                                 }
-                                if left_w >= 210.0 {
+                                if show_distance {
                                     ui.label(
                                         RichText::new(format!("{:.0}M", solution.distance))
                                             .monospace()
@@ -738,10 +742,10 @@ impl CalcApp {
                             },
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(theme::action("COPY", vec2(44.0, 34.0))).clicked() {
+                            if ui.add(theme::action("COPY", vec2(44.0, 36.0))).clicked() {
                                 copy_clicked = true;
                             }
-                            if ui.add(theme::action("FIRED", vec2(46.0, 34.0))).clicked() {
+                            if ui.add(theme::action("FIRED", vec2(46.0, 36.0))).clicked() {
                                 fired_clicked = true;
                             }
                         });

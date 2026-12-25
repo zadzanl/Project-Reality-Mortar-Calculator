@@ -1117,3 +1117,62 @@ fn static_emplacements_real_map_pins_snap_ammo_toggle_traverse_and_hotkey_e() {
     );
     assert!(!app.emplacements_enabled());
 }
+
+#[test]
+fn mobile_360pt_readout_bar_and_landscape_keypad_render_without_overlap() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    app.mission.launcher = Some(Vec2::new(500.0, 500.0));
+    app.mission.aim_at(Vec2::new(900.0, 500.0));
+
+    let phone = vec2(360.0, 800.0);
+    // Warm up layout, then inspect text/button rects for COPY, FIRED, and badge on 360 pt.
+    let mut last_out = None;
+    for _ in 0..2 {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        last_out = Some(out);
+    }
+    let out = last_out.expect("frame");
+    let mut rects: Vec<(String, Rect)> = Vec::new();
+    for clipped in &out.shapes {
+        if let Shape::Text(t) = &clipped.shape {
+            let txt = t.galley.text().to_owned();
+            if matches!(txt.as_str(), "COPY" | "FIRED" | "NO MORTAR") {
+                rects.push((txt, Rect::from_min_size(t.pos, t.galley.size())));
+            }
+        }
+    }
+    let find = |needle: &str| rects.iter().find(|(s, _)| s == needle).map(|(_, r)| *r);
+    let copy_r = find("COPY").expect("COPY button visible at 360 pt");
+    let fired_r = find("FIRED").expect("FIRED button visible at 360 pt");
+    assert!(copy_r.max.x <= 360.0, "COPY clipped: {copy_r:?}");
+    assert!(fired_r.max.x <= copy_r.min.x + 1.0, "FIRED overlaps COPY: {fired_r:?} vs {copy_r:?}");
+    if let Some(badge_r) = find("NO MORTAR") {
+        assert!(
+            badge_r.max.x <= fired_r.min.x + 1.0,
+            "NO MORTAR badge overlaps FIRED: {badge_r:?} vs {fired_r:?}"
+        );
+    }
+
+    // Also render landscape viewport with GridPicker open inside its ScrollArea.
+    app.keypad.open_for(pr_app::keypad::PickerTarget::Target, None);
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 360.0))),
+            ..Default::default()
+        },
+    );
+    assert!(app.canvas_rect().is_some());
+}

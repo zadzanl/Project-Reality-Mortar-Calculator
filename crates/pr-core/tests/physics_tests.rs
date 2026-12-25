@@ -1039,4 +1039,38 @@ fn core_guards_reject_nan_non_positive_gravity_and_resolution_overflow() {
         .unwrap()
         .with_water_level(Some(12.5));
     assert_eq!(hm.elevation_at(f64::NAN, 10.0), 12.5);
+
+    // R1-M-005: NaN z at distance < 1.0 must return InvalidCoordinate, not OutOfRangeMin.
+    let close_nan = solve_firing_solution(
+        &mortar,
+        Vec3::new(0.0, 0.0, f64::NAN),
+        Vec3::new(0.2, 0.0, 0.0),
+        SolveOptions::default(),
+    );
+    assert!(matches!(close_nan, Err(SolutionError::InvalidCoordinate(_))));
+
+    // R1-B-004/R1-M-005: locked_elev_deg <= 0.0 with include_terrain_slope must still scan sloped ground.
+    use pr_core::{compute_fire_from_ring, FireFromOptions};
+    let sloped = Heightmap::new(2, 2048.0, 150.0, vec![0, 0, 65535, 65535]).unwrap();
+    let ring = compute_fire_from_ring(
+        &sloped,
+        Vec2::new(1024.0, 1024.0),
+        &weapon("gl_m16a4"),
+        FireFromOptions {
+            locked_elev_deg: 0.0,
+            rays: 8,
+            muzzle_above_ground_m: 1.5,
+            target_offset_m: 0.0,
+            include_terrain_slope: true,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("sloped zero-angle ring");
+    assert_eq!(ring.flat_range_m, 0.0);
+    assert!(
+        ring.samples.iter().any(|s| s.point.is_some() && s.distance_m > 30.0),
+        "expected a sloped zero-angle ring hit > 30 m, got {:?}",
+        ring.samples
+    );
 }
