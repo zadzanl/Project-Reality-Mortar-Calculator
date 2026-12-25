@@ -1,217 +1,105 @@
+# Agent Instructions
 
----
+This repository is **PR Mortar Calculator v2.0**, a Rust (`egui` / `eframe` on `glow`) indirect-fire calculator for **Project Reality: BF2**. It builds Windows, Linux, macOS, Android (`arm64-v8a`), and offline Web/iOS (WASM PWA) targets from one workspace.
 
-## Project-Specific Instructions
+The old v1.x Python/Flask, Leaflet, `calculator/`, `www/`, `build-android.bat`, `collect_maps.py`, `process_maps.ipynb`, and `openspec/` setup is retired. 
 
-### Read These Files FIRST (Before Writing Any Code)
+## Read First
 
-**Read these files in this exact order:**
+1. **`docs/GAME_DATA.md`** — Current source of truth for PR:BF2 v1.9.0.1 physics, `data/weapons.toml`, and `data/maps.toml`.
+2. **`README.md`** — Workspace overview, release footprint, CLI flags, map discovery, and build commands.
+3. **`docs/EMPLACEMENTS_AUDIT.md`** — Map-spawned static emplacements and `data/dod_layers.bin` details.
+4. **`docs/PRD.md`** and **`docs/PLAN.md`** — Historical Phase 0–4C context only (check their top errata banners before trusting body sections).
 
-1. **`PRD.md`** - This tells you WHAT to build
-   - Read this file FIRST
-   - Contains ALL requirements
-   - Has exact formulas and numbers - copy them exactly
-   - **IMPORTANT: If PRD.md says something different than other files, PRD.md is correct**
-   - Do NOT change the physics numbers (gravity = 14.86, speed = 148.64)
+When documents disagree, verify against the code and `data/*.toml` first, then `docs/GAME_DATA.md`.
 
-2. **`openspec/project.md`** - This tells you HOW to build
-   - Read this file SECOND
-   - Lists which programming tools to use
-   - Shows how to name variables and format code
-   - Explains Project Reality game rules
+## Physics, Grid, and Heightmap Invariants
 
-3. **`openspec/AGENTS.md`** - This tells you WHEN to write proposals
-   - Read this file THIRD
-   - Only needed when adding NEW features
-   - Skip this when fixing bugs
+Do not change these unless the user asks for a verified game-version update:
 
-### Critical Rules (DO NOT BREAK THESE)
+- **Gravity (`crates/pr-core/src/lib.rs`, `crates/pr-app/src/fire.rs`):**
+  - `PR_GAME_GRAVITY = 14.73` m/s² — PR:BF2 engine gravity stored in `data/weapons.toml`. Every non-mortar weapon uses `14.73 * gravity_modifier`.
+  - `PROJECT_GRAVITY = 14.86` m/s² — Legacy v1.x parity value. Mortars default to `14.86` (`MortarGravity::Project`) and expose a UI toggle to `14.73` (`MortarGravity::Game`).
+- **Muzzle velocity and range:**
+  - Mortars use `.tweak`-extracted `148.643923` m/s (`44.99°..88.4°`, `ttl_s = 60.0`). Legacy `148.64` / `89.0°` appears only in golden tests.
+  - There is no hardcoded `1500` m cap in `solve_firing_solution`; range limits come from `velocity`, `gravity`, `drag`, `ttl_s`, elevation limits, and guided missile limits.
+- **Drag (`crates/pr-core/src/trajectory.rs`):**
+  - Closed-form linear drag: `dv/dt = -k * v`, where `k = drag / (32 * mass)`.
+- **Angular units:** `MILS_PER_CIRCLE = 6400.0`, `DEGREES_PER_CIRCLE = 360.0`.
+- **Coordinate system (`crates/pr-core/src/grid.rs`):**
+  - Origin `(0, 0)` is top-left (NW). `+X` is East, `+Y` is South, `+Z` is Up. Azimuth `0°` is North (`-Y`), `90°` is East (`+X`).
+  - Production PR grid uses `150/2048` major square scale and `50/2048` offset/keypad scale across `A..M` × `1..13`, phone keypad `1..9` (`7 8 9` top), and optional sub-keypad (`D6-7-3`). Legacy `map_size / 13` lives only in `grid::legacy_grid` for parity tests.
+- **Heightmap (`crates/pr-core/src/heightmap.rs`):**
+  - Formula: `(bilinear(px, sample_y) / 65535.0) * height_scale`, floored at `water_level` when present.
+  - Row `0` in PR raw files and `.prmap` archives is the **South** edge, so `elevation_at` Y-flips via `sample_y = (resolution - 1) - py`.
 
-**IMPORTANT NUMBERS - Copy these exactly:**
+## Architecture Rules
 
-- **Gravity:** 14.86 meters per second squared
-  -  WRONG: Do NOT use 9.8 (that is Earth gravity)
-  -  CORRECT: Use 14.86 (this is Project Reality game gravity)
-  
-- **Projectile Speed:** 148.64 meters per second
-  - This is how fast the mortar shell flies
-  - Do NOT change this number
-  
-- **Maximum Distance:** 1500 meters
-  - Mortar cannot shoot farther than this
+- **Client-side only:** No backend server. All math runs in-process (native or WASM).
+- **Offline-first with one optional fetch:** Everything works offline except the optional **PRSPY `LIVE`** server browser (`crates/pr-app/src/prspy.rs`), which queries `https://servers.realitymod.com/api/ServerInfo`.
+- **Single active map in memory:** Switching maps drops the previous minimap texture and `u16` heightmap.
+- **Platform abstraction:** Keep `pr-core` pure (no UI, filesystem, or I/O). Load maps through `pr-assets::MapProvider` (`DirMapProvider`, `MemoryMapProvider`, WASM `FetchMapProvider`, or Android `AssetManager`).
+- **Source of truth for data:** `data/weapons.toml` (`70` weapons across `6` categories), `data/maps.toml` (`84` maps), and `data/dod_layers.bin` (`66,181` B; `82` maps, `727` layers, `1,293` static emplacement pins).
+- **Excluded maps:** `the_falklands` (play area extends well beyond the 8 km square) and `andromeda` (no longer in PR:BF2 v1.9.0.1) are excluded from the pipeline. Do not pack them without explicit instructions.
+- **Untracked/legacy files:** `processed_maps/` is not part of the build or release pack; keep `packed_maps/` out of Git.
 
-**COORDINATE SYSTEM - The map origin is:**
+## Workspace Layout
 
-- Origin point (0, 0) is at the **top-left corner** (Northwest)
-  - NOT at the center
-  - NOT at the bottom-left
-  
-- X-axis: Left to right (West to East)
-- Y-axis: Top to bottom (North to South)
-- Z-axis: Up and down (elevation)
-
-**HEIGHT CALCULATION - Use this exact formula:**
-
+```text
+crates/
+  pr-core/      # Pure Rust ballistics, PR grid, 16-bit heightmap, terrain raycast, DOD math
+  pr-assets/    # .prmap codec, PRDOD loader, manifest.json, MapProvider impls
+  pr-app/       # Shared egui/eframe UI (Desktop + Mobile + WASM), bin: pr-mortar
+  pr-android/   # Android NativeActivity cdylib (libpr_mortar.so) + AssetManager
+tools/
+  pack-maps/         # Workspace CLI: maps -> packed_maps/*.prmap + manifest.json, and --extract-dod
+  extract-game-data/ # Python stdlib extractor: PR:BF2 install -> data/weapons.toml & data/maps.toml
+data/           # weapons.toml, maps.toml, dod_layers.bin
+web/            # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
+android/        # Gradle 8.14.2 / AGP 8.9.1 wrapper (lite & full flavors, 16 KB aligned)
+docs/           # GAME_DATA.md, EMPLACEMENTS_AUDIT.md, VEHICLE_SIGHTS_AUDIT.md, historical audits, golden_tests.json
 ```
-elevation_in_meters = (pixel_value / 65535.0) * height_scale
+
+`default-members` excludes `crates/pr-android` so workspace commands run cleanly on non-Android hosts.
+
+## Verification & Build Commands
+
+Run these checks to match `.github/workflows/build-native.yml`:
+
+```sh
+# Tests & lint
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy -p pr-app -p pr-assets -p pr-core --target wasm32-unknown-unknown --locked -- -D warnings
+
+# Desktop release binary
+cargo build --release --locked -p pr-app --bin pr-mortar
+
+# WASM PWA (run inside web/; Trunk.toml defaults public_url = "./")
+cd web && trunk build --release --public-url ./
+
+# Android (arm64-v8a, 16 KB page aligned)
+cargo ndk -t arm64-v8a -P 24 clippy --locked -p pr-android -- -D warnings
+RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo ndk -t arm64-v8a -P 24 -o android/app/src/main/jniLibs build --release --locked -p pr-android
+cd android && ./gradlew --no-daemon assembleLiteRelease assembleFullRelease
 ```
 
-- `pixel_value` = number from heightmap image (0 to 65535)
-- `height_scale` = maximum map height from terrain.con file (usually 100 to 1000 meters)
-- Do NOT use different formulas
-- Do NOT change the number 65535
+Desktop UI screenshots require compiling `pr-app` with `--features shots` and passing `--screenshot <PATH>`.
 
-### What to Build in Version 1
+## Map & Game Data Pipeline (Maintainers Only)
 
-** BUILD THESE (Version 1 Requirements):**
+End users do not run these scripts; they download `pr-maps-pack.zip` from the `maps-v1.9.0.1` GitHub Release.
 
-1. One mortar position + one target position
-   - User can only place ONE mortar and ONE target
-   - (Later versions will allow multiple mortars)
-   
-2. Three dropdown menus for coordinates:
-   - Dropdown 1: Column (A through M)
-   - Dropdown 2: Row (1 through 13)
-   - Dropdown 3: Keypad (numbers 1-9)
-   
-3. Flask web server
-   - Flask only serves files (HTML, CSS, JavaScript, JSON)
-   - Flask does NOT do calculations
-   - All math happens in the web browser
-   
-4. Leaflet.js map library
-   - Download and include in project folder
-   - Do NOT use internet links (CDN)
-   
-5. JSON files for heightmaps
-   - Store height data as JSON (not PNG images)
-   - Must keep all 16-bit precision (0 to 65535)
-   
-6. Bilinear interpolation
-   - When reading height between pixels, average the 4 surrounding pixels
-   
-7. High-angle calculation
-   - Calculate mortar angle in Mils (military unit)
-   - Show result in both Mils and Degrees
-   
-8. Offline only
-   - Tool works without internet
-   - No external websites or APIs
+```sh
+# 1. Regenerate data/weapons.toml and data/maps.toml from a local PR:BF2 install
+python -P tools/extract-game-data/extract.py --game "<PR_BF2_DIR>" --check-heightmaps
 
-** DO NOT BUILD THESE (Save for Version 2+):**
+# 2. Pack maps into packed_maps/*.prmap + manifest.json (use --game to refresh heightmaps)
+cargo run --release -p pack-maps -- --input <extracted_maps_dir> --out packed_maps --game "<PR_BF2_DIR>"
 
-- Multiple mortars or targets (only one of each in V1)
-- Save/load buttons (add placeholder buttons, but they do nothing)
-- 3D trajectory visualization (only 2D map in V1)
+# 3. Extract data/dod_layers.bin (DOD zones + static emplacement pins)
+cargo run --release -p pack-maps -- --extract-dod --game "<PR_BF2_DIR>" --out data/dod_layers.bin
+```
 
-### Before You Write Code
-
-**Step 1: Read the requirements**
-- Open PRD.md
-- Find the section about what you need to build
-- Read it completely
-
-**Step 2: Check code style rules**
-- Open openspec/project.md
-- Look for coding conventions section
-- Follow the naming and formatting rules
-
-**Step 3: Check for conflicting work**
-- Look in openspec/changes/ folder
-- See if someone else is working on the same thing
-- Avoid duplicate work
-
-**Step 4: Decide if you need a proposal**
-- Read the section below: "When to Write a Proposal"
-
-### Android Build: Edit the Right Files
-
-- Treat `calculator/templates/` and `calculator/static/` as the source of truth.
-- Do not treat `www/` as a source file.
-- `build-android.bat` deletes and regenerates `www/` from `calculator/`.
-- After changing UI/code, run `build-android.bat` (or run `npx cap sync android`) to copy `www/` into `android/app/src/main/assets/public/`.
-
-### Map Processing Workflow (Maintainer Only)
-
-**Map processing has two phases:**
-
-**Phase 1 - Collect Files** (file: `collect_maps.py`):
-
-Where: Computer with Project Reality game installed
-
-Steps:
-1. Find server.zip files in game folder
-2. Check each file is not corrupted (using checksums)
-3. Copy files to `/raw_map_data/` folder
-4. Create manifest.json (list of all maps)
-5. Set up Git LFS if files are big
-6. Maintainer uploads to GitHub
-
-**Phase 2 - Convert Files** (file: `process_maps.ipynb`):
-
-Where: Google Colab or local Jupyter (game NOT required)
-
-Steps:
-1. Read server.zip files from `/raw_map_data/`
-2. Extract heightmap images
-3. Convert images to JSON format
-4. Save to `/processed_maps/` folder
-5. Automatically upload to GitHub
-6. Need: Git name, email, and token
-
-**Important: End users do NOT run these scripts.** Pre-processed maps are already in the repository.
-
-**Rules when working on map processing:**
-
-DO:
-- Write collection code in `collect_maps.py` only
-- Write conversion code in `process_maps.ipynb` only
-- Keep Phase 1 and Phase 2 separate
-
-DO NOT:
-- Change files in `/raw_map_data/` folder (these are originals)
-- Mix collection code with conversion code
-- Make Phase 2 depend on Phase 1 directly
-
-**EXCLUDED MAP - Do NOT process without special instructions:**
-- `the_falklands` is intentionally excluded from the processing pipeline. Its primary game area is 8km × 8km, but airfields and helicopter carrier extend far beyond this boundary, making it non-standard. Do NOT attempt to process this map through the normal pipeline.
-
-### When to Write a Proposal (vs. Just Fix It)
-
-**WRITE A PROPOSAL FIRST if you are:**
-
-Adding something new:
-- Example: "Add save/load buttons"
-- Example: "Add 3D map view"
-- Example: "Add database to store settings"
-
-Changing how something works:
-- Example: "Change coordinate system from grid to GPS"
-- Example: "Replace Leaflet.js with different map library"
-- Example: "Change gravity from 14.86 to different number" (but DON'T do this!)
-
-**JUST FIX IT (no proposal) if you are:**
-
-Fixing errors:
-- Example: "Calculator shows wrong answer - fix the math"
-- Example: "Button doesn't work - fix the click handler"
-
-Cleaning up code:
-- Example: "Add code comments to explain formulas"
-- Example: "Rename variables to be clearer"
-- Example: "Fix indentation and spacing"
-
-Updating text files:
-- Example: "Fix typo in README"
-- Example: "Update instructions in PRD.md"
-
----
-
-**FINAL REMINDER:**
-
-The file `PRD.md` contains all the rules. If you are confused:
-1. Read PRD.md first
-2. Then read openspec/project.md for code style
-3. Then read openspec/AGENTS.md for workflow
-
-If documents disagree with each other, PRD.md is always correct.
+Keep extraction (`tools/extract-game-data/`) and packing (`tools/pack-maps/`) separate.

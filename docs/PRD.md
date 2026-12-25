@@ -1,13 +1,8 @@
 # PRD: Project Reality Indirect Fire Calculator (Native Rust Rewrite)
 
-> Populated from `docs/AUDIT.md` and `docs/golden_tests.json`. Targets minimal binary footprint, low RAM, upgraded tactical GUI, multi-weapon indirect fire support, and 4 deployment targets from one Rust codebase.
+> **Historical Phase 0 PRD.** Populated from `docs/AUDIT.md` and `docs/golden_tests.json` at the start of the Rust rewrite. Kept as a record of initial requirements and budgets; current v2.0 behavior is documented in [README.md](../README.md), [GAME_DATA.md](GAME_DATA.md), [EMPLACEMENTS_AUDIT.md](EMPLACEMENTS_AUDIT.md), and [VEHICLE_SIGHTS_AUDIT.md](VEHICLE_SIGHTS_AUDIT.md).
 >
-> **Changed during implementation** (details in [GAME_DATA.md](GAME_DATA.md)):
-> the game's gravity is 14.73, not 14.86 (mortars still default to 14.86, with a
-> switch); drag is linear and calibrated, so there is no RK4 solver; packed maps
-> use WebP q75 and deflate, not q82 and Zstd; `data/maps.toml` replaces
-> `data/map_overrides.toml`, and there is no map size or height scale override
-> because those values now come from the game files.
+> **Changed during implementation:** PR engine gravity is 14.73 (mortars still default to 14.86 with a toggle to 14.73); drag is linear and calibrated with no RK4 solver; `.prmap` uses a 20-byte binary header, WebP q75, and deflate (not JSON/TOML, q82, and Zstd); `data/maps.toml` replaces `data/map_overrides.toml` with no UI map-size/height-scale overrides across 84 maps (`andromeda` and `the_falklands` excluded); the UI uses the BF5 smoked-glass `#080B0E` theme across 6 weapon categories / 70 weapons, plus DOD zones, 1,293 static emplacement pins, 4 procedural sights, `PARK RING`, PRSPY `LIVE` sync, Spotter Correction pad, near-obstacle check, and multi-salvo `FIRED` countdown timers.
 
 ---
 

@@ -1,6 +1,6 @@
 # Implementation Plan: PR Indirect Fire Calculator (Rust Rewrite)
 
-> Pragmatic, incrementally verifiable roadmap. Keeps legacy source untouched on `main` and builds the Rust workspace in isolated crates so every phase has a hard verification gate.
+> **Historical Phase 0–4C roadmap.** Completed through Phase 4C. Features shipped after Phase 4C — DOD layers (`D`), 1,293 static emplacement pins (`E`), 4 procedural sights (`dial.rs`), 70 weapons across 6 categories, `PARK RING` (`P`), PRSPY `LIVE` sync, Spotter Correction pad, near-obstacle check, multi-salvo `FIRED` countdown timer, center reticle (`R`), target tags, and `AUTO SHEAF` — are documented in [README.md](../README.md), [GAME_DATA.md](GAME_DATA.md), and [EMPLACEMENTS_AUDIT.md](EMPLACEMENTS_AUDIT.md). Current workspace layout also includes `crates/pr-android/`, `tools/extract-game-data/`, `data/maps.toml`, `data/dod_layers.bin`, `web/`, and `android/`; `processed_maps/` is no longer part of the repo.
 
 ---
 
