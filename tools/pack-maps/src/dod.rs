@@ -344,7 +344,10 @@ fn bf2_active_lines(text: &str) -> impl Iterator<Item = &str> {
             in_rem = true;
             return None;
         }
-        if lower.starts_with("rem ") || lower == "rem" {
+        if lower.starts_with("rem")
+            && lower[3..].starts_with(|c: char| c.is_ascii_whitespace())
+            || lower == "rem"
+        {
             return None;
         }
         Some(trimmed)
@@ -1320,6 +1323,7 @@ mod tests {
     fn bf2_active_lines_skips_rem_and_beginrem_blocks() {
         let sample = "\
 rem single line comment
+rem\ttab-delimited comment
 ObjectTemplate.create ControlPoint cp_a
 beginrem
 ObjectTemplate.create ControlPoint cp_commented

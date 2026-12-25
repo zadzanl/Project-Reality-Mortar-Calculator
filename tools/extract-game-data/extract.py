@@ -226,6 +226,26 @@ def base_faction(name: str) -> str:
     return VARIANT_SUFFIX.sub("", name.lower())
 
 
+def _bf2_active_lines(source: str):
+    """Yield stripped BF2 script lines outside `beginrem`/`endrem` and `rem` comments."""
+    in_rem = False
+    for raw in source.splitlines():
+        trimmed = raw.strip()
+        if not trimmed:
+            continue
+        head = trimmed.split(None, 1)[0].lower()
+        if in_rem:
+            if head == "endrem":
+                in_rem = False
+            continue
+        if head == "beginrem":
+            in_rem = True
+            continue
+        if head == "rem":
+            continue
+        yield trimmed
+
+
 def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
     """Evaluate a map's init.con for one layer: which faction each team plays."""
     values = {"v_arg1": "host", "v_mode": mode, "v_layer": layer}
@@ -233,18 +253,7 @@ def layer_factions(read, names, mode: str, layer: str) -> dict[str, str]:
 
     def run(script: str, depth: int) -> None:
         open_blocks: list[list[bool]] = []  # [active, some branch already matched]
-        in_rem = False
-        for line in (raw.strip() for raw in read(script).splitlines()):
-            low = line.lower()
-            if in_rem:
-                if low.startswith("endrem"):
-                    in_rem = False
-                continue
-            if low.startswith("beginrem"):
-                in_rem = True
-                continue
-            if low.startswith("rem ") or low == "rem":
-                continue
+        for line in _bf2_active_lines(read(script)):
             condition = CONDITION.match(line)
             if condition:
                 keyword, variable, operator, value = condition.groups()
@@ -275,20 +284,8 @@ def _read_con_expanded(text_fn, names: dict[str, str], path: str, depth: int = 0
     content = text_fn(path)
     base_dir = path.rsplit("/", 1)[0] if "/" in path else ""
     out: list[str] = []
-    in_rem = False
-    for raw in content.splitlines():
-        trimmed = raw.strip()
-        low = trimmed.lower()
-        if in_rem:
-            if low.startswith("endrem"):
-                in_rem = False
-            continue
-        if low.startswith("beginrem"):
-            in_rem = True
-            continue
-        if low.startswith("rem ") or low == "rem":
-            continue
-        out.append(raw)
+    for trimmed in _bf2_active_lines(content):
+        out.append(trimmed)
         if depth >= 3:
             continue
         inc = re.match(r'(?i)(?:run|include)\s+"?([^"\s]+\.con)"?', trimmed)

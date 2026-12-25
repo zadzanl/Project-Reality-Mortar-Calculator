@@ -4,7 +4,7 @@
 // - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
 //   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
 
-const SHELL_CACHE = "pr-mortar-shell-v5";
+const SHELL_CACHE = "pr-mortar-shell-v6";
 const MAPS_CACHE = "pr-mortar-maps-v1";
 
 const SHELL_ASSETS = [
@@ -71,10 +71,26 @@ self.addEventListener("fetch", (event) => {
         try {
           const response = await fetch(request);
           if (response.ok && response.type === "basic") {
+            // Evict superseded versioned/unversioned entries for the same map path.
+            const keys = await cache.keys();
+            await Promise.all(
+              keys
+                .filter((k) => {
+                  try {
+                    return new URL(k.url).pathname === url.pathname && k.url !== request.url;
+                  } catch (_) {
+                    return false;
+                  }
+                })
+                .map((k) => cache.delete(k))
+            );
             cache.put(request, response.clone());
           }
           return response;
         } catch (_) {
+          // Offline fallback for pre-upgrade unversioned cached `.prmap` entries.
+          const legacy = await cache.match(request, { ignoreSearch: true });
+          if (legacy) return legacy;
           return new Response("Map offline and not cached", { status: 503 });
         }
       })
