@@ -7,8 +7,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Heightmap, Trajectory, Vec2, Vec3, WeaponProfile, DEGREES_PER_CIRCLE, MILS_PER_CIRCLE,
-    PR_GAME_GRAVITY,
+    DodLayer, Heightmap, Trajectory, Vec2, Vec3, WeaponCategory, WeaponProfile, DEGREES_PER_CIRCLE,
+    MILS_PER_CIRCLE, PR_GAME_GRAVITY,
 };
 
 /// Ignore ground contact this close to the muzzle and the target (metres).
@@ -960,5 +960,474 @@ pub fn sight_setting(
         equivalent_range_m: range,
         lower: marks.clone().filter(|&m| f64::from(m) <= range + 1.0).max(),
         upper: marks.filter(|&m| f64::from(m) >= range - 1.0).min(),
+    })
+}
+
+/// Feasibility classification of one solved parking spot on the Fire-From Ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParkStatus {
+    /// Clear trajectory to target, outside all DODs, and within flat slope/roll limits.
+    Clear,
+    /// Clear trajectory and outside DODs, but ground pitch or side-roll exceeds flat tolerance.
+    Sloped,
+    /// Obstructed by intervening terrain ridge or inside a DOD zone.
+    BlockedOrDod,
+}
+
+/// Parameters for reverse-solving a Fire-From Ring around a target.
+#[derive(Debug, Clone, Copy)]
+pub struct FireFromOptions<'a> {
+    /// Gravity before the weapon's own modifier (m/s²).
+    pub base_gravity: f64,
+    /// Height of the muzzle above bare ground at the parking spot (m).
+    pub muzzle_above_ground_m: f64,
+    /// Extra height offset on the target (e.g. rooftop/building floors, m).
+    pub target_offset_m: f64,
+    /// Locked barrel/mount elevation angle (degrees).
+    pub locked_elev_deg: f64,
+    /// Add local terrain pitch along `P -> T1` to `locked_elev_deg` (hull-fixed launchers).
+    pub include_terrain_slope: bool,
+    /// Optional active layer for DOD zone classification.
+    pub dod_layer: Option<&'a DodLayer>,
+    /// Number of radial bearings around `T1` (clamped to `>= 12`, typically `144`).
+    pub rays: usize,
+}
+
+/// One radial sample on the reverse-solved Fire-From Ring around a target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FireFromSample {
+    /// Outward bearing from target `T1` toward candidate parking spot `P` (degrees, 0°=N, 90°=E).
+    pub bearing_deg: f64,
+    /// Solved parking position `P`, or `None` if unreachable / off-map / TTL airburst.
+    pub point: Option<Vec2>,
+    /// Horizontal distance `|P - T1|` (m); zero if `point` is `None`.
+    pub distance_m: f64,
+    /// Local terrain pitch at `P` facing `T1` (degrees, nose-up positive).
+    pub pitch_deg: f64,
+    /// Local terrain sideways roll at `P` facing `T1` (degrees).
+    pub roll_deg: f64,
+    /// Tactical feasibility of parking at `P`.
+    pub status: ParkStatus,
+}
+
+/// Complete reverse-solved Fire-From Ring around a target at a locked barrel angle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FireFromRing {
+    pub target: Vec2,
+    pub locked_elev_deg: f64,
+    pub include_terrain_slope: bool,
+    /// Level-ground range at `locked_elev_deg` (m) for reference.
+    pub flat_range_m: f64,
+    pub samples: Vec<FireFromSample>,
+}
+
+/// Driver adjustment cue comparing the shooter's position `YOU` against the
+/// ideal Fire-From Ring distance along the current `T1 -> YOU` bearing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParkingDelta {
+    /// Current horizontal distance from `YOU` to `T1` (m).
+    pub current_distance_m: f64,
+    /// Ideal parking distance on the current `T1 -> YOU` bearing (m).
+    pub ideal_distance_m: f64,
+    /// Signed radial adjustment (`current - ideal`):
+    /// positive = `YOU` is too far (`DRIVE FWD`), negative = too close (`REVERSE`),
+    /// within `±10 m` = `ON RING`.
+    pub drive_forward_m: f64,
+    /// Tactical feasibility at the ideal parking spot on this bearing.
+    pub ring_status: ParkStatus,
+    /// Local ground pitch at `YOU` facing `T1` (degrees).
+    pub pitch_deg: f64,
+    /// Local ground sideways roll at `YOU` facing `T1` (degrees).
+    pub roll_deg: f64,
+}
+
+/// Default locked max-range elevation (deg) for Fire-From Ring mode.
+///
+/// Uses the mechanical max-range stop (`max_elev_deg` when it yields max range
+/// within TTL, e.g. `30.0°` UB-32, `19.4°` Fennek, `29.0°` RHIB, `45.0°` mortars)
+/// and caps automatically below `ttl_s` airburst for high-elevation drag weapons
+/// like the Stryker / AAVP-7A1 Mk 19.
+pub fn default_locked_elev_deg(weapon: &WeaponProfile, base_gravity: f64) -> f64 {
+    if weapon.category == WeaponCategory::Mortar {
+        return weapon.min_elev_deg.max(45.0).min(weapon.max_elev_deg);
+    }
+    if weapon.is_guided() {
+        return 0.0;
+    }
+    let traj = weapon.trajectory(base_gravity);
+    let low = weapon.min_elev_deg.max(0.5);
+    let high = weapon.max_elev_deg.min(45.0);
+    if high <= low {
+        return weapon.max_elev_deg.clamp(0.5, 45.0);
+    }
+    const STEPS: u32 = 240;
+    let mut best_deg = high;
+    let mut best_range = 0.0_f64;
+    for step in 0..=STEPS {
+        let deg = low + (high - low) * f64::from(step) / f64::from(STEPS);
+        let rad = deg.to_radians();
+        if let Some(range) = traj.range_to_height(rad, 0.0) {
+            let alive = weapon.ttl_s <= 0.0 || traj.time_to(rad, range) <= weapon.ttl_s;
+            if alive && range >= best_range {
+                best_range = range;
+                best_deg = deg;
+            }
+        }
+    }
+    best_deg
+}
+
+/// Flat-ground launch elevation (deg) baked into a weapon's discrete `RANGE` zero (m).
+pub fn zero_locked_elev_deg(
+    weapon: &WeaponProfile,
+    base_gravity: f64,
+    zero_m: u32,
+) -> Option<f64> {
+    if weapon.is_guided() || zero_m == 0 {
+        return None;
+    }
+    let sight_traj = Trajectory {
+        velocity: weapon.sight_velocity.unwrap_or(weapon.velocity),
+        ..weapon.trajectory(base_gravity)
+    };
+    let deg = sight_traj
+        .angle_to(f64::from(zero_m), 0.0, ArcMode::Low)
+        .map(radians_to_degrees)?;
+    (deg >= weapon.min_elev_deg && deg <= weapon.max_elev_deg).then_some(deg)
+}
+
+fn ttl_horizontal_limit(traj: &Trajectory, angle_rad: f64, ttl_s: f64) -> f64 {
+    let vx = traj.velocity * angle_rad.cos();
+    if vx <= 0.0 {
+        return 0.0;
+    }
+    if ttl_s <= 0.0 {
+        return if traj.drag <= 0.0 {
+            f64::INFINITY
+        } else {
+            vx / traj.drag
+        };
+    }
+    if traj.drag <= 0.0 {
+        vx * ttl_s
+    } else {
+        vx * (-(-traj.drag * ttl_s).exp_m1()) / traj.drag
+    }
+}
+
+fn has_terrain_obstruction(
+    heightmap: &Heightmap,
+    traj: &Trajectory,
+    from: Vec3,
+    to: Vec3,
+    angle_rad: f64,
+    distance: f64,
+) -> bool {
+    let cell = heightmap.map_size / (heightmap.resolution - 1) as f64;
+    let steps = ((distance / cell).ceil() as usize).clamp(24, 256);
+    let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
+    for step in 1..steps {
+        let fraction = step as f64 / steps as f64;
+        let along = fraction * distance;
+        if along <= margin || along >= distance - margin {
+            continue;
+        }
+        let x = from.x + (to.x - from.x) * fraction;
+        let y = from.y + (to.y - from.y) * fraction;
+        let ground_z = heightmap.elevation_at(x, y);
+        let arc_z = from.z + traj.height_at(angle_rad, along);
+        if arc_z < ground_z {
+            return true;
+        }
+    }
+    false
+}
+
+fn solve_fire_from_ray(
+    heightmap: &Heightmap,
+    target: Vec3,
+    weapon: &WeaponProfile,
+    traj: &Trajectory,
+    opts: &FireFromOptions<'_>,
+    bearing_deg: f64,
+    r_cap: f64,
+) -> FireFromSample {
+    const COARSE_STEP_M: f64 = 15.0;
+    const BISECT_ITERS: usize = 10;
+    const HALF_WHEELBASE_M: f64 = 2.5;
+    const HALF_TRACK_M: f64 = 2.0;
+
+    let bearing_rad = bearing_deg.to_radians();
+    let (dx, dy) = (bearing_rad.sin(), -bearing_rad.cos());
+    let fire_az = (bearing_deg + 180.0) % 360.0;
+    let right_az = (fire_az + 90.0) % 360.0;
+    let map_size = heightmap.map_size;
+
+    let eff_angle_rad = |px: f64, py: f64| -> (f64, f64) {
+        let pitch = heightmap.slope_along_azimuth_deg(px, py, fire_az, HALF_WHEELBASE_M);
+        let eff_deg =
+            opts.locked_elev_deg + if opts.include_terrain_slope { pitch } else { 0.0 };
+        (eff_deg.clamp(-80.0, 89.0).to_radians(), pitch)
+    };
+
+    let eval = |r: f64| -> Option<(f64, f64, f64)> {
+        let px = target.x + dx * r;
+        let py = target.y + dy * r;
+        if px < 0.0 || px > map_size || py < 0.0 || py > map_size {
+            return None;
+        }
+        let (theta_rad, pitch) = eff_angle_rad(px, py);
+        let r_lim = ttl_horizontal_limit(traj, theta_rad, weapon.ttl_s);
+        if r >= r_lim {
+            return None;
+        }
+        let h = traj.height_at(theta_rad, r);
+        if !h.is_finite() {
+            return None;
+        }
+        let z_muzzle = heightmap.elevation_at(px, py) + opts.muzzle_above_ground_m;
+        Some((z_muzzle + h - target.z, theta_rad, pitch))
+    };
+
+    let steps = ((r_cap / COARSE_STEP_M).ceil() as usize).max(2);
+    let mut prev: Option<(f64, f64, f64)> = None; // (r, residual, theta_rad)
+    let mut best_r: Option<f64> = None;
+
+    for step in 1..=steps {
+        let r = (COARSE_STEP_M * step as f64).min(r_cap);
+        let curr = eval(r);
+        match (prev, curr) {
+            (Some((r0, res0, _)), Some((res1, _, _))) if res0 >= 0.0 && res1 <= 0.0 => {
+                let (mut lo, mut hi) = (r0, r);
+                for _ in 0..BISECT_ITERS {
+                    let mid = 0.5 * (lo + hi);
+                    match eval(mid) {
+                        Some((res, _, _)) if res >= 0.0 => lo = mid,
+                        _ => hi = mid,
+                    }
+                }
+                let hit_r = 0.5 * (lo + hi);
+                if let Some((res, _, _)) = eval(hit_r) {
+                    if res.abs() <= 4.0 {
+                        best_r = Some(hit_r);
+                    }
+                }
+            }
+            (Some((r0, res0, prev_theta)), None) if res0 >= 0.0 => {
+                // Check whether the shell crossed `z_target` just inside the TTL cutoff
+                // between `r0` and `r`, without fabricating a hit past TTL.
+                let r_ttl = (ttl_horizontal_limit(traj, prev_theta, weapon.ttl_s) - 0.05).min(r);
+                if r_ttl > r0 {
+                    if let Some((res_ttl, _, _)) = eval(r_ttl) {
+                        if res_ttl <= 0.0 {
+                            let (mut lo, mut hi) = (r0, r_ttl);
+                            for _ in 0..BISECT_ITERS {
+                                let mid = 0.5 * (lo + hi);
+                                match eval(mid) {
+                                    Some((res, _, _)) if res >= 0.0 => lo = mid,
+                                    _ => hi = mid,
+                                }
+                            }
+                            let hit_r = 0.5 * (lo + hi);
+                            if let Some((res, _, _)) = eval(hit_r) {
+                                if res.abs() <= 4.0 {
+                                    best_r = Some(hit_r);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        prev = curr.map(|(res, theta, _)| (r, res, theta));
+    }
+
+    let Some(distance_m) = best_r else {
+        return FireFromSample {
+            bearing_deg,
+            point: None,
+            distance_m: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            status: ParkStatus::BlockedOrDod,
+        };
+    };
+
+    let px = target.x + dx * distance_m;
+    let py = target.y + dy * distance_m;
+    let point = Vec2::new(px, py);
+    let (theta_rad, pitch_deg) = eff_angle_rad(px, py);
+    let roll_deg = -heightmap.slope_along_azimuth_deg(px, py, right_az, HALF_TRACK_M);
+
+    let in_dod = opts
+        .dod_layer
+        .is_some_and(|layer| layer.contains(point, map_size).is_some());
+    let from_z = heightmap.elevation_at(px, py) + opts.muzzle_above_ground_m;
+    let blocked = in_dod
+        || has_terrain_obstruction(
+            heightmap,
+            traj,
+            Vec3::new(px, py, from_z),
+            target,
+            theta_rad,
+            distance_m,
+        );
+
+    let (pitch_limit, roll_limit) = if weapon.follows_chassis() {
+        (4.0, 3.0)
+    } else {
+        (12.0, 12.0)
+    };
+    let status = if blocked {
+        ParkStatus::BlockedOrDod
+    } else if pitch_deg.abs() >= pitch_limit || roll_deg.abs() >= roll_limit {
+        ParkStatus::Sloped
+    } else {
+        ParkStatus::Clear
+    };
+
+    FireFromSample {
+        bearing_deg,
+        point: Some(point),
+        distance_m,
+        pitch_deg,
+        roll_deg,
+        status,
+    }
+}
+
+fn fire_from_scan_cap(
+    heightmap: &Heightmap,
+    z_target: f64,
+    weapon: &WeaponProfile,
+    traj: &Trajectory,
+    opts: &FireFromOptions<'_>,
+) -> (f64, f64) {
+    let locked_rad = opts.locked_elev_deg.clamp(0.5, 89.0).to_radians();
+    let flat_raw = traj.range_to_height(locked_rad, 0.0).unwrap_or(0.0);
+    let flat_ttl = ttl_horizontal_limit(traj, locked_rad, weapon.ttl_s);
+    let flat_range_m = if flat_raw <= flat_ttl { flat_raw } else { 0.0 };
+
+    let drop_floor = z_target - (heightmap.height_scale + opts.muzzle_above_ground_m);
+    let slope_margin = if opts.include_terrain_slope { 18.0 } else { 0.0 };
+    let lo_deg = (opts.locked_elev_deg - slope_margin).clamp(0.5, 88.5);
+    let hi_deg = (opts.locked_elev_deg + slope_margin).clamp(lo_deg, 88.5);
+
+    let mut r_cap = flat_range_m * 1.25;
+    for step in 0..=8 {
+        let deg = lo_deg + (hi_deg - lo_deg) * f64::from(step) / 8.0;
+        let rad = deg.to_radians();
+        let r_ttl = ttl_horizontal_limit(traj, rad, weapon.ttl_s);
+        if let Some(r) = traj.range_to_height(rad, drop_floor) {
+            r_cap = r_cap.max(r.min(r_ttl) * 1.04);
+        } else if r_ttl.is_finite() {
+            r_cap = r_cap.max(r_ttl);
+        }
+    }
+    let diag = heightmap.map_size * std::f64::consts::SQRT_2;
+    (flat_range_m, r_cap.clamp(30.0, diag))
+}
+
+/// Reverse-solve a terrain-aware **Fire-From Ring** around `target_xy` for a
+/// fixed barrel/mount elevation (`opts.locked_elev_deg`).
+///
+/// Sweeps `opts.rays` radial bearings (typically `144` = 2.5° steps) outward
+/// from `target_xy`, bisecting each descending shell-height crossing to `< 1 m`
+/// accuracy, capping at `weapon.ttl_s`, and classifying each parking spot as
+/// [`ParkStatus::Clear`], [`ParkStatus::Sloped`], or [`ParkStatus::BlockedOrDod`].
+pub fn compute_fire_from_ring(
+    heightmap: &Heightmap,
+    target_xy: Vec2,
+    weapon: &WeaponProfile,
+    opts: FireFromOptions<'_>,
+) -> Option<FireFromRing> {
+    if weapon.is_guided() {
+        return None;
+    }
+    let traj = weapon.trajectory(opts.base_gravity);
+    let z_target = heightmap.elevation_at(target_xy.x, target_xy.y) + opts.target_offset_m;
+    let target = Vec3::new(target_xy.x, target_xy.y, z_target);
+    let (flat_range_m, r_cap) = fire_from_scan_cap(heightmap, z_target, weapon, &traj, &opts);
+    let rays = opts.rays.max(12);
+    let mut samples = Vec::with_capacity(rays);
+    for i in 0..rays {
+        let bearing_deg = 360.0 * (i as f64) / (rays as f64);
+        samples.push(solve_fire_from_ray(
+            heightmap,
+            target,
+            weapon,
+            &traj,
+            &opts,
+            bearing_deg,
+            r_cap,
+        ));
+    }
+    Some(FireFromRing {
+        target: target_xy,
+        locked_elev_deg: opts.locked_elev_deg,
+        include_terrain_slope: opts.include_terrain_slope,
+        flat_range_m,
+        samples,
+    })
+}
+
+/// Compute the live driver forward/reverse adjustment along the current
+/// `T1 -> YOU` bearing to park directly on the Fire-From Ring.
+pub fn parking_delta_for_shooter(
+    heightmap: &Heightmap,
+    shooter_xy: Vec2,
+    target_xy: Vec2,
+    weapon: &WeaponProfile,
+    opts: FireFromOptions<'_>,
+) -> Option<ParkingDelta> {
+    const HALF_WHEELBASE_M: f64 = 2.5;
+    const HALF_TRACK_M: f64 = 2.0;
+
+    if weapon.is_guided() {
+        return None;
+    }
+    let current_distance_m = calculate_distance(target_xy.x, target_xy.y, shooter_xy.x, shooter_xy.y);
+    if current_distance_m < 1.0 {
+        return None;
+    }
+    let traj = weapon.trajectory(opts.base_gravity);
+    let z_target = heightmap.elevation_at(target_xy.x, target_xy.y) + opts.target_offset_m;
+    let target = Vec3::new(target_xy.x, target_xy.y, z_target);
+    let (_, r_cap) = fire_from_scan_cap(heightmap, z_target, weapon, &traj, &opts);
+    let bearing_deg = calculate_azimuth(target_xy.x, target_xy.y, shooter_xy.x, shooter_xy.y);
+    let sample = solve_fire_from_ray(
+        heightmap,
+        target,
+        weapon,
+        &traj,
+        &opts,
+        bearing_deg,
+        r_cap,
+    );
+    sample.point?;
+
+    let fire_az = (bearing_deg + 180.0) % 360.0;
+    let right_az = (fire_az + 90.0) % 360.0;
+    let pitch_deg = heightmap.slope_along_azimuth_deg(
+        shooter_xy.x,
+        shooter_xy.y,
+        fire_az,
+        HALF_WHEELBASE_M,
+    );
+    let roll_deg = -heightmap.slope_along_azimuth_deg(
+        shooter_xy.x,
+        shooter_xy.y,
+        right_az,
+        HALF_TRACK_M,
+    );
+
+    Some(ParkingDelta {
+        current_distance_m,
+        ideal_distance_m: sample.distance_m,
+        drive_forward_m: current_distance_m - sample.distance_m,
+        ring_status: sample.status,
+        pitch_deg,
+        roll_deg,
     })
 }

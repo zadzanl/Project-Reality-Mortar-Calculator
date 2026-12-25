@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use pr_core::{parse_grid_ref, GridRef};
 
 pub const USAGE: &str = "usage: pr-mortar [--maps DIR] [--map NAME] [--layer ID] \
-    [--weapon ID] [--launcher GRID] [--target GRID]... [--size WIDTHxHEIGHT] [--compact]";
+    [--weapon ID] [--launcher GRID] [--target GRID]... [--size WIDTHxHEIGHT] [--compact] [--park-ring]";
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Args {
@@ -20,6 +20,8 @@ pub struct Args {
     pub window: Option<[f32; 2]>,
     /// Start as the small always-on-top readout.
     pub compact: bool,
+    /// Start with Fire-From Ring (`PARK RING`) enabled.
+    pub park_ring: bool,
     /// Save the window here and quit (needs the `shots` feature).
     pub screenshot: Option<PathBuf>,
 }
@@ -43,6 +45,10 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Args, String> {
     while let Some(flag) = input.next() {
         if flag == "--compact" {
             args.compact = true;
+            continue;
+        }
+        if flag == "--park-ring" {
+            args.park_ring = true;
             continue;
         }
         let value = input.next().ok_or_else(|| format!("{flag} needs a value"))?;

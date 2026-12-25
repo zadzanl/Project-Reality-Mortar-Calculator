@@ -14,8 +14,10 @@ use eframe::egui::WindowLevel;
 use pr_assets::DirMapProvider;
 use pr_assets::{load_default_dod_catalog, pretty_map_name, MapProvider};
 use pr_core::{
-    grid_to_xy, range_envelope, terrain_range_envelope, DodCatalog, DodLayer, DodTeam, GridRef,
-    Heightmap, MapCatalog, MapInfo, NearObstacle, WeaponAvailability, WeaponProfile, WeaponsConfig,
+    compute_fire_from_ring, default_locked_elev_deg, grid_to_xy, parking_delta_for_shooter,
+    range_envelope, terrain_range_envelope, zero_locked_elev_deg, DodCatalog, DodLayer, DodTeam,
+    FireFromOptions, FireFromRing, GridRef, Heightmap, MapCatalog, MapInfo, NearObstacle,
+    ParkingDelta, WeaponAvailability, WeaponCategory, WeaponProfile, WeaponsConfig,
 };
 
 use crate::arsenal::{offered_for_layer, on_map};
@@ -74,6 +76,24 @@ pub(crate) struct CachedEnvelope {
     pub terrain_varies: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ParkRingKey {
+    map_name: String,
+    layer_id: Option<String>,
+    weapon_id: String,
+    target_bits: (u64, u64, u64),
+    launcher_offset_bits: u64,
+    locked_elev_bits: u64,
+    include_terrain_slope: bool,
+    gravity_bits: u64,
+}
+
+pub(crate) struct CachedParkRing {
+    key: ParkRingKey,
+    pub ring: FireFromRing,
+    pub locked_label: String,
+}
+
 pub(crate) struct ActiveMap {
     pub name: String,
     pub info: MapInfo,
@@ -95,6 +115,7 @@ pub struct CalcApp {
     pub(crate) loader: Loader,
     pub(crate) map: Option<ActiveMap>,
     pub(crate) envelope_cache: Option<CachedEnvelope>,
+    pub(crate) park_ring_cache: Option<CachedParkRing>,
     pub(crate) prspy: PrspyClient,
     pending_layer: Option<String>,
     auto_sync_triggered: bool,
@@ -196,6 +217,7 @@ impl CalcApp {
             settings.weapon = Settings::default().weapon;
         }
         settings.compact |= args.compact;
+        settings.park_ring |= args.park_ring;
         Ok(Self {
             mission: Mission::default(),
             salvos: SalvoTracker::default(),
@@ -209,6 +231,7 @@ impl CalcApp {
             loader: Loader::default(),
             map: None,
             envelope_cache: None,
+            park_ring_cache: None,
             prspy: PrspyClient::default(),
             pending_layer: None,
             auto_sync_triggered: false,
@@ -419,6 +442,134 @@ impl CalcApp {
 
     pub fn set_dod_enabled(&mut self, enabled: bool) {
         self.settings.dod = enabled;
+    }
+
+    pub fn park_ring_enabled(&self) -> bool {
+        self.settings.park_ring
+    }
+
+    pub fn set_park_ring(&mut self, enabled: bool) {
+        self.settings.park_ring = enabled;
+    }
+
+    /// Whether Fire-From Ring adds local chassis terrain pitch along `P -> T1`.
+    pub(crate) fn park_ring_include_slope(&self) -> bool {
+        self.settings
+            .park_ring_slope
+            .unwrap_or_else(|| self.weapon().follows_chassis())
+    }
+
+    /// Active locked barrel elevation (degrees) and short HUD label for Fire-From Ring.
+    pub(crate) fn park_ring_locked_angle(&self) -> (f64, String) {
+        let weapon = self.weapon();
+        let base_g = self.setup().base_gravity();
+        if self.settings.park_ring_use_zero {
+            let steps = weapon.zero_steps();
+            let zero_m = self
+                .inputs
+                .manual_zero_m
+                .filter(|z| steps.contains(z))
+                .or(weapon.zero_default_m)
+                .or_else(|| steps.first().copied());
+            if let Some(z) = zero_m {
+                if let Some(deg) = zero_locked_elev_deg(weapon, base_g, z) {
+                    return (deg, format!("ZERO {z}M ({deg:.1}°)"));
+                }
+            }
+        }
+        let deg = default_locked_elev_deg(weapon, base_g);
+        let label = if weapon.category == WeaponCategory::Mortar {
+            format!("MAX {deg:.0}°")
+        } else {
+            format!("MAX {deg:.1}°")
+        };
+        (deg, label)
+    }
+
+    /// Refresh the cached reverse-solved Fire-From Ring around `T1` only when
+    /// target, weapon, locked elevation, slope setting, or DOD layer changed.
+    fn refresh_park_ring_cache(&mut self) {
+        if !self.settings.park_ring {
+            self.park_ring_cache = None;
+            return;
+        }
+        let (Some(map), Some(target)) = (&self.map, self.mission.active_target()) else {
+            self.park_ring_cache = None;
+            return;
+        };
+        let weapon = self.weapon();
+        if weapon.is_guided() {
+            self.park_ring_cache = None;
+            return;
+        }
+        let base_gravity = self.setup().base_gravity();
+        let (locked_elev_deg, locked_label) = self.park_ring_locked_angle();
+        let include_terrain_slope = self.park_ring_include_slope();
+        let layer_id = self.active_dod_layer().map(|l| l.id.clone());
+        let key = ParkRingKey {
+            map_name: map.name.clone(),
+            layer_id,
+            weapon_id: weapon.id.clone(),
+            target_bits: (
+                target.at.x.to_bits(),
+                target.at.y.to_bits(),
+                target.offset_m.to_bits(),
+            ),
+            launcher_offset_bits: self.mission.launcher_offset_m.to_bits(),
+            locked_elev_bits: locked_elev_deg.to_bits(),
+            include_terrain_slope,
+            gravity_bits: base_gravity.to_bits(),
+        };
+        if self.park_ring_cache.as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        let opts = FireFromOptions {
+            base_gravity,
+            muzzle_above_ground_m: muzzle_height_m(weapon.category)
+                + self.mission.launcher_offset_m,
+            target_offset_m: target.offset_m,
+            locked_elev_deg,
+            include_terrain_slope,
+            dod_layer: self.active_dod_layer(),
+            rays: ENVELOPE_RAYS,
+        };
+        self.park_ring_cache =
+            compute_fire_from_ring(&map.ground, target.at, weapon, opts).map(|ring| {
+                CachedParkRing {
+                    key,
+                    ring,
+                    locked_label,
+                }
+            });
+    }
+
+    /// Live driver forward/reverse cue along `T1 -> YOU` when Fire-From Ring is active.
+    pub(crate) fn parking_delta(&self) -> Option<ParkingDelta> {
+        if !self.settings.park_ring {
+            return None;
+        }
+        let (Some(map), Some(launcher), Some(target)) =
+            (&self.map, self.mission.launcher, self.mission.active_target())
+        else {
+            return None;
+        };
+        let weapon = self.weapon();
+        if weapon.is_guided() {
+            return None;
+        }
+        let base_gravity = self.setup().base_gravity();
+        let (locked_elev_deg, _) = self.park_ring_locked_angle();
+        let opts = FireFromOptions {
+            base_gravity,
+            muzzle_above_ground_m: muzzle_height_m(weapon.category)
+                + self.mission.launcher_offset_m,
+            target_offset_m: target.offset_m,
+            locked_elev_deg,
+            include_terrain_slope: self.park_ring_include_slope(),
+            dod_layer: self.active_dod_layer(),
+            rays: ENVELOPE_RAYS,
+        };
+        parking_delta_for_shooter(&map.ground, launcher, target.at, weapon, opts)
     }
 
     /// Which team's DOD currently contains the shooter `YOU`, if any.
@@ -743,6 +894,7 @@ impl CalcApp {
             Key::G => self.settings.grid = !self.settings.grid,
             Key::L => self.settings.grid_labels = !self.settings.grid_labels,
             Key::D => self.settings.dod = !self.settings.dod,
+            Key::P => self.settings.park_ring = !self.settings.park_ring,
             Key::C => self.settings.contours = !self.settings.contours,
             Key::R => self.canvas.crosshair = !self.canvas.crosshair,
             _ => {
@@ -803,6 +955,7 @@ impl CalcApp {
         let now_s = ui.input(|i| i.time);
         self.poll_prspy(&context, now_s);
         self.refresh_envelope_cache();
+        self.refresh_park_ring_cache();
         self.salvos.prune(now_s);
         if !self.salvos.active().is_empty() {
             context.request_repaint_after(Duration::from_millis(100));

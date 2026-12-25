@@ -619,6 +619,7 @@ impl CalcApp {
             toggle(&mut self.settings.grid, "GRID");
             toggle(&mut self.settings.grid_labels, "LABELS");
             toggle(&mut self.settings.dod, "DOD");
+            toggle(&mut self.settings.park_ring, "PARK RING");
             toggle(&mut self.settings.contours, "CONTOURS");
             toggle(&mut self.settings.rings, "RINGS");
             toggle(&mut self.settings.dispersion, "SPREAD");
@@ -1251,6 +1252,89 @@ impl CalcApp {
             )
             .on_hover_text("Added to the slope read from the terrain under you");
         }
+        if !current.is_guided() && (current.follows_chassis() || self.settings.park_ring) {
+            let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+            let h = if narrow { 32.0 } else { 24.0 };
+            let steps = current.zero_steps();
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(theme::tile(
+                        self.settings.park_ring,
+                        "PARK RING",
+                        colours,
+                        vec2(76.0, h),
+                    ))
+                    .on_hover_text("Reverse-solve parking contour around T1 at locked angle (P)")
+                    .clicked()
+                {
+                    self.settings.park_ring = !self.settings.park_ring;
+                }
+                if self.settings.park_ring {
+                    if !steps.is_empty() {
+                        if ui
+                            .add(theme::tile(
+                                !self.settings.park_ring_use_zero,
+                                "MAX ELEV",
+                                colours,
+                                vec2(68.0, h),
+                            ))
+                            .clicked()
+                        {
+                            self.settings.park_ring_use_zero = false;
+                        }
+                        let active_z = self
+                            .inputs
+                            .manual_zero_m
+                            .filter(|z| steps.contains(z))
+                            .or(current.zero_default_m)
+                            .unwrap_or(steps[0]);
+                        let z_label = format!("ZERO {active_z}M");
+                        if ui
+                            .add(theme::tile(
+                                self.settings.park_ring_use_zero,
+                                &z_label,
+                                colours,
+                                vec2(78.0, h),
+                            ))
+                            .clicked()
+                        {
+                            self.settings.park_ring_use_zero = true;
+                        }
+                        if self.settings.park_ring_use_zero {
+                            let idx = steps.iter().position(|&z| z == active_z).unwrap_or(0);
+                            if ui
+                                .add_enabled(idx > 0, theme::action("-", vec2(26.0, h)))
+                                .clicked()
+                            {
+                                self.inputs.manual_zero_m = Some(steps[idx - 1]);
+                            }
+                            if ui
+                                .add_enabled(
+                                    idx + 1 < steps.len(),
+                                    theme::action("+", vec2(26.0, h)),
+                                )
+                                .clicked()
+                            {
+                                self.inputs.manual_zero_m = Some(steps[idx + 1]);
+                            }
+                        }
+                    }
+                    if current.follows_chassis() {
+                        let slope_on = self.park_ring_include_slope();
+                        if ui
+                            .add(theme::tile(slope_on, "SLOPE", colours, vec2(54.0, h)))
+                            .on_hover_text(
+                                "Include chassis ground pitch along P -> T1 (turn off for flat roads)",
+                            )
+                            .clicked()
+                        {
+                            self.settings.park_ring_slope = Some(!slope_on);
+                        }
+                    }
+                }
+            });
+        }
     }
 
     fn positions(&mut self, ui: &mut Ui) {
@@ -1505,6 +1589,7 @@ impl CalcApp {
         )
         .show(ui, |ui| {
             ui.checkbox(&mut self.settings.dod, "Dome of Death zones (D)");
+            ui.checkbox(&mut self.settings.park_ring, "Fire-From Ring around T1 (P)");
             ui.checkbox(&mut self.settings.grid_labels, "Viewport grid labels (L)");
             ui.checkbox(&mut self.settings.rings, "Range rings");
             ui.checkbox(&mut self.settings.dispersion, "Dispersion ellipse");
@@ -1537,7 +1622,7 @@ impl CalcApp {
         }
         ui.weak(
             "Shift+click: shooter · Ctrl+click: add · Right-click: remove · \
-             F fit · G grid · L labels · D dod · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
+             F fit · G grid · L labels · D dod · P park ring · C contours · R reticle · 1-9/[ ] target · Ctrl+C copy",
         );
     }
 }

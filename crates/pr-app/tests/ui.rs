@@ -883,3 +883,67 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
     run(&mut app, &context, mobile_input(Vec::new()));
     assert!(!Popup::is_any_open(&context));
 }
+
+#[test]
+fn park_ring_toggles_with_hotkey_p_and_renders_driver_cue_on_desktop_and_mobile() {
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args {
+        map: Some("fallujah_west".to_owned()),
+        weapon: Some("rocket_technical_ub_32_57_mm".to_owned()),
+        ..Args::default()
+    })
+    .expect("app");
+    app.install_map(&context, flat_map());
+    app.mission.launcher = Some(Vec2::new(150.0, 500.0));
+    app.mission.add_target(Vec2::new(980.0, 500.0));
+    assert!(!app.park_ring_enabled());
+
+    // Hotkey P toggles PARK RING on.
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+            events: vec![Event::Key {
+                key: Key::P,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(app.park_ring_enabled());
+
+    // Renders cleanly on both desktop and narrow mobile with active driver cue.
+    for size in [vec2(1280.0, 820.0), vec2(390.0, 844.0)] {
+        run(
+            &mut app,
+            &context,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        );
+        assert!(app.canvas_rect().is_some());
+    }
+
+    // Hotkey P turns PARK RING back off and restores normal readout.
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+            events: vec![Event::Key {
+                key: Key::P,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(!app.park_ring_enabled());
+}

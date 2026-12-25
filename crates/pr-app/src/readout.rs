@@ -1,10 +1,12 @@
 //! BF5 monochrome firing-solution telemetry: stark white hero numerals,
 //! cool-grey uppercase micro-labels, 1px hairlines, and crimson warnings.
 
-use eframe::egui::{vec2, Align, Context, Frame, Grid, Label, Layout, Margin, RichText, Stroke, Ui};
+use eframe::egui::{
+    vec2, Align, Color32, Context, Frame, Grid, Label, Layout, Margin, RichText, Stroke, Ui,
+};
 use pr_core::{
-    xy_to_grid, FiringSolution, SightSetting, SolutionError, SolutionWarning, Vec2,
-    WeaponAvailability, WeaponProfile,
+    calculate_azimuth, xy_to_grid, FiringSolution, ParkStatus, ParkingDelta, SightSetting,
+    SolutionError, SolutionWarning, Vec2, WeaponAvailability, WeaponProfile,
 };
 
 use crate::app::CalcApp;
@@ -98,6 +100,33 @@ fn blocked_banner(ui: &mut Ui, text: &str, colours: &Palette) {
                     .color(colours.inverted_bg),
             );
         });
+}
+
+fn driver_cue_text(
+    locked_label: &str,
+    delta: &ParkingDelta,
+    follows_chassis: bool,
+) -> (String, Color32) {
+    const AMBER: Color32 = Color32::from_rgb(0xF5, 0xA6, 0x23);
+    let move_cmd = if delta.drive_forward_m > 10.0 {
+        format!("DRIVE FWD {:.0}M", delta.drive_forward_m)
+    } else if delta.drive_forward_m < -10.0 {
+        format!("REVERSE {:.0}M", -delta.drive_forward_m)
+    } else {
+        "ON RING · FIRE".to_owned()
+    };
+    let (suffix, color) = if delta.ring_status == ParkStatus::BlockedOrDod {
+        (" · BLOCKED/DOD".to_owned(), Color32::from_rgb(0xE8, 0x45, 0x45))
+    } else if follows_chassis && delta.roll_deg.abs() >= 3.0 {
+        (format!(" · ROLL {:+.1}°", delta.roll_deg), AMBER)
+    } else if delta.ring_status == ParkStatus::Sloped {
+        (" · SLOPED".to_owned(), AMBER)
+    } else if delta.drive_forward_m.abs() <= 10.0 {
+        (String::new(), Color32::from_rgb(0x4D, 0xB8, 0xFF))
+    } else {
+        (String::new(), Color32::from_rgb(0xF5, 0xF7, 0xFA))
+    };
+    (format!("{locked_label} · {move_cmd}{suffix}"), color)
 }
 
 fn details(
@@ -338,10 +367,73 @@ impl CalcApp {
         }
     }
 
+    /// Live Fire-From Ring driver cue strip when `PARK RING` is enabled.
+    fn park_ring_banner(&self, ui: &mut Ui) {
+        if !self.settings.park_ring {
+            return;
+        }
+        let colours = theme::palette(self.settings.dark);
+        let weapon = self.weapon();
+        if weapon.is_guided() {
+            return;
+        }
+        let (text, accent) = if let Some(delta) = self.parking_delta() {
+            let locked = self
+                .park_ring_cache
+                .as_ref()
+                .map(|c| c.locked_label.clone())
+                .unwrap_or_else(|| self.park_ring_locked_angle().1);
+            let (line, col) = driver_cue_text(&locked, &delta, weapon.follows_chassis());
+            let fg = if !self.settings.dark && col == Color32::from_rgb(0xF5, 0xF7, 0xFA) {
+                colours.text
+            } else {
+                col
+            };
+            (line, fg)
+        } else if let Some(cached) = &self.park_ring_cache {
+            let slope_note = if weapon.follows_chassis() {
+                if cached.ring.include_terrain_slope {
+                    " · SLOPE"
+                } else {
+                    " · FLAT ROAD"
+                }
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "PARK RING · {}{slope_note} (~{:.0} M)",
+                    cached.locked_label, cached.ring.flat_range_m
+                ),
+                colours.friendly,
+            )
+        } else {
+            (
+                "PARK RING · PLACE TARGET T1 TO COMPUTE CONTOUR".to_owned(),
+                colours.muted,
+            )
+        };
+        Frame::NONE
+            .fill(colours.inset)
+            .stroke(Stroke::new(1.0, accent))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new(text)
+                        .family(semibold_family())
+                        .size(12.0)
+                        .color(accent),
+                );
+            });
+        ui.add_space(4.0);
+    }
+
     pub(crate) fn readout(&mut self, ui: &mut Ui, shots: &[Shot]) {
         let colours = theme::palette(self.settings.dark);
         theme::section_header(ui, "FIRE SOLUTION", colours);
         self.dod_warnings(ui);
+        self.park_ring_banner(ui);
         let Some(shot) = shots.get(self.mission.active) else {
             let hint = if self.mission.launcher.is_none() {
                 "Shift+click the map to place shooter."
@@ -472,6 +564,49 @@ impl CalcApp {
             WeaponAvailability::Available => None,
             WeaponAvailability::Unavailable { short_badge, .. } => Some(short_badge),
         };
+        if self.settings.park_ring {
+            if let (Some(delta), Some(you), Some(target)) = (
+                self.parking_delta(),
+                self.mission.launcher,
+                self.mission.active_target(),
+            ) {
+                let az = calculate_azimuth(you.x, you.y, target.at.x, target.at.y);
+                let locked = self
+                    .park_ring_cache
+                    .as_ref()
+                    .map(|c| c.locked_label.clone())
+                    .unwrap_or_else(|| self.park_ring_locked_angle().1);
+                let (cue, col) = driver_cue_text(&locked, &delta, self.weapon().follows_chassis());
+                let fg = if !self.settings.dark && col == Color32::from_rgb(0xF5, 0xF7, 0xFA) {
+                    colours.text
+                } else {
+                    col
+                };
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 34.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("{az:.1}°"))
+                                .monospace()
+                                .size(19.0)
+                                .color(colours.text),
+                        );
+                        ui.add(
+                            Label::new(
+                                RichText::new(cue)
+                                    .family(semibold_family())
+                                    .size(12.5)
+                                    .color(fg),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                self.salvo_strip(ui, ui.input(|i| i.time));
+                return;
+            }
+        }
         let Some(shot) = shots.get(self.mission.active) else {
             ui.horizontal(|ui| {
                 let badge = launcher_dod

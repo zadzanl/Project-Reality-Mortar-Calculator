@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use pr_core::{
     calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, triangulate_polygon,
-    xy_to_grid, DodLayer, DodTeam, FiringSolution, Vec2, GRID_COLUMNS,
+    xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus, Vec2, GRID_COLUMNS,
 };
 
 use crate::app::{ActiveMap, CachedEnvelope, CalcApp};
@@ -250,6 +250,108 @@ impl Sheet<'_> {
         }
     }
 
+    /// Reverse-solved Fire-From Ring around `T1`:
+    /// - solid BF5 cyan for clear flat parking spots
+    /// - amber dashed for sloped terrain (pitch/roll warning)
+    /// - broken / faint crimson hairline across ridges & DODs
+    fn park_ring(&self, ring: &FireFromRing, shooter: Option<Vec2>) {
+        const AMBER: Color32 = Color32::from_rgb(0xF5, 0xA6, 0x23);
+        const MAX_JUMP_M: f64 = 180.0;
+
+        let n = ring.samples.len();
+        if n < 3 {
+            return;
+        }
+        let mut dashed_shapes = Vec::new();
+        for i in 0..n {
+            let a = &ring.samples[i];
+            let b = &ring.samples[(i + 1) % n];
+            let (Some(pa), Some(pb)) = (a.point, b.point) else {
+                continue;
+            };
+            if calculate_distance(pa.x, pa.y, pb.x, pb.y) > MAX_JUMP_M {
+                continue;
+            }
+            let (sa, sb) = (self.at(pa), self.at(pb));
+            let worst = match (a.status, b.status) {
+                (ParkStatus::BlockedOrDod, _) | (_, ParkStatus::BlockedOrDod) => {
+                    ParkStatus::BlockedOrDod
+                }
+                (ParkStatus::Sloped, _) | (_, ParkStatus::Sloped) => ParkStatus::Sloped,
+                (ParkStatus::Clear, ParkStatus::Clear) => ParkStatus::Clear,
+            };
+            match worst {
+                ParkStatus::Clear => {
+                    self.painter
+                        .line_segment([sa, sb], Stroke::new(4.2, TAG_BG));
+                    self.painter
+                        .line_segment([sa, sb], Stroke::new(2.25, DARK.friendly));
+                }
+                ParkStatus::Sloped => {
+                    self.painter
+                        .line_segment([sa, sb], Stroke::new(3.5, faded(TAG_BG, 160)));
+                    Shape::dashed_line_many(
+                        &[sa, sb],
+                        Stroke::new(2.0, AMBER),
+                        6.0,
+                        4.0,
+                        &mut dashed_shapes,
+                    );
+                }
+                ParkStatus::BlockedOrDod => {
+                    self.painter
+                        .line_segment([sa, sb], Stroke::new(1.0, faded(DARK.danger, 85)));
+                }
+            }
+        }
+        if !dashed_shapes.is_empty() {
+            self.painter.extend(dashed_shapes);
+        }
+
+        // Subtle nearest-clear parking tick when `YOU` is placed.
+        if let Some(you) = shooter {
+            let nearest = ring
+                .samples
+                .iter()
+                .filter_map(|s| s.point.map(|p| (s.status, p, calculate_distance(you.x, you.y, p.x, p.y))))
+                .filter(|(st, _, _)| *st == ParkStatus::Clear)
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .or_else(|| {
+                    ring.samples
+                        .iter()
+                        .filter_map(|s| {
+                            s.point.map(|p| (s.status, p, calculate_distance(you.x, you.y, p.x, p.y)))
+                        })
+                        .filter(|(st, _, _)| *st == ParkStatus::Sloped)
+                        .min_by(|a, b| a.2.total_cmp(&b.2))
+                });
+            if let Some((_, spot, dist)) = nearest {
+                let p_screen = self.at(spot);
+                self.painter.add(Shape::convex_polygon(
+                    diamond(p_screen, 5.0),
+                    DARK.text,
+                    Stroke::new(1.5, DARK.inverted_fg),
+                ));
+                if dist > 15.0 {
+                    let guide = Shape::dashed_line(
+                        &[self.at(you), p_screen],
+                        Stroke::new(1.0, Color32::from_white_alpha(105)),
+                        4.0,
+                        4.0,
+                    );
+                    self.painter.extend(guide);
+                    self.tag(
+                        p_screen + Offset::new(10.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        format!("{dist:.0} M"),
+                        TagStyle::glass(DARK.friendly, faded(DARK.friendly, 150)),
+                        FontId::monospace(10.5),
+                    );
+                }
+            }
+        }
+    }
+
     /// Dispersion ellipse in BF5 crimson + crisp white single-round splash ring.
     fn spread(&self, target: Vec2, solution: &FiringSolution) {
         let spread = solution.dispersion;
@@ -487,6 +589,9 @@ impl CalcApp {
             (self.settings.rings, mission.launcher, &self.envelope_cache)
         {
             sheet.rings(shooter, env);
+        }
+        if let (true, Some(cached)) = (self.settings.park_ring, &self.park_ring_cache) {
+            sheet.park_ring(&cached.ring, mission.launcher);
         }
         if let Some(shooter) = mission.launcher {
             for (index, target) in mission.targets.iter().enumerate() {

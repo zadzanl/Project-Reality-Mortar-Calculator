@@ -29,6 +29,13 @@ pub struct Settings {
     pub contours: bool,
     pub contour_opacity: f32,
     pub rings: bool,
+    /// Show the reverse-solved Fire-From Ring around `T1` (`P`).
+    pub park_ring: bool,
+    /// Include local terrain pitch under the chassis for Fire-From Ring
+    /// (`None` = on for hull-fixed vehicles, off otherwise).
+    pub park_ring_slope: Option<bool>,
+    /// Lock the active discrete `RANGE` zero instead of max-range elevation.
+    pub park_ring_use_zero: bool,
     pub dispersion: bool,
     pub profile: bool,
     pub sight_preview: bool,
@@ -56,6 +63,9 @@ impl Default for Settings {
             contours: false,
             contour_opacity: 0.8,
             rings: true,
+            park_ring: false,
+            park_ring_slope: None,
+            park_ring_use_zero: false,
             dispersion: true,
             profile: true,
             sight_preview: true,

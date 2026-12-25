@@ -626,3 +626,189 @@ fn zero_aim_and_ub32_pod_timed_math_match_in_game_sights() {
     assert!(((cue.hold_down_from_top_s + cue.hold_up_from_bottom_s) - 5.4).abs() < 0.02, "{cue:?}");
     assert!(cue.roll_warning && cue.roll_deg.abs() > 5.0, "{cue:?}");
 }
+
+#[test]
+fn fire_from_ring_matches_flat_range_terrain_relief_blocks_dods_ttl_and_driver_delta() {
+    use pr_core::{
+        compute_fire_from_ring, default_locked_elev_deg, parking_delta_for_shooter,
+        zero_locked_elev_deg, DodLayer, DodTeam, DodZone, FireFromOptions, ParkStatus,
+    };
+
+    let techie = weapon("rocket_technical_ub_32_57_mm");
+    let max_elev = default_locked_elev_deg(&techie, PR_GAME_GRAVITY);
+    assert!(
+        (max_elev - 30.0).abs() < 0.25,
+        "UB-32 mechanical top stop should be 30°, got {max_elev}"
+    );
+
+    // 1. Flat terrain: circular ring matches exact forward max range (~890.8 m with 0 m muzzle).
+    let flat = Heightmap::new(3, 4096.0, 200.0, vec![0; 9]).unwrap();
+    let target = Vec2::new(2048.0, 2048.0);
+    let expected_flat = techie
+        .trajectory(PR_GAME_GRAVITY)
+        .range_to_height(max_elev.to_radians(), 0.0)
+        .expect("flat range");
+    let flat_opts = FireFromOptions {
+        base_gravity: PR_GAME_GRAVITY,
+        muzzle_above_ground_m: 0.0,
+        target_offset_m: 0.0,
+        locked_elev_deg: max_elev,
+        include_terrain_slope: false,
+        dod_layer: None,
+        rays: 72,
+    };
+    let ring = compute_fire_from_ring(&flat, target, &techie, flat_opts).expect("flat ring");
+    assert_eq!(ring.samples.len(), 72);
+    for s in &ring.samples {
+        assert!(s.point.is_some(), "bearing {} should solve on flat ground", s.bearing_deg);
+        assert_eq!(s.status, ParkStatus::Clear);
+        assert!(
+            (s.distance_m - expected_flat).abs() < 1.0,
+            "bearing {}: {:.2} m vs expected {:.2} m",
+            s.bearing_deg,
+            s.distance_m,
+            expected_flat
+        );
+    }
+
+    // 2. High ground East (+X) pushes the parking ring FARTHER away; low ground West (-X) pulls it CLOSER.
+    // East plateau = 100 m ASL, center target = 50 m ASL, West valley = 10 m ASL.
+    let res = 129;
+    let map_size = 4096.0;
+    let height_scale = 200.0;
+    let to_u16 = |m: f64| ((m / height_scale) * 65535.0).round() as u16;
+    let relief_data: Vec<u16> = (0..res * res)
+        .map(|i| {
+            let x_m = (i % res) as f64 / (res - 1) as f64 * map_size;
+            if x_m > 2450.0 {
+                to_u16(100.0)
+            } else if x_m < 1650.0 {
+                to_u16(10.0)
+            } else {
+                to_u16(50.0)
+            }
+        })
+        .collect();
+    let relief_map = Heightmap::new(res, map_size, height_scale, relief_data).unwrap();
+    let relief_ring =
+        compute_fire_from_ring(&relief_map, target, &techie, flat_opts).expect("relief ring");
+    let east = relief_ring
+        .samples
+        .iter()
+        .find(|s| (s.bearing_deg - 90.0).abs() < 1.0)
+        .expect("east ray");
+    let west = relief_ring
+        .samples
+        .iter()
+        .find(|s| (s.bearing_deg - 270.0).abs() < 1.0)
+        .expect("west ray");
+    assert!(
+        east.distance_m > expected_flat + 50.0,
+        "high ground East should stretch ring farther: {:.1} vs {:.1}",
+        east.distance_m,
+        expected_flat
+    );
+    assert!(
+        west.distance_m < expected_flat - 40.0,
+        "low ground West should pull ring closer: {:.1} vs {:.1}",
+        west.distance_m,
+        expected_flat
+    );
+
+    // 3. Intervening hill (North) & DOD polygon (South) classify as BlockedOrDod.
+    let mut ridge_data = vec![to_u16(20.0); res * res];
+    for row in 0..res {
+        let y_m = (1.0 - row as f64 / (res - 1) as f64) * map_size;
+        if (y_m - (target.y - 450.0)).abs() <= 40.0 {
+            for col in 0..res {
+                let x_m = col as f64 / (res - 1) as f64 * map_size;
+                if (x_m - target.x).abs() <= 200.0 {
+                    ridge_data[row * res + col] = to_u16(195.0);
+                }
+            }
+        }
+    }
+    let ridge_map = Heightmap::new(res, map_size, height_scale, ridge_data).unwrap();
+    // DOD covering South parking zone around (2048, 2940) -> BF2 centered X=0, Z=-892.
+    let dod_layer = DodLayer {
+        id: "gpm_cq/64".to_owned(),
+        label: "AAS 64".to_owned(),
+        team1: Some("mec".to_owned()),
+        team2: Some("usa".to_owned()),
+        zones: vec![DodZone {
+            team: DodTeam::Team1,
+            bf2_points: vec![
+                [-300.0, -700.0],
+                [300.0, -700.0],
+                [300.0, -1150.0],
+                [-300.0, -1150.0],
+            ],
+        }],
+        assets: Default::default(),
+    };
+    let hazard_opts = FireFromOptions {
+        dod_layer: Some(&dod_layer),
+        ..flat_opts
+    };
+    let hazard_ring =
+        compute_fire_from_ring(&ridge_map, target, &techie, hazard_opts).expect("hazard ring");
+    let north = hazard_ring
+        .samples
+        .iter()
+        .find(|s| s.bearing_deg.abs() < 1.0)
+        .expect("north ray");
+    let south = hazard_ring
+        .samples
+        .iter()
+        .find(|s| (s.bearing_deg - 180.0).abs() < 1.0)
+        .expect("south ray");
+    let east_clear = hazard_ring
+        .samples
+        .iter()
+        .find(|s| (s.bearing_deg - 90.0).abs() < 1.0)
+        .expect("east ray");
+    assert_eq!(north.status, ParkStatus::BlockedOrDod, "195 m ridge blocks North shot");
+    assert_eq!(south.status, ParkStatus::BlockedOrDod, "DOD zone flags South parking spot");
+    assert_eq!(east_clear.status, ParkStatus::Clear, "flat unobstructed East stays Clear");
+
+    // 4. Projectile TTL limit caps the ring accurately without false overshoots.
+    let mut short_ttl_techie = techie.clone();
+    short_ttl_techie.ttl_s = 6.0; // flight time at 30° is 10.29 s -> airbursts before hitting ground!
+    let ttl_ring =
+        compute_fire_from_ring(&flat, target, &short_ttl_techie, flat_opts).expect("ttl ring");
+    assert!(
+        ttl_ring.samples.iter().all(|s| s.point.is_none()),
+        "6 s TTL must prevent any false ground hit past airburst cutoff"
+    );
+
+    // 5. Discrete RANGE zero lock (RHIB Mk 19 @ 700 m zero) matches 700 m flat circle.
+    let rhib = weapon("rib_boat_mk_19");
+    let z700 = zero_locked_elev_deg(&rhib, PR_GAME_GRAVITY, 700).expect("700 m zero angle");
+    let rhib_ring = compute_fire_from_ring(
+        &flat,
+        target,
+        &rhib,
+        FireFromOptions {
+            locked_elev_deg: z700,
+            ..flat_opts
+        },
+    )
+    .expect("rhib 700 m ring");
+    assert!((rhib_ring.samples[0].distance_m - 700.0).abs() < 1.0);
+
+    // 6. parking_delta_for_shooter returns ~0 m on the ring, +40 m outside (DRIVE FWD), -35 m inside (REVERSE).
+    let on_ring = Vec2::new(target.x + expected_flat, target.y);
+    let too_far = Vec2::new(target.x + expected_flat + 40.0, target.y);
+    let too_close = Vec2::new(target.x + expected_flat - 35.0, target.y);
+
+    let d_on = parking_delta_for_shooter(&flat, on_ring, target, &techie, flat_opts).unwrap();
+    let d_far = parking_delta_for_shooter(&flat, too_far, target, &techie, flat_opts).unwrap();
+    let d_near = parking_delta_for_shooter(&flat, too_close, target, &techie, flat_opts).unwrap();
+    assert!(d_on.drive_forward_m.abs() < 1.0, "on ring delta: {d_on:?}");
+    assert!((d_far.drive_forward_m - 40.0).abs() < 1.0, "too far delta: {d_far:?}");
+    assert!((d_near.drive_forward_m + 35.0).abs() < 1.0, "too close delta: {d_near:?}");
+
+    // 7. Guided ATGMs cleanly return None for ballistic Fire-From Ring.
+    let tow = weapon("atgm_tow");
+    assert!(compute_fire_from_ring(&flat, target, &tow, flat_opts).is_none());
+}

@@ -186,6 +186,18 @@ impl CalcApp {
             {
                 self.settings.contours = !self.settings.contours;
             }
+            if ui
+                .add(theme::tile(
+                    self.settings.park_ring,
+                    "PARK RING",
+                    colours,
+                    vec2(82.0, H),
+                ))
+                .on_hover_text("Fire-From Ring: lock max elevation and drive to ring (P)")
+                .clicked()
+            {
+                self.settings.park_ring = !self.settings.park_ring;
+            }
         });
     }
 
