@@ -4,3 +4,6 @@
 # processed_maps/**/heightmap.json.gz filter=lfs diff=lfs merge=lfs -text
 # processed_maps/**/minimap.png filter=lfs diff=lfs merge=lfs -text
 # raw_map_data/**/*.raw filter=lfs diff=lfs merge=lfs -text
+
+# Keep Linux packaging scripts/manifests LF across Windows checkouts
+packaging/linux/* text eol=lf

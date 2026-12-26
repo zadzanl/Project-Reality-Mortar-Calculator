@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PR Mortar Calculator
+GenericName=Indirect Fire Calculator
+Comment=Offline indirect-fire ballistic calculator for Project Reality: BF2
+Exec=pr-mortar %U
+Icon=pr-mortar
+Terminal=false
+Categories=Game;Utility;
+Keywords=Project Reality;BF2;Mortar;Artillery;Ballistics;
+StartupWMClass=pr-mortar

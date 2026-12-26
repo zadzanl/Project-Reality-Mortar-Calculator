@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
@@ -161,16 +163,21 @@ pub fn user_maps_dir() -> Option<PathBuf> {
 
 /// Ordered candidate map directories for desktop auto-discovery:
 /// 1. Explicit `--maps` override (sole entry if given)
-/// 2. Executable directory (`packed_maps/`, `maps/`)
-/// 3. macOS `.app` bundle `Contents/Resources/` (`packed_maps/`, `maps/`)
-/// 4. Current working directory (`packed_maps/`, `maps/`)
-/// 5. OS app-data directory (`packed_maps/`, `maps/`)
+/// 2. Per-user OS app-data directories (`packed_maps/`, `maps/`) — user overrides take priority
+/// 3. Current working directory (`packed_maps/`, `maps/`)
+/// 4. Bundled install directories relative to the executable:
+///    - `<exe_dir>` (Windows installer / portable archive)
+///    - `<exe_dir>/../Resources` (macOS `.app` bundle)
+///    - `<exe_dir>/../share/pr-mortar`, `$APPDIR/usr/share/pr-mortar`, `/usr/share/pr-mortar`
+///      (Linux `.deb` / `.rpm` / `.pkg.tar.zst` / `.AppImage`)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn candidate_map_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Some(folder) = explicit {
         return vec![folder.to_path_buf()];
     }
     let mut roots = Vec::new();
+    roots.extend(app_data_roots());
+    roots.push(PathBuf::from("."));
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             roots.push(exe_dir.to_path_buf());
@@ -181,10 +188,23 @@ pub fn candidate_map_dirs(explicit: Option<&Path>) -> Vec<PathBuf> {
                     roots.push(contents.join("Resources"));
                 }
             }
+            // Inside a Linux FHS prefix (`/usr/bin/pr-mortar`) or AppImage
+            // (`<AppDir>/usr/bin/pr-mortar`), bundled maps live in `../share/pr-mortar/`.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if exe_dir.file_name().is_some_and(|n| n == "bin") {
+                if let Some(prefix) = exe_dir.parent() {
+                    roots.push(prefix.join("share").join("pr-mortar"));
+                }
+            }
         }
     }
-    roots.push(PathBuf::from("."));
-    roots.extend(app_data_roots());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(appdir) = std::env::var_os("APPDIR").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(appdir).join("usr").join("share").join("pr-mortar"));
+        }
+        roots.push(PathBuf::from("/usr/share/pr-mortar"));
+    }
 
     let mut dirs = Vec::with_capacity(roots.len() * MAP_SUBDIRS.len());
     for root in roots {
@@ -210,33 +230,60 @@ pub fn discover_maps_dir(explicit: Option<&Path>) -> Option<PathBuf> {
         .find(|dir| has_prmap_files(dir))
 }
 
-/// Desktop filesystem `.prmap` provider reading from a directory on disk.
+/// Desktop filesystem `.prmap` provider reading from one or more ordered
+/// directories (earlier entries override later ones per map ID, so user maps in
+/// OS app-data seamlessly override bundled installer maps without hiding the rest).
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct DirMapProvider {
-    dir: PathBuf,
+    dirs: Vec<PathBuf>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DirMapProvider {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dirs: vec![dir] }
+    }
+
+    /// Build a layered provider where earlier directories take priority per map ID.
+    pub fn from_dirs(dirs: Vec<PathBuf>) -> Option<Self> {
+        (!dirs.is_empty()).then_some(Self { dirs })
     }
 
     pub fn discover(explicit: Option<&Path>) -> Option<Self> {
-        discover_maps_dir(explicit).map(Self::new)
+        if let Some(folder) = explicit {
+            return Some(Self::new(folder.to_path_buf()));
+        }
+        let found: Vec<PathBuf> = candidate_map_dirs(None)
+            .into_iter()
+            .filter(|dir| has_prmap_files(dir))
+            .collect();
+        Self::from_dirs(found)
     }
 
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.dirs[0]
+    }
+
+    fn resolve_pack(&self, name: &str) -> Result<PathBuf, String> {
+        if !crate::is_valid_map_id(name) {
+            return Err(format!("invalid map id '{name}'"));
+        }
+        let filename = format!("{name}.prmap");
+        if let Some(path) = self
+            .dirs
+            .iter()
+            .map(|dir| dir.join(&filename))
+            .find(|p| p.is_file())
+        {
+            return Ok(path);
+        }
+        Ok(self.dirs[0].join(filename))
     }
 
     /// Synchronous read helper for CLI tools and tests.
     pub fn read_pack_sync(&self, name: &str) -> Result<Vec<u8>, String> {
-        if !crate::is_valid_map_id(name) {
-            return Err(format!("invalid map id '{name}'"));
-        }
-        let path = self.dir.join(format!("{name}.prmap"));
+        let path = self.resolve_pack(name)?;
         read_file_capped(&path, crate::MAX_PACK_BYTES)
     }
 }
@@ -244,33 +291,35 @@ impl DirMapProvider {
 #[cfg(not(target_arch = "wasm32"))]
 impl MapProvider for DirMapProvider {
     fn list_maps(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .filter_map(|entry| {
+        let mut names = BTreeSet::new();
+        for dir in &self.dirs {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_file() && path.extension().is_some_and(|ext| ext == "prmap") {
-                    path.file_stem()
+                    if let Some(stem) = path
+                        .file_stem()
                         .and_then(|s| s.to_str())
                         .filter(|stem| crate::is_valid_map_id(stem))
-                        .map(str::to_owned)
-                } else {
-                    None
+                    {
+                        names.insert(stem.to_owned());
+                    }
                 }
-            })
-            .collect();
-        names.sort();
-        names
+            }
+        }
+        names.into_iter().collect()
     }
 
     fn load_pack(&self, name: &str, on_done: PackCallback) {
-        if !crate::is_valid_map_id(name) {
-            on_done(Err(format!("invalid map id '{name}'")));
-            return;
-        }
-        let path = self.dir.join(format!("{name}.prmap"));
+        let path = match self.resolve_pack(name) {
+            Ok(path) => path,
+            Err(err) => {
+                on_done(Err(err));
+                return;
+            }
+        };
         thread::spawn(move || {
             let result = read_file_capped(&path, crate::MAX_PACK_BYTES);
             on_done(result);
@@ -278,7 +327,11 @@ impl MapProvider for DirMapProvider {
     }
 
     fn describe(&self) -> String {
-        self.dir.display().to_string()
+        self.dirs
+            .iter()
+            .map(|dir| dir.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" + ")
     }
 }
 
