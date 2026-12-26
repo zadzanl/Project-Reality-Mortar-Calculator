@@ -333,21 +333,22 @@ fn bf2_active_lines(text: &str) -> impl Iterator<Item = &str> {
         if trimmed.is_empty() {
             return None;
         }
-        let lower = trimmed.to_ascii_lowercase();
+        let head = trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if in_rem {
-            if lower.starts_with("endrem") {
+            if head == "endrem" {
                 in_rem = false;
             }
             return None;
         }
-        if lower.starts_with("beginrem") {
+        if head == "beginrem" {
             in_rem = true;
             return None;
         }
-        if lower.starts_with("rem")
-            && lower[3..].starts_with(|c: char| c.is_ascii_whitespace())
-            || lower == "rem"
-        {
+        if head == "rem" {
             return None;
         }
         Some(trimmed)
@@ -1326,8 +1327,10 @@ mod tests {
 rem single line comment
 rem\ttab-delimited comment
 ObjectTemplate.create ControlPoint cp_a
+beginrem_object active_line
 beginrem
 ObjectTemplate.create ControlPoint cp_commented
+endremark still_commented
 rem nested comment
 endrem
   REM uppercase comment
@@ -1338,6 +1341,7 @@ CombatArea.create ca_live
             lines,
             vec![
                 "ObjectTemplate.create ControlPoint cp_a",
+                "beginrem_object active_line",
                 "CombatArea.create ca_live",
             ]
         );

@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "pack-maps"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "flate2",
  "png 0.17.16",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "pr-android"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "android-activity",
  "eframe",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "pr-app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "eframe",
  "image-webp",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "pr-assets"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "js-sys",
  "miniz_oxide 0.8.9",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "pr-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",

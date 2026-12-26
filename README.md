@@ -26,13 +26,13 @@
 
 Prebuilt binaries are published on the [Releases](https://github.com/zadzanl/Project-Reality-Mortar-Calculator/releases) page. Desktop builds and the portable web bundle pair with `pr-maps-pack.zip`, hosted under the `maps-v1.9.0.1` release tag.
 
-| Target | Artifact | Size (`v2.0.0`) | Setup |
+| Target | Artifact | Size (`v2.1.0`) | Setup |
 | --- | --- | --- | --- |
-| **Windows (`x86_64`)** | `pr-mortar-windows-x86_64.zip` | 2.90 MB | Extract `packed_maps/` next to `pr-mortar.exe` (or in `%APPDATA%\pr-mortar\packed_maps\`) |
-| **Linux (`x86_64`)** | `pr-mortar-linux-x86_64.tar.gz` | 3.58 MB | glibc 2.35+; extract `packed_maps/` next to `pr-mortar` (or in `~/.local/share/pr-mortar/packed_maps/`) |
-| **macOS (`arm64` / `x86_64`)** | `pr-mortar-macos-*.zip` | 5.18 / 5.45 MB | Extract `packed_maps/` into `Contents/Resources/` or `~/Library/Application Support/pr-mortar/packed_maps/` |
-| **Android (`arm64-v8a`)** | `pr-mortar-android-arm64.apk` | ~98 MB | Single offline APK (16 KB aligned, all 84 `.prmap` files bundled); custom maps in `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` override bundled ones |
-| **Web / iOS PWA** | `pr-mortar-web-pwa.zip` | 1.48 MB gz | Unzip with `pr-maps-pack.zip` and serve statically, or add the hosted GitHub Pages URL to your iOS Home Screen |
+| **Windows (`x86_64`)** | `pr-mortar-windows-x86_64.zip` | 2.93 MB | Extract `packed_maps/` next to `pr-mortar.exe` (or in `%APPDATA%\pr-mortar\packed_maps\`) |
+| **Linux (`x86_64`)** | `pr-mortar-linux-x86_64.tar.gz` | 3.62 MB | glibc 2.35+; extract `packed_maps/` next to `pr-mortar` (or in `~/.local/share/pr-mortar/packed_maps/`) |
+| **macOS (`arm64` / `x86_64`)** | `pr-mortar-macos-*.zip` | 5.21 / 5.48 MB | Extract `packed_maps/` into `Contents/Resources/` or `~/Library/Application Support/pr-mortar/packed_maps/` |
+| **Android (`arm64-v8a`)** | `pr-mortar-android-arm64.apk` | 98.15 MB | Single offline APK (16 KB aligned, all 84 `.prmap` files bundled); custom maps in `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` override bundled ones |
+| **Web / iOS PWA** | `pr-mortar-web-pwa.zip` | 1.97 MB | Unzip with `pr-maps-pack.zip` and serve statically, or add the hosted GitHub Pages URL to your iOS Home Screen |
 | **Map Pack** | `pr-maps-pack.zip` | 92.77 MB | Hosted under `maps-v1.9.0.1` |
 
 > **macOS Gatekeeper:** release `.app` bundles are unsigned. Right-click **PR Mortar Calculator.app** -> **Open**, or run `xattr -cr "PR Mortar Calculator.app"`.

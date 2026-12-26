@@ -197,7 +197,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
             VERSION="${INPUT_VERSION#v}"
           else
-            VERSION="2.0.0"
+            VERSION="2.1.0"
           fi
           BASE_VER="${VERSION%%-*}"
           if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
@@ -402,7 +402,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
             VERSION="${INPUT_VERSION#v}"
           else
-            VERSION="2.0.0"
+            VERSION="2.1.0"
           fi
           BASE_VER="${VERSION%%-*}"
           if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
