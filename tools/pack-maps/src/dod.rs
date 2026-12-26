@@ -669,6 +669,7 @@ fn build_emplacement_asset_map(weapons: &WeaponsConfig) -> HashMap<String, (Stri
         ("mec_ats_milan_ndl", "atgm_milan"),
         ("ats_hj8", "atgm_hj8"),
         ("ats_hj8_ndl", "atgm_hj8"),
+        ("deployable_spike_sp", "atgm_spike"),
         ("stationary_m252", "mortar_m252"),
         ("deployable_mortar_m252_sp", "mortar_m252"),
     ] {
@@ -676,6 +677,132 @@ fn build_emplacement_asset_map(weapons: &WeaponsConfig) -> HashMap<String, (Stri
             .or_insert_with(|| (weapon_id.to_owned(), None));
     }
     map
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ChildMount {
+    child_template: String,
+    local_pos: [f32; 3],
+    local_yaw_deg: f32,
+}
+
+/// Compose a parent PCO's BF2 world `(x, y, z)` + compass `yaw_deg` with a child
+/// emplacement's local `setPosition` + `setRotation` yaw in BF2's left-handed frame
+/// (`+X` East, `+Y` Up, `+Z` North; `yaw = 0°` North, `+90°` East).
+fn compose_child_pose(
+    parent_pos: [f32; 3],
+    parent_yaw_deg: f32,
+    local_pos: [f32; 3],
+    local_yaw_deg: f32,
+) -> ([f32; 3], f32) {
+    let rad = f64::from(parent_yaw_deg).to_radians();
+    let (sin_y, cos_y) = rad.sin_cos();
+    let lx = f64::from(local_pos[0]);
+    let lz = f64::from(local_pos[2]);
+    let wx = f64::from(parent_pos[0]) + lx * cos_y + lz * sin_y;
+    let wy = f64::from(parent_pos[1]) + f64::from(local_pos[1]);
+    let wz = f64::from(parent_pos[2]) - lx * sin_y + lz * cos_y;
+    let yaw = (parent_yaw_deg + local_yaw_deg).rem_euclid(360.0);
+    let yaw = round1(yaw);
+    let yaw = if yaw >= 360.0 { 0.0 } else { yaw };
+    ([round1(wx as f32), round1(wy as f32), round1(wz as f32)], yaw)
+}
+
+/// Scan `.con`/`.tweak` files inside `zip_path` for parent `PlayerControlObject`s
+/// (ships, carriers, island ATCs) that attach known static emplacements via
+/// `ObjectTemplate.addTemplate` + local `setPosition` / `setRotation`.
+fn parse_child_mounts_from_zip(
+    zip_path: &Path,
+    emplacement_map: &HashMap<String, (String, Option<String>)>,
+    out: &mut HashMap<String, Vec<ChildMount>>,
+) -> Result<()> {
+    if !zip_path.is_file() {
+        return Ok(());
+    }
+    let mut archive = ZipArchive::new(BufReader::new(File::open(zip_path)?))?;
+    for idx in 0..archive.len() {
+        let mut file = archive.by_index(idx)?;
+        let lower_name = file.name()?.to_ascii_lowercase();
+        if !(lower_name.ends_with(".con") || lower_name.ends_with(".tweak")) {
+            continue;
+        }
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw)?;
+        let text: String = raw.into_iter().map(char::from).collect();
+        parse_child_mounts_from_text(&text, emplacement_map, out);
+    }
+    Ok(())
+}
+
+fn parse_child_mounts_from_text(
+    text: &str,
+    emplacement_map: &HashMap<String, (String, Option<String>)>,
+    out: &mut HashMap<String, Vec<ChildMount>>,
+) {
+    let mut active_parent: Option<String> = None;
+    let mut pending: Option<(String, ChildMount)> = None;
+
+    let flush = |pending: &mut Option<(String, ChildMount)>,
+                 out: &mut HashMap<String, Vec<ChildMount>>| {
+        if let Some((parent, mount)) = pending.take() {
+            let entry = out.entry(parent).or_default();
+            if !entry.contains(&mount) {
+                entry.push(mount);
+            }
+        }
+    };
+
+    for trimmed in bf2_active_lines(text) {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .strip_prefix("objecttemplate.create ")
+            .or_else(|| lower.strip_prefix("objecttemplate.activesafe "))
+        {
+            flush(&mut pending, out);
+            let mut parts = rest.split_whitespace();
+            let kind = parts.next().unwrap_or("");
+            let name = parts.next().unwrap_or("");
+            active_parent = if kind == "playercontrolobject" && !emplacement_map.contains_key(name) {
+                Some(name.to_owned())
+            } else {
+                None
+            };
+        } else if let Some(rest) = lower.strip_prefix("objecttemplate.active ") {
+            flush(&mut pending, out);
+            let name = rest.split_whitespace().next().unwrap_or("");
+            active_parent = if !name.is_empty() && !emplacement_map.contains_key(name) {
+                Some(name.to_owned())
+            } else {
+                None
+            };
+        } else if let Some(rest) = lower.strip_prefix("objecttemplate.addtemplate ") {
+            flush(&mut pending, out);
+            if let (Some(parent), Some(child)) = (&active_parent, rest.split_whitespace().next()) {
+                let child_base = child.strip_suffix("_bf2").unwrap_or(child);
+                if child_base != parent && emplacement_map.contains_key(child_base) {
+                    pending = Some((
+                        parent.clone(),
+                        ChildMount {
+                            child_template: child_base.to_owned(),
+                            local_pos: [0.0, 0.0, 0.0],
+                            local_yaw_deg: 0.0,
+                        },
+                    ));
+                }
+            }
+        } else if let Some((_, mount)) = pending.as_mut() {
+            if let Some(rest) = lower.strip_prefix("objecttemplate.setposition ") {
+                if let Some(pos) = parse_vec3_slash(rest) {
+                    mount.local_pos = pos;
+                }
+            } else if let Some(rest) = lower.strip_prefix("objecttemplate.setrotation ") {
+                if let Some(rot) = parse_vec3_slash(rest) {
+                    mount.local_yaw_deg = rot[0];
+                }
+            }
+        }
+    }
+    flush(&mut pending, out);
 }
 
 #[derive(Default)]
@@ -688,10 +815,13 @@ struct RawInstance {
 }
 
 /// Extract exact map-spawned static emplacement pins (`weapon_id`, `alt_weapon_id`,
-/// `team`, BF2 `(x, y, z)`, compass `yaw_deg`) from a layer's `GamePlayObjects.con`.
+/// `team`, BF2 `(x, y, z)`, compass `yaw_deg`) from a layer's `GamePlayObjects.con`,
+/// expanding composite ship/ATC parents (e.g. `gb_carrier_illustrious`, `ru_atc_cuba`)
+/// into their nested child weapon world positions.
 fn parse_emplacements(
     text: &str,
     emplacement_map: &HashMap<String, (String, Option<String>)>,
+    nested_mounts: &HashMap<String, Vec<ChildMount>>,
     half_map: f32,
 ) -> Vec<LayerEmplacement> {
     enum ActiveTpl {
@@ -801,7 +931,7 @@ fn parse_emplacements(
             .and_then(|id| cp_team_by_id.get(&id).copied())
             .filter(|&t| t <= 2);
 
-        let resolved: Option<(u8, &(String, Option<String>))> =
+        let (team, spawned_tpl): (u8, Option<&str>) =
             if let Some([tpl1, tpl2]) = spawners.get(&inst.template) {
                 let team = inst.team.or(cp_team).unwrap_or(match (tpl1, tpl2) {
                     (Some(_), None) => 1,
@@ -809,36 +939,60 @@ fn parse_emplacements(
                     _ => 0,
                 });
                 let picked = match team {
-                    1 => tpl1.as_deref().and_then(|t| emplacement_map.get(t)),
-                    2 => tpl2.as_deref().and_then(|t| emplacement_map.get(t)),
-                    _ => tpl1
-                        .as_deref()
-                        .and_then(|t| emplacement_map.get(t))
-                        .or_else(|| tpl2.as_deref().and_then(|t| emplacement_map.get(t))),
+                    1 => tpl1.as_deref(),
+                    2 => tpl2.as_deref(),
+                    _ => tpl1.as_deref().or(tpl2.as_deref()),
                 };
-                picked.map(|pair| (team, pair))
+                (team, picked)
             } else {
                 let base = inst.template.strip_suffix("_bf2").unwrap_or(&inst.template);
-                emplacement_map
-                    .get(base)
-                    .map(|pair| (inst.team.or(cp_team).unwrap_or(0), pair))
+                (inst.team.or(cp_team).unwrap_or(0), Some(base))
             };
 
-        let Some((team, (weapon_id, alt_weapon_id))) = resolved else {
+        let Some(tpl_name) = spawned_tpl else {
             continue;
         };
-        let yaw = inst.rot.map_or(0.0, |r| r[0].rem_euclid(360.0));
-        let yaw = round1(yaw);
-        let yaw = if yaw >= 360.0 { 0.0 } else { yaw };
-        out.push(LayerEmplacement {
-            weapon_id: weapon_id.clone(),
-            alt_weapon_id: alt_weapon_id.clone(),
-            team,
-            bf2_x: round1(x),
-            bf2_y: round1(y),
-            bf2_z: round1(z),
-            yaw_deg: yaw,
-        });
+        let parent_yaw_raw = inst.rot.map_or(0.0, |r| r[0]);
+
+        if let Some((weapon_id, alt_weapon_id)) = emplacement_map.get(tpl_name) {
+            let yaw = parent_yaw_raw.rem_euclid(360.0);
+            let yaw = round1(yaw);
+            let yaw = if yaw >= 360.0 { 0.0 } else { yaw };
+            out.push(LayerEmplacement {
+                weapon_id: weapon_id.clone(),
+                alt_weapon_id: alt_weapon_id.clone(),
+                team,
+                bf2_x: round1(x),
+                bf2_y: round1(y),
+                bf2_z: round1(z),
+                yaw_deg: yaw,
+            });
+        } else if let Some(children) = nested_mounts.get(tpl_name) {
+            for mount in children {
+                let Some((weapon_id, alt_weapon_id)) = emplacement_map.get(&mount.child_template)
+                else {
+                    continue;
+                };
+                let ([wx, wy, wz], wyaw) = compose_child_pose(
+                    [x, y, z],
+                    parent_yaw_raw,
+                    mount.local_pos,
+                    mount.local_yaw_deg,
+                );
+                if wx.abs() > half_map || wz.abs() > half_map {
+                    continue;
+                }
+                out.push(LayerEmplacement {
+                    weapon_id: weapon_id.clone(),
+                    alt_weapon_id: alt_weapon_id.clone(),
+                    team,
+                    bf2_x: wx,
+                    bf2_y: wy,
+                    bf2_z: wz,
+                    yaw_deg: wyaw,
+                });
+            }
+        }
     }
 
     out.sort_by(|a, b| {
@@ -1145,6 +1299,12 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
     let supply_carriers = discover_supply_carriers(&mod_dir)?;
     let weapons_cfg = WeaponsConfig::load_default()?;
     let emplacement_asset_map = build_emplacement_asset_map(&weapons_cfg);
+    let mut global_nested_mounts: HashMap<String, Vec<ChildMount>> = HashMap::new();
+    parse_child_mounts_from_zip(
+        &mod_dir.join("content/objects_common_server.zip"),
+        &emplacement_asset_map,
+        &mut global_nested_mounts,
+    )?;
     let mut vehicle_asset_map: HashMap<String, String> = HashMap::new();
     for weapon in &weapons_cfg.weapons {
         if matches!(
@@ -1202,13 +1362,28 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         });
 
         let half_map = (info.size * 0.5) as f32;
+        let level_objects_zip = level_dir.join("objects_server.zip");
+        let level_nested_mounts;
+        let nested_mounts = if level_objects_zip.is_file() {
+            let mut merged = global_nested_mounts.clone();
+            parse_child_mounts_from_zip(
+                &level_objects_zip,
+                &emplacement_asset_map,
+                &mut merged,
+            )?;
+            level_nested_mounts = merged;
+            &level_nested_mounts
+        } else {
+            &global_nested_mounts
+        };
         let mut layers = Vec::new();
         for (mode, size, exact_path) in gpo_entries {
             let Some(gpo_text) = read_gpo_expanded(&mut archive, &names, &exact_path, 0) else {
                 continue;
             };
             let zones = parse_dod_zones(&gpo_text, half_map);
-            let emplacements = parse_emplacements(&gpo_text, &emplacement_asset_map, half_map);
+            let emplacements =
+                parse_emplacements(&gpo_text, &emplacement_asset_map, nested_mounts, half_map);
             let spawners = parse_spawners(&gpo_text, &vehicle_asset_map, &supply_carriers);
             let size_str = size.to_string();
             let (team1, team2) = layer_factions(&mut archive, &names, &mode, &size_str);
@@ -1278,6 +1453,9 @@ pub fn extract_all(game_root: &Path, out_path: &Path, catalog: &MapCatalog) -> R
         ("fields_of_kassel", "gpm_cq/64"),
         ("op_barracuda", "gpm_cq/64"),
         ("ramiel", "gpm_coop/128"),
+        ("operation_soul_rebel", "gpm_cq/64"),
+        ("road_to_damascus", "gpm_cq/64"),
+        ("test_airfield", "gpm_cq/64"),
     ] {
         if let Some(layer) = dod_catalog.layer(map_id, Some(layer_id)) {
             if layer.id == layer_id {
@@ -1369,5 +1547,66 @@ CombatArea.addAreaPoint 50/50
         // `CombatArea.team 2` forbids Team 2, so the protected DOD belongs to Team 1.
         assert_eq!(zones[0].team, DodTeam::Team1);
         assert_eq!(zones[0].bf2_points.len(), 3);
+    }
+
+    #[test]
+    fn compose_child_pose_matches_hms_illustrious_and_ru_atc_cuba_ground_truth() {
+        // HMS Illustrious on operation_soul_rebel AAS 64: parent at (1488.09, 29.23, -1696.425), yaw -26°.
+        let (back_pos, back_yaw) = compose_child_pose(
+            [1488.09, 29.23, -1696.425],
+            -26.0,
+            [129.2, -5.882, -2.436],
+            180.0,
+        );
+        assert!((back_pos[0] - 1605.3).abs() < 0.15, "back_pos={back_pos:?}");
+        assert!((back_pos[1] - 23.3).abs() < 0.15, "back_pos={back_pos:?}");
+        assert!((back_pos[2] - (-1642.0)).abs() < 0.15, "back_pos={back_pos:?}");
+        assert!((back_yaw - 154.0).abs() < 0.1, "back_yaw={back_yaw}");
+
+        let (front_pos, front_yaw) = compose_child_pose(
+            [1488.09, 29.23, -1696.425],
+            -26.0,
+            [-32.294, 3.044, 11.343],
+            0.0,
+        );
+        assert!((front_pos[0] - 1454.1).abs() < 0.15, "front_pos={front_pos:?}");
+        assert!((front_pos[1] - 32.3).abs() < 0.15, "front_pos={front_pos:?}");
+        assert!((front_pos[2] - (-1700.4)).abs() < 0.15, "front_pos={front_pos:?}");
+        assert!((front_yaw - 334.0).abs() < 0.1, "front_yaw={front_yaw}");
+
+        // ru_atc_cuba on operation_soul_rebel AAS 64: parent at (76.0, 8.0, 1912.01), yaw 0°.
+        let (sa3_pos, sa3_yaw) = compose_child_pose(
+            [76.0, 8.0, 1912.01],
+            0.0,
+            [-516.0, 0.1, 60.0],
+            -90.0,
+        );
+        assert_eq!(sa3_pos, [-440.0, 8.1, 1972.0]);
+        assert_eq!(sa3_yaw, 270.0);
+    }
+
+    #[test]
+    fn parse_child_mounts_discovers_nested_carrier_and_island_sams() {
+        let mut emp_map = HashMap::new();
+        emp_map.insert(
+            "wasp_defence_back_atc".to_owned(),
+            ("static_seasparrow".to_owned(), Some("static_phalanx_ciws".to_owned())),
+        );
+        emp_map.insert("sam_sa3_atc".to_owned(), ("static_sa3_goa".to_owned(), None));
+        let sample = "\
+ObjectTemplate.activeSafe PlayerControlObject gb_carrier_illustrious
+ObjectTemplate.addTemplate wasp_defence_back_atc
+ObjectTemplate.setPosition 129.2/-5.882/-2.436
+ObjectTemplate.setRotation 180/0/0
+ObjectTemplate.activeSafe PlayerControlObject ru_atc_cuba
+ObjectTemplate.addTemplate sam_sa3_atc
+ObjectTemplate.setPosition -516/0.1/60
+ObjectTemplate.setRotation -90/0/0
+";
+        let mut mounts = HashMap::new();
+        parse_child_mounts_from_text(sample, &emp_map, &mut mounts);
+        assert_eq!(mounts["gb_carrier_illustrious"].len(), 1);
+        assert_eq!(mounts["ru_atc_cuba"].len(), 1);
+        assert_eq!(mounts["ru_atc_cuba"][0].local_yaw_deg, -90.0);
     }
 }

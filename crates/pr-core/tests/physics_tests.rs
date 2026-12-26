@@ -116,6 +116,7 @@ fn drag_law_also_matches_the_rpg7_sight() {
         velocity: 255.0,
         gravity: PR_GAME_GRAVITY * 0.6667,
         drag: 3.75 / 32.0,
+        motor: None,
     };
     for (range, sight_deg) in [(200.0, 0.89), (300.0, 1.4), (400.0, 1.96), (500.0, 2.58)] {
         let angle = pg7v.angle_to(range, 0.0, ArcMode::Low).unwrap().to_degrees();
@@ -1007,6 +1008,7 @@ fn core_guards_reject_nan_non_positive_gravity_and_resolution_overflow() {
         velocity: 100.0,
         gravity: 0.0,
         drag: 0.0,
+        motor: None,
     };
     assert_eq!(bad_traj.range_to_height(0.5, 0.0), None);
     assert_eq!(bad_traj.angle_to(100.0, 0.0, ArcMode::Low), None);
@@ -1083,6 +1085,7 @@ fn drag_trajectory_and_ballistics_reject_nan_and_bad_weapon_params() {
         velocity: 76.0,
         gravity: PR_GAME_GRAVITY,
         drag: 0.05,
+        motor: None,
     };
     assert!(drag_traj.angle_to(f64::NAN, 0.0, ArcMode::Low).is_none());
     assert!(drag_traj.angle_to(100.0, f64::NAN, ArcMode::Low).is_none());
@@ -1123,4 +1126,139 @@ fn drag_trajectory_and_ballistics_reject_nan_and_bad_weapon_params() {
         },
     );
     assert!(pd.is_none());
+}
+
+#[test]
+fn powered_sam_ballistics_match_refractor2_30hz_physics_and_ttl() {
+    use pr_core::{
+        compute_fire_from_ring, terrain_range_envelope, FireFromOptions,
+    };
+
+    // 1. SA-3 Goa (operation_soul_rebel Cuba ATC): v0=0, a=220, vmax=1100, perp=20@0.3s, ttl=12s.
+    let sa3 = weapon("static_sa3_goa");
+    assert!(sa3.is_powered_ballistic());
+    assert!(!sa3.is_guided());
+    let (sa3_near, sa3_far) = range_envelope(&sa3, PR_GAME_GRAVITY).expect("sa3 envelope");
+    assert!(
+        sa3_near < 50.0 && sa3_far > 9_500.0 && sa3_far < 10_600.0,
+        "sa3 ({sa3_near}, {sa3_far})"
+    );
+
+    // SA-3 #4 (-84, 1555) -> Alva (-5.6, -2): distance ~1559 m, flat shot ~10.3 deg, TOF ~3.8 s.
+    let alva = solve_firing_solution(
+        &sa3,
+        Vec3::new(0.0, 0.0, 14.5),
+        Vec3::new(1559.0, 0.0, 14.5),
+        options(ArcMode::Low),
+    )
+    .expect("SA-3 reaches Alva");
+    assert!(
+        (9.5..=11.0).contains(&alva.elevation_degrees),
+        "SA-3 Alva elev {:.2} deg",
+        alva.elevation_degrees
+    );
+    assert!(
+        (3.4..=4.3).contains(&alva.time_of_flight),
+        "SA-3 Alva TOF {:.2} s",
+        alva.time_of_flight
+    );
+    let apex = alva.trajectory.apex_height(alva.elevation_radians);
+    assert!((15.0..=50.0).contains(&apex), "SA-3 Alva apex {apex:.1} m");
+
+    // Beyond 12 s TTL self-destruct (~9.7 km): must return OutOfRangeMax.
+    let too_far = solve_firing_solution(
+        &sa3,
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(11_000.0, 0.0, 0.0),
+        options(ArcMode::Low),
+    );
+    assert!(matches!(too_far, Err(SolutionError::OutOfRangeMax { .. })), "{too_far:?}");
+
+    // 2. HMS Illustrious RIM-7 Sea Sparrow (v0=0, motor_delay=0.15s, vmax=600, ttl=10s) & Phalanx CIWS.
+    let seasparrow = weapon("static_seasparrow");
+    assert!(seasparrow.is_powered_ballistic());
+    let (_, ss_far) = range_envelope(&seasparrow, PR_GAME_GRAVITY).expect("seasparrow envelope");
+    assert!((4_500.0..=5_200.0).contains(&ss_far), "seasparrow max {ss_far:.0} m");
+    // Carrier deck (+11.5 m) -> Kingston (~1728 m)
+    let kingston = solve_firing_solution(
+        &seasparrow,
+        Vec3::new(0.0, 0.0, 32.3),
+        Vec3::new(1728.0, 0.0, 20.8),
+        options(ArcMode::Low),
+    )
+    .expect("Sea Sparrow reaches Kingston");
+    assert!(kingston.elevation_degrees > 10.0 && kingston.elevation_degrees < 18.0);
+    assert!(kingston.time_of_flight > 3.5 && kingston.time_of_flight < 6.0);
+
+    let ciws = weapon("static_phalanx_ciws");
+    assert!(!ciws.is_powered_ballistic());
+    assert!(solve_firing_solution(
+        &ciws,
+        Vec3::new(0.0, 0.0, 32.3),
+        Vec3::new(1500.0, 0.0, 20.8),
+        options(ArcMode::Low),
+    )
+    .is_ok());
+    assert!(matches!(
+        solve_firing_solution(
+            &ciws,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2600.0, 0.0, 0.0),
+            options(ArcMode::Low),
+        ),
+        Err(SolutionError::OutOfRangeMax { .. })
+    ));
+
+    // 3. Static Igla Djigit, Stinger AA, and guided Spike LR.
+    for (id, min_far, max_far) in [
+        ("static_igla_djigit", 4_600.0, 5_400.0),
+        ("static_stinger", 5_100.0, 5_900.0),
+    ] {
+        let w = weapon(id);
+        assert!(w.is_powered_ballistic(), "{id}");
+        let (_, far) = range_envelope(&w, PR_GAME_GRAVITY).expect(id);
+        assert!(
+            (min_far..=max_far).contains(&far),
+            "{id}: expected max range in {min_far}..={max_far}, got {far:.0} m"
+        );
+    }
+    let spike = weapon("atgm_spike");
+    assert!(spike.is_guided());
+    assert!((2_350.0..=2_480.0).contains(&spike.guided_max_range()));
+
+    // 4. Performance guard: powered terrain envelope + Fire-From Ring finish fast on 4 km map.
+    let flat4k = Heightmap::new(3, 4096.0, 100.0, vec![0; 9]).unwrap();
+    let t0 = Instant::now();
+    let ring = terrain_range_envelope(
+        &seasparrow,
+        &flat4k,
+        Vec2::new(2048.0, 2048.0),
+        11.5,
+        PR_GAME_GRAVITY,
+        0.0,
+        144,
+    )
+    .expect("seasparrow terrain ring");
+    assert_eq!(ring.len(), 144);
+    let park = compute_fire_from_ring(
+        &flat4k,
+        Vec2::new(2048.0, 2048.0),
+        &seasparrow,
+        FireFromOptions {
+            locked_elev_deg: 15.0,
+            rays: 72,
+            muzzle_above_ground_m: 11.5,
+            target_offset_m: 0.0,
+            include_terrain_slope: false,
+            base_gravity: PR_GAME_GRAVITY,
+            dod_layer: None,
+        },
+    )
+    .expect("seasparrow park ring");
+    assert!(park.samples.iter().any(|s| s.point.is_some()));
+    assert!(
+        t0.elapsed().as_millis() < 250,
+        "powered terrain + park ring took {:?}",
+        t0.elapsed()
+    );
 }

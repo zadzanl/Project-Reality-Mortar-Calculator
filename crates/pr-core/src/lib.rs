@@ -32,7 +32,7 @@ pub use grid::{
     GridRef, GRID_COLUMNS,
 };
 pub use heightmap::Heightmap;
-pub use trajectory::Trajectory;
+pub use trajectory::{PoweredMotor, Trajectory};
 pub use weapons::{
     MapCatalog, MapInfo, SightMode, WeaponCategory, WeaponProfile, WeaponsConfig,
 };

@@ -34,7 +34,7 @@ vnusa = "US Army Forces (Vietnam)"
 vnusmc = "USMC Forces (Vietnam)"
 ww2ger = "Wehrmacht (WW2)"
 ww2ger41 = "Wehrmacht (WW2)"
-ww2rus = "Red Army (WW2)"
+ww2rus = "Red Army"
 ww2rusearly = "Red Army 1940"
 ww2usa = "US Army Forces (WW2)"
 
@@ -786,6 +786,26 @@ factions = ["ch", "chinsurgent", "fsa", "ru"]
 assets = ["ats_hj8", "ats_hj8_ndl", "ch_atm_wz550", "deployable_hj8"]
 
 [[weapons]]
+id = "atgm_spike"
+name = "Spike LR (SACLOS)"
+category = "atgm"
+velocity = 10.0
+acceleration = 50.0
+max_speed = 180.0
+gravity_modifier = 0.0
+drag = 0.0
+ttl_s = 15.0
+splash_m = 12.0
+dispersion_deg = 0.0
+min_elev_deg = -7.0
+max_elev_deg = 13.0
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 14.0
+factions = ["ger", "idf", "nl", "pl"]
+assets = ["deployable_spike", "deployable_spike_sp", "ger_ifv_puma", "ger_ifv_puma_bf2", "pl_at"]
+
+[[weapons]]
 id = "atgm_konkurs"
 name = "9M113 Konkurs (Spandrel/BMP-2)"
 category = "atgm"
@@ -1303,6 +1323,120 @@ sight_mode = "optic_reticle"
 ads_fov_deg = 38.0
 factions = ["ww2rusearly", "ww2usa"]
 assets = ["us_m51"]
+
+[[weapons]]
+id = "static_seasparrow"
+name = "RIM-7 Sea Sparrow (Dumb-fire)"
+category = "emplacement"
+velocity = 0.0
+gravity_modifier = 0.0
+drag = 0.003125
+ttl_s = 10.0
+splash_m = 35.0
+dispersion_deg = 0.0
+acceleration = 220.0
+max_speed = 600.0
+motor_delay_s = 0.15
+perp_accel = 20.0
+perp_delay_s = 0.3
+min_elev_deg = -10.0
+max_elev_deg = 70.0
+muzzle_height_m = 1.73
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 8.9
+factions = ["gb"]
+assets = ["wasp_defence_front_atc", "wasp_defence_back_atc", "wasp_defence_front", "wasp_defence_back"]
+
+[[weapons]]
+id = "static_phalanx_ciws"
+name = "Phalanx CIWS 20 mm"
+category = "emplacement"
+velocity = 1100.0
+gravity_modifier = 0.775
+drag = 0.375
+ttl_s = 4.0
+splash_m = 6.0
+dispersion_deg = 0.2
+min_elev_deg = -10.0
+max_elev_deg = 70.0
+muzzle_height_m = 2.5
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 8.9
+factions = ["gb"]
+assets = ["wasp_defence_front_atc", "wasp_defence_back_atc", "wasp_defence_front", "wasp_defence_back"]
+
+[[weapons]]
+id = "static_sa3_goa"
+name = "SA-3 Goa SAM (Dumb-fire)"
+category = "emplacement"
+velocity = 0.0
+gravity_modifier = 0.0
+drag = 9.8e-05
+ttl_s = 12.0
+splash_m = 60.0
+dispersion_deg = 0.0
+acceleration = 220.0
+max_speed = 1100.0
+perp_accel = 20.0
+perp_delay_s = 0.3
+min_elev_deg = 0.0
+max_elev_deg = 45.0
+muzzle_height_m = 1.75
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 8.9
+factions = ["ru"]
+assets = ["sam_sa3_atc", "sam_sa3_atc_alt1", "sam_sa3", "sam_sa3_alt1"]
+
+[[weapons]]
+id = "static_igla_djigit"
+name = "Igla Djigit SAM (Dumb-fire)"
+category = "emplacement"
+velocity = 35.0
+gravity_modifier = 0.0
+drag = 0.003125
+ttl_s = 10.0
+splash_m = 35.0
+dispersion_deg = 1.0
+acceleration = 220.0
+max_speed = 600.0
+motor_delay_s = 0.15
+perp_accel = 20.0
+perp_delay_s = 0.3
+min_elev_deg = -15.0
+max_elev_deg = 65.0
+muzzle_height_m = 1.1
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["ch", "fsa", "mec", "ru", "us"]
+assets = ["igla_djigit", "igla_djigit_atc"]
+
+[[weapons]]
+id = "static_stinger"
+name = "FIM-92 Stinger AA (Dumb-fire)"
+category = "emplacement"
+velocity = 35.0
+gravity_modifier = 0.0
+drag = 0.003125
+ttl_s = 10.0
+splash_m = 35.0
+dispersion_deg = 1.0
+acceleration = 220.0
+max_speed = 700.0
+motor_delay_s = 0.225
+perp_accel = 20.0
+perp_delay_s = 0.3
+min_elev_deg = -15.0
+max_elev_deg = 65.0
+muzzle_height_m = 1.42
+arcs = ["low"]
+sight_mode = "optic_reticle"
+ads_fov_deg = 38.0
+factions = ["cf", "chinsurgent", "fr", "gb", "idf", "us", "usa"]
+assets = ["usaas_stinger"]
 
 [[weapons]]
 id = "static_dshk"

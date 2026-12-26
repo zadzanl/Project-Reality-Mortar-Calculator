@@ -77,6 +77,7 @@ ATGMS = [
     ("atgm_kornet", "9M133 Kornet (SACLOS)", "ru_at_9m133fm", ("deployable_kornet",)),
     ("atgm_milan", "MILAN (SACLOS)", "milan_missile", ("deployable_milan", "deployable_milan_mira")),
     ("atgm_hj8", "HJ-8 (SACLOS)", "ch_at_hj8", ("deployable_hj8",)),
+    ("atgm_spike", "Spike LR (SACLOS)", "ger_at_spike", ("deployable_spike", "deployable_spike_sp")),
     ("atgm_konkurs", "9M113 Konkurs (Spandrel/BMP-2)", "at5_spandrel", ()),
     ("atgm_shturm", "9M114 Shturm-S (SACLOS)", "ru_at_9m114", ()),
     ("atgm_malyutka", "9M14 Malyutka (BMP-1)", "ru_at_9m14", ()),
@@ -113,6 +114,47 @@ STATIC_EMPLACEMENTS = [
     ("static_m167_vads", "M167 VADS 20 mm", "aa_m167", "aaa_20x102_r", ("aa_m167",), 38.0),
     ("static_rh202", "Rh 202 20 mm AA", "aaa_rh202", "aaa_20x139_g", ("aaa_rh202", "aaa_rh202_atc"), 25.5),
     ("static_m51_quad50", "M51 Quad .50 cal", "us_m51", "50cal_r", ("us_m51",), 38.0),
+    # Shipboard CIWS/SAM turrets & dumb-fireable static SAMs (docs/STATIC_SAMS_AUDIT.md)
+    (
+        "static_seasparrow",
+        "RIM-7 Sea Sparrow (Dumb-fire)",
+        "wasp_defence_back_atc",
+        "igla_9k38",
+        ("wasp_defence_front_atc", "wasp_defence_back_atc", "wasp_defence_front", "wasp_defence_back"),
+        8.9,
+    ),
+    (
+        "static_phalanx_ciws",
+        "Phalanx CIWS 20 mm",
+        "wasp_defence_back_atc",
+        "aaa_20x102_r",
+        ("wasp_defence_front_atc", "wasp_defence_back_atc", "wasp_defence_front", "wasp_defence_back"),
+        8.9,
+    ),
+    (
+        "static_sa3_goa",
+        "SA-3 Goa SAM (Dumb-fire)",
+        "sam_sa3_atc",
+        "sa3_missile",
+        ("sam_sa3_atc", "sam_sa3_atc_alt1", "sam_sa3", "sam_sa3_alt1"),
+        8.9,
+    ),
+    (
+        "static_igla_djigit",
+        "Igla Djigit SAM (Dumb-fire)",
+        "igla_djigit",
+        "igla_9k38",
+        ("igla_djigit", "igla_djigit_atc"),
+        38.0,
+    ),
+    (
+        "static_stinger",
+        "FIM-92 Stinger AA (Dumb-fire)",
+        "usaas_stinger",
+        "stinger_missile",
+        ("usaas_stinger",),
+        38.0,
+    ),
     # Static HMGs & bunker machine guns
     ("static_dshk", "DShK 12.7 mm Tripod", "deployable_dshk_sp", "50cal_g", ("deployable_dshk_sp",), 38.0),
     ("static_type85_hmg", "Type 85 12.7 mm (±50°)", "fixed_50cal_tripod_ch", "50cal_g", ("fixed_50cal_tripod_ch",), 38.0),
@@ -189,14 +231,35 @@ def projectile_of(game: Game, gun: bf2.Template) -> bf2.Template | None:
 def ballistics(game: Game, gun: bf2.Template, projectile: bf2.Template) -> dict:
     mass = projectile.number("mass", 1.0)
     zoom = gun.number("deviation.devmodzoom", 1.0)
-    return {
-        "velocity": gun.number("velocity"),
+    data = {
+        "velocity": gun.number("velocity", 0.0),
         "gravity_modifier": projectile.number("gravitymodifier", 1.0),
         "drag": round(projectile.number("drag", 0.0) / (32.0 * mass), 6),
         "ttl_s": projectile.number("timetolive", 60.0),
         "splash_m": projectile.number("detonation.explosionradius", 0.0),
         "dispersion_deg": round(gun.number("deviation.mindev", 0.0) * zoom, 4),
     }
+    accel = projectile.number("acceleration", 0.0)
+    if accel > 0.0:
+        data["acceleration"] = accel
+        data["max_speed"] = projectile.number("maxspeed", data["velocity"])
+        delay = projectile.number("startdelay", 0.0)
+        if delay > 0.0:
+            data["motor_delay_s"] = delay
+    for child_name, inst in projectile.children:
+        child = game.db.get(child_name)
+        if child and child.kind.lower() == "forceobject":
+            # Only extract perpendicular downward forces (rot pitch ~= +90 deg, e.g. missile_gravity_force).
+            rot_parts = (inst.get("setrotation") or "0/0/0").split("/")
+            pitch = float(rot_parts[1]) if len(rot_parts) > 1 else 0.0
+            cf = child.number("constantforce", 0.0)
+            if abs(pitch - 90.0) < 1.0 and cf > 0.0:
+                data["perp_accel"] = cf
+                pdelay = child.number("startdelay", 0.0)
+                if pdelay > 0.0:
+                    data["perp_delay_s"] = pdelay
+                break
+    return data
 
 
 def pitch_limits(gun: bf2.Template, ancestors: tuple) -> tuple[float, float]:
@@ -458,6 +521,8 @@ def mortars(game: Game, source: str) -> list[dict]:
 
 def usable_arcs(stats: dict, low_deg: float, high_deg: float) -> list[str]:
     """Return arcs with a real (>= 25 m) level-ground span within mount limits and TTL."""
+    if stats.get("acceleration", 0.0) > 0.0 or stats.get("perp_accel", 0.0) > 0.0:
+        return ["low"]
     v = stats["velocity"]
     g = ENGINE_GRAVITY * stats["gravity_modifier"]
     k = stats["drag"]
@@ -724,7 +789,7 @@ def toml_value(value) -> str:
     return "[" + ", ".join(toml_value(v) for v in value) + "]"
 
 
-def write_weapons(game: Game, weapons: list[dict], factions: dict[str, str]) -> None:
+def write_weapons(game: Game, weapons: list[dict], factions: dict[str, str], levels: dict) -> None:
     lines = [
         "# Generated by tools/extract-game-data/extract.py - do not edit by hand.",
         f"# Source: Project Reality {game.version}. Physics: docs/GAME_DATA.md.",
@@ -734,7 +799,10 @@ def write_weapons(game: Game, weapons: list[dict], factions: dict[str, str]) -> 
         "",
         "[factions]",
     ]
-    used = sorted({f for w in weapons for f in w["factions"]})
+    used = sorted(
+        {f for w in weapons for f in w["factions"]}
+        | {f for level in levels.values() for f in level["factions"]}
+    )
     lines += [f"{f} = {toml_value(factions.get(f, f))}" for f in used]
     for weapon in weapons:
         lines += ["", "[[weapons]]"]
@@ -928,8 +996,8 @@ def emplacement_geometry(gun: bf2.Template, ancestors: tuple) -> tuple[float, fl
             else:
                 yaw_unlimited = True
 
-    min_elev = round(-(pitch_offset + p_high), 2)
-    max_elev = round(-(pitch_offset + p_low), 2)
+    min_elev = round(-(pitch_offset + p_high), 2) + 0.0
+    max_elev = round(-(pitch_offset + p_low), 2) + 0.0
     # 2cm Flakvierling 38 flips pitch axis sign in its mesh (raw -63..+10 -> -10..+63).
     if min_elev < -40.0 and max_elev < 20.0:
         min_elev, max_elev = -max_elev, -min_elev
@@ -955,6 +1023,13 @@ def static_emplacements(game: Game, levels: dict) -> list[dict]:
             continue
         for faction, tpl in level["spawns"]:
             factions_by_tpl[tpl].add(faction)
+            # Propagate faction ownership from composite ship/ATC parents to nested turret aliases.
+            if tpl == "gb_carrier_illustrious":
+                for child in ("wasp_defence_front_atc", "wasp_defence_back_atc"):
+                    factions_by_tpl[child].add(faction)
+            elif tpl == "ru_atc_cuba":
+                for child in ("sam_sa3_atc", "sam_sa3_atc_alt1", "zpu4_atc"):
+                    factions_by_tpl[child].add(faction)
 
     result = []
     for ident, name, root, proj_match, aliases, ads_fov in STATIC_EMPLACEMENTS:
@@ -967,7 +1042,7 @@ def static_emplacements(game: Game, levels: dict) -> list[dict]:
             proj = projectile_of(game, gun)
             if proj is None or proj.name in ("blankprojectile", "horn_projectile"):
                 continue
-            if gun.number("velocity", 0.0) <= 0.0:
+            if gun.number("velocity", 0.0) <= 0.0 and proj.number("acceleration", 0.0) <= 0.0:
                 continue
             if proj_match:
                 if proj.name != proj_match:
@@ -1031,7 +1106,7 @@ def main() -> None:
         + atgms(game, source, levels)
         + static_emplacements(game, levels)
     )
-    write_weapons(game, weapons, faction_names(source))
+    write_weapons(game, weapons, faction_names(source), levels)
     write_maps(game, levels, vehicle_entries)
     print(f"PR {game.version}: {len(weapons)} weapons, {len(levels)} maps")
     if args.check_heightmaps:

@@ -8,7 +8,7 @@ The old v1.x Python/Flask, Leaflet, `calculator/`, `www/`, `build-android.bat`, 
 
 1. **`docs/GAME_DATA.md`** — Current source of truth for PR:BF2 v1.9.0.1 physics, `data/weapons.toml`, and `data/maps.toml`.
 2. **`README.md`** — Workspace overview, release footprint, CLI flags, map discovery, and build commands.
-3. **`docs/EMPLACEMENTS_AUDIT.md`** — Map-spawned static emplacements and `data/dod_layers.bin` details.
+3. **`docs/EMPLACEMENTS_AUDIT.md`** and **`docs/STATIC_SAMS_AUDIT.md`** — Map-spawned static/naval emplacements, powered SAM physics, and `data/dod_layers.bin` details.
 4. **`docs/PRD.md`** and **`docs/PLAN.md`** — Historical Phase 0–4C context only (check their top errata banners before trusting body sections).
 
 When documents disagree, verify against the code and `data/*.toml` first, then `docs/GAME_DATA.md`.
@@ -39,7 +39,7 @@ Do not change these unless the user asks for a verified game-version update:
 - **Offline-first with one optional fetch:** Everything works offline except the optional **PRSPY `LIVE`** server browser (`crates/pr-app/src/prspy.rs`), which queries `https://servers.realitymod.com/api/ServerInfo`.
 - **Single active map in memory:** Switching maps drops the previous minimap texture and `u16` heightmap.
 - **Platform abstraction:** Keep `pr-core` pure (no UI, filesystem, or I/O). Load maps through `pr-assets::MapProvider` (`DirMapProvider`, `MemoryMapProvider`, WASM `FetchMapProvider`, or Android `AssetManager`).
-- **Source of truth for data:** `data/weapons.toml` (`70` weapons across `6` categories), `data/maps.toml` (`84` maps), and `data/dod_layers.bin` (`66,181` B; `82` maps, `727` layers, `1,293` static emplacement pins).
+- **Source of truth for data:** `data/weapons.toml` (`76` weapons across `6` categories), `data/maps.toml` (`84` maps), and `data/dod_layers.bin` (`68,024` B; `82` maps, `727` layers, `1,596` static/nested emplacement pins).
 - **Excluded maps:** `the_falklands` (play area extends well beyond the 8 km square) and `andromeda` (no longer in PR:BF2 v1.9.0.1) are excluded from the pipeline. Do not pack them without explicit instructions.
 - **Untracked/legacy files:** `processed_maps/` is not part of the build or release pack; keep `packed_maps/` out of Git.
 

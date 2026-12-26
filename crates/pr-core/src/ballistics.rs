@@ -264,9 +264,10 @@ pub fn solve_firing_solution(
         || !opts.base_gravity.is_finite()
         || opts.base_gravity <= 0.0
         || !weapon.velocity.is_finite()
-        || weapon.velocity <= 0.0
+        || weapon.velocity < 0.0
+        || (weapon.velocity <= 0.0 && weapon.acceleration <= 0.0)
         || !weapon.gravity_modifier.is_finite()
-        || (!weapon.is_guided() && weapon.gravity_modifier <= 0.0)
+        || (!weapon.is_guided() && weapon.gravity_modifier <= 0.0 && weapon.perp_accel <= 0.0)
         || !weapon.drag.is_finite()
         || weapon.drag < 0.0
         || !weapon.min_elev_deg.is_finite()
@@ -333,6 +334,7 @@ pub fn solve_firing_solution(
                 velocity: weapon.max_speed.max(weapon.velocity),
                 gravity: 0.0,
                 drag: 0.0,
+                motor: None,
             },
             dispersion: DispersionEllipse {
                 semi_major_m: 0.0,
@@ -402,6 +404,50 @@ pub fn solve_firing_solution(
     })
 }
 
+/// Fast envelope + peak elevation scan for powered trajectories (`motor.is_some()`).
+/// `range_to_height` already enforces `ttl_s`, avoiding redundant `time_to` ODE passes
+/// and bisecting the sharp TTL cliff to `< 1 m` precision.
+fn powered_range_peak(traj: &Trajectory, low: f64, high: f64) -> Option<(f64, f64, f64)> {
+    const STEPS: usize = 64;
+    const BISECT: usize = 12;
+    let mut near = f64::INFINITY;
+    let mut far = 0.0_f64;
+    let mut best_deg = low;
+    let mut last_valid: Option<f64> = None;
+    let mut first_drop: Option<f64> = None;
+
+    for step in 0..=STEPS {
+        let deg = low + (high - low) * (step as f64) / (STEPS as f64);
+        if let Some(r) = traj.range_to_height(deg.to_radians(), 0.0) {
+            near = near.min(r);
+            if r >= far {
+                far = r;
+                best_deg = deg;
+            }
+            last_valid = Some(deg);
+        } else if last_valid.is_some() && first_drop.is_none() {
+            first_drop = Some(deg);
+            break;
+        }
+    }
+    if let (Some(mut lo), Some(mut hi)) = (last_valid, first_drop) {
+        for _ in 0..BISECT {
+            let mid = 0.5 * (lo + hi);
+            if let Some(r) = traj.range_to_height(mid.to_radians(), 0.0) {
+                near = near.min(r);
+                if r >= far {
+                    far = r;
+                    best_deg = mid;
+                }
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    (far > 0.0 && near.is_finite()).then_some((near, far, best_deg))
+}
+
 /// Nearest and farthest level-ground distances within the weapon's elevation
 /// limits and projectile lifetime.
 pub fn range_envelope(weapon: &WeaponProfile, base_gravity: f64) -> Option<(f64, f64)> {
@@ -414,6 +460,9 @@ pub fn range_envelope(weapon: &WeaponProfile, base_gravity: f64) -> Option<(f64,
     let high = weapon.max_elev_deg.min(89.9);
     if high <= low {
         return None;
+    }
+    if trajectory.is_powered() {
+        return powered_range_peak(&trajectory, low, high).map(|(near, far, _)| (near, far));
     }
     // Dense sub-scan at shallow angles (0.05°..10°) captures high-velocity TTL-capped
     // guns (ZPU-4, ZU-23-2, ZiS-3, PaK 40) to sub-metre precision alongside high arcs.
@@ -601,6 +650,18 @@ fn can_reach_offset(
         let pitch_deg = height_delta.atan2(distance).to_degrees();
         return pitch_deg >= weapon.min_elev_deg && pitch_deg <= weapon.max_elev_deg;
     }
+    if trajectory.is_powered() {
+        return weapon.arcs.iter().any(|&arc| {
+            trajectory
+                .angle_to(distance, height_delta, arc)
+                .is_some_and(|rad| {
+                    let mount_deg = radians_to_degrees(rad) - chassis_pitch_deg;
+                    mount_deg >= weapon.min_elev_deg
+                        && mount_deg <= weapon.max_elev_deg
+                        && (weapon.ttl_s <= 0.0 || trajectory.time_to(rad, distance) <= weapon.ttl_s)
+                })
+        });
+    }
     let (v, g, k) = (trajectory.velocity, trajectory.gravity, trajectory.drag);
     let max_ttl_rad = if weapon.ttl_s > 0.0 {
         let max_horiz = if k <= 0.0 {
@@ -713,6 +774,9 @@ pub fn terrain_range_envelope(
     // Upper bound on horizontal range if ground dropped all the way to z = 0.
     let mut r_cap = if weapon.is_guided() {
         flat_far
+    } else if trajectory.is_powered() {
+        let diag = heightmap.map_size * std::f64::consts::SQRT_2;
+        (flat_far * 1.15).min(diag)
     } else {
         let drop_floor = -launcher_z.max(0.0);
         let slope_margin = if weapon.follows_chassis() { 20.0 } else { 0.0 };
@@ -744,6 +808,50 @@ pub fn terrain_range_envelope(
     let step_len = r_cap / COARSE_STEPS as f64;
 
     let mut points = Vec::with_capacity(rays);
+    if trajectory.is_powered() {
+        // Pre-sample powered trajectories once across the weapon's elevation band
+        // so all 144 radial terrain rays resolve in < 1 ms without per-ray ODE loops.
+        let lo_deg = weapon.min_elev_deg.clamp(-80.0, 85.0);
+        let hi_deg = weapon.max_elev_deg.clamp(lo_deg, 85.0);
+        const ANG_SAMPLES: usize = 64;
+        const RAD_SAMPLES: usize = 48;
+        let dists: Vec<f64> = (1..=RAD_SAMPLES)
+            .map(|s| r_cap * s as f64 / RAD_SAMPLES as f64)
+            .collect();
+        let mut h_min = vec![f64::INFINITY; RAD_SAMPLES];
+        let mut h_max = vec![f64::NEG_INFINITY; RAD_SAMPLES];
+        for a in 0..=ANG_SAMPLES {
+            let deg = lo_deg + (hi_deg - lo_deg) * a as f64 / ANG_SAMPLES as f64;
+            let hs = trajectory.sample_heights_at(deg.to_radians(), &dists);
+            for (i, h) in hs.into_iter().enumerate() {
+                if h.is_finite() {
+                    h_min[i] = h_min[i].min(h);
+                    h_max[i] = h_max[i].max(h);
+                }
+            }
+        }
+        for i in 0..rays {
+            let az_rad = TAU * (i as f64) / (rays as f64);
+            let (dx, dy) = (az_rad.sin(), -az_rad.cos());
+            let mut max_r = 0.0_f64;
+            for (s, &r) in dists.iter().enumerate() {
+                if !h_max[s].is_finite() {
+                    continue;
+                }
+                let dz =
+                    heightmap.elevation_at(launcher_xy.x + dx * r, launcher_xy.y + dy * r)
+                        - launcher_z;
+                if dz >= h_min[s] && dz <= h_max[s] {
+                    max_r = r;
+                }
+            }
+            points.push(Vec2::new(
+                launcher_xy.x + dx * max_r,
+                launcher_xy.y + dy * max_r,
+            ));
+        }
+        return Some(points);
+    }
     for i in 0..rays {
         let az_rad = TAU * (i as f64) / (rays as f64);
         let (dx, dy) = (az_rad.sin(), -az_rad.cos());
@@ -834,18 +942,21 @@ pub fn check_terrain_clearance(
     let steps = ((distance / cell).ceil() as usize).clamp(32, 1024);
     let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
     let mut collision = None;
+    let distances: Vec<f64> = (0..=steps)
+        .map(|step| (step as f64 / steps as f64) * distance)
+        .collect();
+    let arc_heights = solution
+        .trajectory
+        .sample_heights_at(solution.elevation_radians, &distances);
 
     let profile = (0..=steps)
         .map(|step| {
             let fraction = step as f64 / steps as f64;
-            let along = fraction * distance;
+            let along = distances[step];
             let x = launcher.x + (target.x - launcher.x) * fraction;
             let y = launcher.y + (target.y - launcher.y) * fraction;
             let ground_z = heightmap.elevation_at(x, y);
-            let arc_z = launcher.z
-                + solution
-                    .trajectory
-                    .height_at(solution.elevation_radians, along);
+            let arc_z = launcher.z + arc_heights[step];
             let between_ends = along > margin && along < distance - margin;
             if collision.is_none() && between_ends && arc_z < ground_z {
                 collision = Some(TerrainCollision {
@@ -1186,6 +1297,11 @@ pub fn default_locked_elev_deg(weapon: &WeaponProfile, base_gravity: f64) -> f64
     if high <= low {
         return weapon.max_elev_deg.clamp(0.5, 45.0);
     }
+    if traj.is_powered() {
+        return powered_range_peak(&traj, low, high)
+            .map(|(_, _, deg)| deg)
+            .unwrap_or(high);
+    }
     let mut best_deg = high;
     let mut best_range = 0.0_f64;
     let mut probe = |deg: f64| {
@@ -1230,6 +1346,9 @@ pub fn zero_locked_elev_deg(
 }
 
 fn ttl_horizontal_limit(traj: &Trajectory, angle_rad: f64, ttl_s: f64) -> f64 {
+    if traj.is_powered() {
+        return traj.powered_end_x(angle_rad);
+    }
     let vx = traj.velocity * angle_rad.cos();
     if vx <= 0.0 {
         return 0.0;
@@ -1259,16 +1378,19 @@ fn has_terrain_obstruction(
     let cell = heightmap.map_size / (heightmap.resolution - 1) as f64;
     let steps = ((distance / cell).ceil() as usize).clamp(24, 1024);
     let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
-    for step in 1..steps {
-        let fraction = step as f64 / steps as f64;
-        let along = fraction * distance;
+    let distances: Vec<f64> = (1..steps)
+        .map(|step| (step as f64 / steps as f64) * distance)
+        .collect();
+    let heights = traj.sample_heights_at(angle_rad, &distances);
+    for (idx, &along) in distances.iter().enumerate() {
         if along <= margin || along >= distance - margin {
             continue;
         }
+        let fraction = (idx + 1) as f64 / steps as f64;
         let x = from.x + (to.x - from.x) * fraction;
         let y = from.y + (to.y - from.y) * fraction;
         let ground_z = heightmap.elevation_at(x, y);
-        let arc_z = from.z + traj.height_at(angle_rad, along);
+        let arc_z = from.z + heights[idx];
         if arc_z < ground_z {
             return true;
         }
@@ -1303,6 +1425,18 @@ fn solve_fire_from_ray(
         (eff_deg.clamp(-80.0, 89.0).to_radians(), pitch)
     };
 
+    let steps = ((r_cap / COARSE_STEP_M).ceil() as usize).max(2);
+    // Pre-sample fixed-angle powered curves once per ray so coarse scanning does not
+    // re-integrate the 30 Hz ODE at every 15 m step.
+    let fixed_powered_heights: Option<(f64, Vec<f64>)> =
+        (traj.is_powered() && !opts.include_terrain_slope).then(|| {
+            let locked_rad = opts.locked_elev_deg.clamp(-80.0, 89.0).to_radians();
+            let rs: Vec<f64> = (1..=steps)
+                .map(|step| (COARSE_STEP_M * step as f64).min(r_cap))
+                .collect();
+            (locked_rad, traj.sample_heights_at(locked_rad, &rs))
+        });
+
     let eval = |r: f64| -> Option<(f64, f64, f64)> {
         if !target.x.is_finite() || !target.y.is_finite() {
             return None;
@@ -1313,9 +1447,11 @@ fn solve_fire_from_ray(
             return None;
         }
         let (theta_rad, pitch) = eff_angle_rad(px, py);
-        let r_lim = ttl_horizontal_limit(traj, theta_rad, weapon.ttl_s);
-        if r >= r_lim {
-            return None;
+        if !traj.is_powered() {
+            let r_lim = ttl_horizontal_limit(traj, theta_rad, weapon.ttl_s);
+            if r >= r_lim {
+                return None;
+            }
         }
         let h = traj.height_at(theta_rad, r);
         if !h.is_finite() {
@@ -1325,13 +1461,29 @@ fn solve_fire_from_ray(
         Some((z_muzzle + h - target.z, theta_rad, pitch))
     };
 
-    let steps = ((r_cap / COARSE_STEP_M).ceil() as usize).max(2);
     let mut prev: Option<(f64, f64, f64)> = None; // (r, residual, theta_rad)
     let mut best_r: Option<f64> = None;
 
     for step in 1..=steps {
         let r = (COARSE_STEP_M * step as f64).min(r_cap);
-        let curr = eval(r);
+        let curr = if let Some((locked_rad, ref hs)) = fixed_powered_heights {
+            let h = hs[step - 1];
+            let px = target.x + dx * r;
+            let py = target.y + dy * r;
+            if h.is_finite()
+                && px.is_finite()
+                && py.is_finite()
+                && (0.0..=map_size).contains(&px)
+                && (0.0..=map_size).contains(&py)
+            {
+                let z_muzzle = heightmap.elevation_at(px, py) + opts.muzzle_above_ground_m;
+                Some((z_muzzle + h - target.z, locked_rad, 0.0))
+            } else {
+                None
+            }
+        } else {
+            eval(r)
+        };
         match (prev, curr) {
             (Some((r0, res0, _)), Some((res1, _, _))) if res0 >= 0.0 && res1 <= 0.0 => {
                 let (mut lo, mut hi) = (r0, r);
