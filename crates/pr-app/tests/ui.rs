@@ -1844,3 +1844,102 @@ fn elevation_profile_hover_readout_and_narrow_3_tick_layout() {
         "expected 3-tick X layout without 25% tick when plot width < 380 pt"
     );
 }
+
+#[test]
+fn operation_soul_rebel_carrier_and_island_sams_snap_and_toggle() {
+    use pr_assets::load_default_dod_catalog;
+
+    // 1. Verify extracted nested ship/ATC pins in bundled dod_layers.bin.
+    let dod = load_default_dod_catalog().expect("dod catalog");
+    let osr = dod
+        .layer("operation_soul_rebel", Some("gpm_cq/64"))
+        .expect("operation_soul_rebel gpm_cq/64");
+    let carrier_pins: Vec<_> = osr
+        .emplacements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.weapon_id == "static_seasparrow")
+        .collect();
+    assert_eq!(carrier_pins.len(), 2, "HMS Illustrious must expose 2 SAM/CIWS turrets");
+    for (_, pin) in &carrier_pins {
+        assert_eq!(pin.alt_weapon_id.as_deref(), Some("static_phalanx_ciws"));
+        assert_eq!(pin.team, 2);
+        assert!(pin.bf2_x > 1400.0 && pin.bf2_z < -1600.0, "unexpected carrier pin {pin:?}");
+    }
+    let sa3_count = osr
+        .emplacements
+        .iter()
+        .filter(|e| e.weapon_id == "static_sa3_goa" && e.team == 1)
+        .count();
+    let zpu_count = osr
+        .emplacements
+        .iter()
+        .filter(|e| e.weapon_id == "static_zpu4" && e.team == 1)
+        .count();
+    assert_eq!(sa3_count, 4, "ru_atc_cuba must expose 4 SA-3 launchers");
+    assert_eq!(zpu_count, 3, "ru_atc_cuba must expose 3 ZPU-4 mounts");
+
+    let damascus = dod
+        .layer("road_to_damascus", Some("gpm_cq/64"))
+        .expect("road_to_damascus gpm_cq/64");
+    assert!(
+        damascus.emplacements.iter().any(|e| e.weapon_id == "atgm_spike"),
+        "road_to_damascus must expose deployed Spike LR pin"
+    );
+
+    // 2. Load operation_soul_rebel, snap onto HMS Illustrious turret, verify deck offset & SAM/CIWS toggle.
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("operation_soul_rebel")
+        .expect("operation_soul_rebel")
+        .clone();
+    // Simulate sea level heightmap (water_level = 20.8 m).
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![0; 9])
+        .expect("flat")
+        .with_water_level(info.water_level);
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "operation_soul_rebel".to_owned(),
+            info: info.clone(),
+            ground,
+            minimap: image.clone(),
+            contours: image,
+        },
+    );
+    app.select_layer("gpm_cq/64");
+
+    let (carrier_idx, carrier_emp) = carrier_pins
+        .iter()
+        .max_by(|a, b| a.1.bf2_y.total_cmp(&b.1.bf2_y))
+        .expect("fore turret");
+    assert!(app.snap_to_emplacement(*carrier_idx));
+    assert_eq!(app.snapped_emplacement().unwrap().weapon_id, "static_seasparrow");
+    // Fore deck at y=32.3 m over 20.8 m water -> +11.5 m launcher offset auto-populated.
+    let expected_offset = f64::from(carrier_emp.bf2_y) - info.water_level.unwrap_or(0.0);
+    assert!(
+        (app.mission.launcher_offset_m - expected_offset).abs() < 0.2,
+        "expected deck offset ~{expected_offset:.1} m, got {:.1} m",
+        app.mission.launcher_offset_m
+    );
+
+    // Target 1500 m NW toward Folly Bay, toggle SAM <-> CIWS, and render both desktop & mobile.
+    let launcher = app.mission.launcher.expect("launcher");
+    app.mission.aim_at(Vec2::new(launcher.x - 1060.0, launcher.y - 1060.0));
+    assert!(app.toggle_emplacement_ammo(), "must toggle SAM -> CIWS");
+    assert!(app.toggle_emplacement_ammo(), "must toggle CIWS -> SAM");
+    for size in [vec2(1280.0, 820.0), vec2(390.0, 844.0)] {
+        run(
+            &mut app,
+            &context,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            },
+        );
+        assert!(app.canvas_rect().is_some());
+    }
+}

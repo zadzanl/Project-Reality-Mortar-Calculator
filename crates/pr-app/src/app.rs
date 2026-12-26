@@ -57,7 +57,9 @@ fn clamp_margin(value: f32) -> i8 {
 }
 
 fn ammo_tags(primary_id: &str, alt_id: &str) -> (&'static str, &'static str) {
-    if primary_id.ends_with("_frag") || alt_id.ends_with("_heat") {
+    if primary_id == "static_seasparrow" || alt_id == "static_phalanx_ciws" {
+        ("SAM", "CIWS")
+    } else if primary_id.ends_with("_frag") || alt_id.ends_with("_heat") {
         ("FRAG", "HEAT")
     } else {
         ("HE", "AP")
@@ -651,6 +653,17 @@ impl CalcApp {
             }
         }
         let cur = &self.settings.weapon;
+        if matches!(cur.as_str(), "static_seasparrow" | "static_phalanx_ciws")
+            && self.weapons.by_id("static_seasparrow").is_some()
+            && self.weapons.by_id("static_phalanx_ciws").is_some()
+        {
+            return Some((
+                "static_seasparrow".to_owned(),
+                "static_phalanx_ciws".to_owned(),
+                "SAM",
+                "CIWS",
+            ));
+        }
         for (a_suf, b_suf, a_tag, b_tag) in
             [("_he", "_ap", "HE", "AP"), ("_frag", "_heat", "FRAG", "HEAT")]
         {

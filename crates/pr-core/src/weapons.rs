@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ArcMode, Trajectory};
+use crate::{ArcMode, PoweredMotor, Trajectory};
 
 const DEFAULT_WEAPONS_TOML: &str = include_str!("../../../data/weapons.toml");
 const DEFAULT_MAPS_TOML: &str = include_str!("../../../data/maps.toml");
@@ -38,12 +38,21 @@ pub struct WeaponProfile {
     pub category: WeaponCategory,
     /// Muzzle / initial launch velocity (m/s).
     pub velocity: f64,
-    /// Rocket motor acceleration for guided missiles (m/s²); zero for ballistic weapons.
+    /// Rocket motor acceleration for guided or powered ballistic missiles (m/s²).
     #[serde(default)]
     pub acceleration: f64,
-    /// Cruise speed cap for guided missiles (m/s); zero for ballistic weapons.
+    /// Cruise speed cap for guided or powered ballistic missiles (m/s).
     #[serde(default)]
     pub max_speed: f64,
+    /// Motor ignition delay (`GenericProjectile.startDelay`, s).
+    #[serde(default)]
+    pub motor_delay_s: f64,
+    /// Perpendicular downward `ForceObject.constantForce` acceleration (m/s²).
+    #[serde(default)]
+    pub perp_accel: f64,
+    /// Delay before `ForceObject` engages (`ForceObject.startDelay`, s).
+    #[serde(default)]
+    pub perp_delay_s: f64,
     pub gravity_modifier: f64,
     /// Linear drag per second.
     #[serde(default)]
@@ -110,6 +119,14 @@ impl WeaponProfile {
             velocity: self.velocity,
             gravity: base_gravity * self.gravity_modifier,
             drag: self.drag,
+            motor: self.is_powered_ballistic().then_some(PoweredMotor {
+                acceleration: self.acceleration,
+                max_speed: self.max_speed,
+                motor_delay_s: self.motor_delay_s,
+                perp_accel: self.perp_accel,
+                perp_delay_s: self.perp_delay_s,
+                ttl_s: self.ttl_s,
+            }),
         }
     }
 
@@ -125,6 +142,12 @@ impl WeaponProfile {
     /// Straight-line SACLOS guided missile (zero ballistic drop; tracks crosshair LOS).
     pub fn is_guided(&self) -> bool {
         self.category == WeaponCategory::Atgm
+    }
+
+    /// Dumb-fireable powered rocket/SAM whose trajectory integrates motor thrust
+    /// and/or a perpendicular `ForceObject` (`missile_gravity_force`).
+    pub fn is_powered_ballistic(&self) -> bool {
+        !self.is_guided() && (self.acceleration > 0.0 || self.perp_accel > 0.0)
     }
 
     /// True when the mount has a restricted horizontal swivel arc (`< 360°`).

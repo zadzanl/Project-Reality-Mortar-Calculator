@@ -1720,6 +1720,12 @@ impl CalcApp {
                     "MAX {top_speed:.0} M/S  |  RANGE {far:.0} M  |  TTL {:.0} S",
                     current.ttl_s
                 )
+            } else if current.is_powered_ballistic() {
+                let top_speed = current.max_speed.max(current.velocity);
+                format!(
+                    "MAX {top_speed:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
+                    current.splash_m
+                )
             } else {
                 format!(
                     "{:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
@@ -1806,9 +1812,10 @@ impl CalcApp {
         if let Some((primary_id, alt_id, primary_tag, alt_tag)) = self.ammo_pair() {
             let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
             let h = if narrow { 32.0 } else { 24.0 };
+            let row_label = if primary_tag == "SAM" { "MOUNT" } else { "AMMO" };
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("AMMO")
+                    RichText::new(row_label)
                         .family(semibold_family())
                         .size(11.0)
                         .color(colours.muted),
