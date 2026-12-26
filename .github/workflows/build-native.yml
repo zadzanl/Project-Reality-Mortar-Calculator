@@ -98,7 +98,7 @@ jobs:
 
   build-desktop:
     name: Build ${{ matrix.platform }}
-    needs: test
+    needs: [test, fetch-maps]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -109,12 +109,12 @@ jobs:
           - os: windows-latest
             platform: Windows-x86_64
             target: x86_64-pc-windows-msvc
-            archive: pr-mortar-windows-x86_64.zip
+            archive: pr-mortar-windows-x86_64-portable.zip
             kind: windows
           - os: ubuntu-22.04
             platform: Linux-x86_64
             target: x86_64-unknown-linux-gnu
-            archive: pr-mortar-linux-x86_64.tar.gz
+            archive: pr-mortar-linux-x86_64-portable.tar.gz
             kind: linux
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -129,39 +129,174 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
       - name: Build stripped release binary
         run: cargo build --release --locked -p pr-app --bin pr-mortar --target ${{ matrix.target }}
-      - name: Package Windows ZIP
+      - name: Download release map pack for desktop installers
+        if: needs.fetch-maps.outputs.has_maps == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pr-maps-pack
+          path: stage/maps-pack
+      - name: Package Windows portable ZIP and native installers (.exe + .msi)
         if: matrix.kind == 'windows'
         shell: powershell
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
+          PORTABLE_ARCHIVE: ${{ matrix.archive }}
+          RUST_TARGET: ${{ matrix.target }}
         run: |
-          New-Item -ItemType Directory -Force dist\pr-mortar | Out-Null
-          Copy-Item target\${{ matrix.target }}\release\pr-mortar.exe dist\pr-mortar\
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $ver = $env:GITHUB_REF_NAME.Substring(1)
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_VERSION) {
+            $ver = $env:INPUT_VERSION -replace '^v', ''
+          } else {
+            $ver = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          if ($ver -notmatch '^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$') {
+            Write-Error "Invalid version string: $ver"
+            exit 1
+          }
+          $baseVer = ($ver -split '-')[0]
+          New-Item -ItemType Directory -Force dist, stage\portable | Out-Null
+          $bin = (Resolve-Path "target\$env:RUST_TARGET\release\pr-mortar.exe").Path
+          Copy-Item $bin stage\portable\
           @"
-          PR Mortar Calculator (Windows x86_64)
-          -------------------------------------
+          PR Mortar Calculator (Windows x86_64 — Portable)
+          ------------------------------------------------
           Extract pr-maps-pack.zip so `packed_maps\` sits next to `pr-mortar.exe`
           (or in `%APPDATA%\pr-mortar\packed_maps\`), then double-click `pr-mortar.exe`.
-          "@ | Set-Content -Encoding UTF8 dist\pr-mortar\README.txt
-          Compress-Archive -Path dist\pr-mortar\* -DestinationPath dist\${{ matrix.archive }} -CompressionLevel Optimal -Force
-      - name: Package Linux tar.gz
+
+          Want a one-click offline install with all 84 maps included?
+          Download `pr-mortar-$ver-windows-x86_64-setup.exe` or `.msi` from Releases.
+          "@ | Set-Content -Encoding UTF8 stage\portable\README.txt
+          Compress-Archive -Path stage\portable\* -DestinationPath "dist\$env:PORTABLE_ARCHIVE" -CompressionLevel Optimal -Force
+
+          if ($env:HAS_MAPS -eq 'true') {
+            Expand-Archive -Path stage\maps-pack\pr-maps-pack.zip -DestinationPath . -Force
+            if (-not (Test-Path packed_maps\manifest.json)) {
+              Write-Error "packed_maps/manifest.json missing after extraction"
+              exit 1
+            }
+            $maps = (Resolve-Path packed_maps).Path
+            $out = (Resolve-Path dist).Path
+            $icon = (Resolve-Path crates\pr-app\assets\icon.ico).Path
+            $license = (Resolve-Path LICENSE).Path
+
+            # 1. Inno Setup wizard (.exe)
+            $iscc = @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+            if (-not $iscc) {
+              choco install innosetup -y --no-progress
+              $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+            }
+            & $iscc "/DAppVersion=$ver" "/DBinPath=$bin" "/DMapsDir=$maps" "/DOutDir=$out" packaging\windows\pr-mortar.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # 2. WiX v5 Windows Installer (.msi)
+            dotnet tool install --global wix --version 5.0.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+            wix build packaging\windows\pr-mortar.wxs `
+              -arch x64 `
+              -d "Version=$baseVer" `
+              -d "BinPath=$bin" `
+              -d "MapsDir=$maps" `
+              -d "IconPath=$icon" `
+              -d "LicensePath=$license" `
+              -o "$out\pr-mortar-$ver-windows-x86_64.msi"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem dist | Select-Object Name, Length
+      - name: Package Linux portable tar.gz and native installers (.deb, .rpm, .pkg.tar.zst, .AppImage)
         if: matrix.kind == 'linux'
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
+          PORTABLE_ARCHIVE: ${{ matrix.archive }}
+          RUST_TARGET: ${{ matrix.target }}
         run: |
-          mkdir -p dist/pr-mortar
-          cp target/${{ matrix.target }}/release/pr-mortar dist/pr-mortar/
-          cat <<'EOF' > dist/pr-mortar/README.txt
-          PR Mortar Calculator (Linux x86_64, glibc 2.35+)
-          ------------------------------------------------
-          Extract pr-maps-pack.zip so `packed_maps/` sits next to `pr-mortar`
-          (or in `~/.local/share/pr-mortar/packed_maps/`), then run `./pr-mortar`.
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          else
+            VERSION="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/')"
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::Invalid version string: ${VERSION}" >&2
+            exit 1
+          fi
+          mkdir -p dist stage/pr-mortar
+          cp "target/${RUST_TARGET}/release/pr-mortar" stage/pr-mortar/
+          cat <<EOF > stage/pr-mortar/README.txt
+          PR Mortar Calculator (Linux x86_64 — Portable, glibc 2.35+)
+          -----------------------------------------------------------
+          Extract pr-maps-pack.zip so \`packed_maps/\` sits next to \`pr-mortar\`
+          (or in \`~/.local/share/pr-mortar/packed_maps/\`), then run \`./pr-mortar\`.
+
+          Want a one-click offline install with all 84 maps included?
+          Download \`.AppImage\`, \`.deb\`, \`.rpm\`, or \`.pkg.tar.zst\` from Releases.
           EOF
-          tar -czf dist/${{ matrix.archive }} -C dist pr-mortar
+          tar -czf "dist/${PORTABLE_ARCHIVE}" -C stage pr-mortar
+
+          if [ "$HAS_MAPS" = "true" ]; then
+            unzip -q -o stage/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d .
+            test -f packed_maps/manifest.json
+
+            # 1. Install pinned nfpm v2.49.2 and build .deb, .rpm, and Arch .pkg.tar.zst
+            curl -fsSL -o /tmp/nfpm.tar.gz \
+              https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+            echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  /tmp/nfpm.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/nfpm.tar.gz -C /tmp nfpm
+            sudo install -m 0755 /tmp/nfpm /usr/local/bin/nfpm
+            rm -f /tmp/nfpm.tar.gz /tmp/nfpm
+
+            export VERSION
+            nfpm package -f packaging/linux/nfpm.yaml -p deb -t "dist/pr-mortar-${VERSION}-linux-x86_64.deb"
+            nfpm package -f packaging/linux/nfpm.yaml -p rpm -t "dist/pr-mortar-${VERSION}-linux-x86_64.rpm"
+            nfpm package -f packaging/linux/nfpm.yaml -p archlinux -t "dist/pr-mortar-${VERSION}-linux-x86_64.pkg.tar.zst"
+            dpkg-deb --info "dist/pr-mortar-${VERSION}-linux-x86_64.deb"
+            dpkg-deb --contents "dist/pr-mortar-${VERSION}-linux-x86_64.deb" | grep -q '/usr/share/pr-mortar/packed_maps/manifest.json'
+
+            # 2. Install pinned appimagetool 1.9.1 and build universal .AppImage
+            curl -fsSL -o /tmp/appimagetool \
+              https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+            echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /tmp/appimagetool" | sha256sum -c -
+            chmod +x /tmp/appimagetool
+
+            APPDIR="stage/AppDir"
+            mkdir -p \
+              "$APPDIR/usr/bin" \
+              "$APPDIR/usr/share/applications" \
+              "$APPDIR/usr/share/icons/hicolor/512x512/apps" \
+              "$APPDIR/usr/share/pr-mortar/packed_maps"
+            install -m 0755 "target/${RUST_TARGET}/release/pr-mortar" "$APPDIR/usr/bin/pr-mortar"
+            cp packed_maps/*.prmap packed_maps/manifest.json "$APPDIR/usr/share/pr-mortar/packed_maps/"
+            cp packaging/linux/pr-mortar.desktop "$APPDIR/usr/share/applications/pr-mortar.desktop"
+            cp packaging/linux/pr-mortar.desktop "$APPDIR/pr-mortar.desktop"
+            cp web/icon-512.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/pr-mortar.png"
+            cp web/icon-512.png "$APPDIR/pr-mortar.png"
+            cp web/icon-512.png "$APPDIR/.DirIcon"
+            sed 's/\r$//' packaging/linux/AppRun > "$APPDIR/AppRun"
+            chmod +x "$APPDIR/AppRun"
+            ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run --no-appstream \
+              "$APPDIR" "dist/pr-mortar-${VERSION}-linux-x86_64.AppImage"
+            chmod +x "dist/pr-mortar-${VERSION}-linux-x86_64.AppImage"
+            rm -f /tmp/appimagetool
+          fi
+          ls -lh dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-mortar-${{ matrix.platform }}
-          path: dist/${{ matrix.archive }}
+          path: dist/*
 
   build-macos:
     name: Build ${{ matrix.platform }}
-    needs: test
+    needs: [test, fetch-maps]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     runs-on: ${{ matrix.os }}
     permissions:
@@ -172,12 +307,14 @@ jobs:
         include:
           - os: macos-15-intel
             platform: macOS-arm64
+            arch: arm64
             target: aarch64-apple-darwin
-            archive: pr-mortar-macos-arm64.zip
+            archive: pr-mortar-macos-arm64-portable.zip
           - os: macos-15-intel
             platform: macOS-x86_64
+            arch: x86_64
             target: x86_64-apple-darwin
-            archive: pr-mortar-macos-x86_64.zip
+            archive: pr-mortar-macos-x86_64-portable.zip
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -188,27 +325,38 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build stripped release binary
         run: cargo build --release --locked -p pr-app --bin pr-mortar --target ${{ matrix.target }}
-      - name: Package macOS .app bundle
+      - name: Download release map pack for macOS DMG
+        if: needs.fetch-maps.outputs.has_maps == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pr-maps-pack
+          path: stage/maps-pack
+      - name: Package macOS portable .app ZIP and offline drag-to-Applications .dmg
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          HAS_MAPS: ${{ needs.fetch-maps.outputs.has_maps }}
+          MAC_ARCH: ${{ matrix.arch }}
+          PORTABLE_ARCHIVE: ${{ matrix.archive }}
+          RUST_TARGET: ${{ matrix.target }}
         run: |
+          set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
             VERSION="${INPUT_VERSION#v}"
           else
-            VERSION="2.2.0"
+            VERSION="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/')"
           fi
-          BASE_VER="${VERSION%%-*}"
           if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
             echo "::error::Invalid version string: ${VERSION}" >&2
             exit 1
           fi
-          APP="dist/PR Mortar Calculator.app"
+          mkdir -p dist stage
+          APP="stage/PR Mortar Calculator.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
+          cp "target/${RUST_TARGET}/release/pr-mortar" "$APP/Contents/MacOS/pr-mortar"
           chmod +x "$APP/Contents/MacOS/pr-mortar"
-          ICONSET="dist/AppIcon.iconset"
+          ICONSET="stage/AppIcon.iconset"
           mkdir -p "$ICONSET"
           sips -z 16 16     assets/logo.png --out "$ICONSET/icon_16x16.png" >/dev/null
           sips -z 32 32     assets/logo.png --out "$ICONSET/icon_16x16@2x.png" >/dev/null
@@ -241,11 +389,26 @@ jobs:
           </dict>
           </plist>
           EOF
-          (cd dist && ditto -c -k --sequesterRsrc --keepParent "PR Mortar Calculator.app" "${{ matrix.archive }}")
+          # 1. Lightweight portable .app ZIP (no maps)
+          (cd stage && ditto -c -k --sequesterRsrc --keepParent "PR Mortar Calculator.app" "../dist/${PORTABLE_ARCHIVE}")
+
+          # 2. Offline-ready drag-to-Applications .dmg (all 84 maps in Contents/Resources/packed_maps)
+          if [ "$HAS_MAPS" = "true" ]; then
+            unzip -q -o stage/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d "$APP/Contents/Resources"
+            test -f "$APP/Contents/Resources/packed_maps/manifest.json"
+            DMG_STAGE="stage/dmg"
+            mkdir -p "$DMG_STAGE"
+            cp -R "$APP" "$DMG_STAGE/"
+            ln -s /Applications "$DMG_STAGE/Applications"
+            DMG_OUT="dist/pr-mortar-${VERSION}-macos-${MAC_ARCH}.dmg"
+            hdiutil create -volname "PR Mortar Calculator" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+            hdiutil verify "$DMG_OUT"
+          fi
+          ls -lh dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pr-mortar-${{ matrix.platform }}
-          path: dist/${{ matrix.archive }}
+          path: dist/*
 
   build-wasm:
     name: Build Offline WASM PWA (Local Web + iOS)
@@ -402,7 +565,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
             VERSION="${INPUT_VERSION#v}"
           else
-            VERSION="2.2.0"
+            VERSION="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/^version = "([^"]+)"/\1/')"
           fi
           BASE_VER="${VERSION%%-*}"
           if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}(-[A-Za-z0-9._-]+)?$ ]]; then
@@ -465,9 +628,13 @@ jobs:
           path: release-artifacts
           merge-multiple: true
       - name: Generate SHA-256 checksums
+        shell: bash
         run: |
+          set -euo pipefail
           cd release-artifacts
-          sha256sum *.zip *.tar.gz *.apk > SHA256SUMS.txt
+          shopt -s nullglob
+          FILES=(*.exe *.msi *.dmg *.AppImage *.deb *.rpm *.pkg.tar.zst *.zip *.tar.gz *.apk)
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Determine release tag
         id: tag
@@ -485,19 +652,21 @@ jobs:
             echo "::error::Invalid release tag name: ${TAG_NAME}" >&2
             exit 1
           fi
+          VER="${TAG_NAME#v}"
           echo "name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           {
-            echo "### Quick Start (Desktop)"
-            echo "1. Download your platform archive (\`pr-mortar-*.zip\` / \`.tar.gz\`) and \`pr-maps-pack.zip\` (hosted under \`${MAPS_TAG}\`)."
-            echo "2. Extract \`pr-maps-pack.zip\` so \`packed_maps/\` sits next to \`pr-mortar\` (or in your OS app-data folder: \`%APPDATA%\\pr-mortar\\packed_maps\`, \`~/.local/share/pr-mortar/packed_maps\`, or \`~/Library/Application Support/pr-mortar/packed_maps\`)."
-            echo "3. Launch \`pr-mortar\` (no \`--maps\` flag needed)."
-            echo ""
-            echo "### Android (\`arm64-v8a\`, 16 KB Page Aligned)"
+            echo "### Native Installers (Recommended — All 84 Maps Bundled Offline)"
             if [ "$HAS_MAPS" = "true" ]; then
-              echo "- **Offline APK** (\`pr-mortar-android-arm64.apk\`): includes all 84 \`.prmap\` files ready offline on first launch (copy custom \`.prmap\` files into \`Android/data/com.projectreality.mortarcalculator/files/packed_maps/\` to override)."
+              echo "- **Windows (\`x86_64\`):** \`pr-mortar-${VER}-windows-x86_64-setup.exe\` (wizard, per-user default, Start Menu/Desktop shortcuts) or \`pr-mortar-${VER}-windows-x86_64.msi\` (Program Files MSI)."
+              echo "- **macOS (\`arm64\` / \`x86_64\`):** \`pr-mortar-${VER}-macos-arm64.dmg\` (Apple Silicon) or \`pr-mortar-${VER}-macos-x86_64.dmg\` (Intel) — drag **PR Mortar Calculator.app** into **Applications**."
+              echo "- **Linux (\`x86_64\`):** \`pr-mortar-${VER}-linux-x86_64.AppImage\` (universal double-click), \`.deb\` (Ubuntu/Debian), \`.rpm\` (Fedora/RHEL), or \`.pkg.tar.zst\` (Arch/CachyOS)."
+              echo "- **Android (\`arm64-v8a\`, 16 KB aligned):** \`pr-mortar-android-arm64.apk\` (all 84 \`.prmap\` files bundled; drop custom maps in \`Android/data/com.projectreality.mortarcalculator/files/packed_maps/\` to override)."
             else
-              echo "- **Offline APK:** *not built for this release* (\`${MAPS_TAG}\` map pack was unavailable)."
+              echo "- *Bundled installers skipped (\`${MAPS_TAG}\` map pack was unavailable).*"
             fi
+            echo ""
+            echo "### Lightweight Portable Archives (Pair with \`pr-maps-pack.zip\`)"
+            echo "Download \`pr-mortar-*-portable.zip\` / \`.tar.gz\` and extract \`pr-maps-pack.zip\` (from \`${MAPS_TAG}\`) so \`packed_maps/\` sits next to the binary or in your OS app-data folder (\`%APPDATA%\\pr-mortar\\packed_maps\`, \`~/Library/Application Support/pr-mortar/packed_maps\`, or \`~/.local/share/pr-mortar/packed_maps\` — user maps always override bundled ones)."
             echo ""
             echo "### Local Web / iOS Offline PWA"
             if [ "$HAS_MAPS" = "true" ]; then
@@ -507,11 +676,13 @@ jobs:
             fi
             echo "- Or unzip \`pr-mortar-web-pwa.zip\` + \`pr-maps-pack.zip\` together and serve with any static HTTP server (e.g. \`python3 -m http.server\`)."
             echo ""
-            echo "### macOS First Launch (Unsigned Build)"
-            echo "Right-click **PR Mortar Calculator.app** → **Open**, or run:"
-            echo '```sh'
-            echo 'xattr -cr "PR Mortar Calculator.app"'
-            echo '```'
+            echo "### First Launch Notes (Unsigned Desktop Builds)"
+            echo "- **Windows:** SmartScreen may prompt once — click **More info** → **Run anyway**."
+            echo "- **macOS:** Right-click **PR Mortar Calculator.app** → **Open**, or run \`xattr -cr \"/Applications/PR Mortar Calculator.app\"\`."
+            echo ""
+            echo "### Contributors"
+            echo "- @zadzanl (Project Creator & Maintainer)"
+            echo "- @Cihaimasuiro"
           } > release-body.md
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -521,6 +692,13 @@ jobs:
           generate_release_notes: true
           body_path: release-body.md
           files: |
+            release-artifacts/*.exe
+            release-artifacts/*.msi
+            release-artifacts/*.dmg
+            release-artifacts/*.AppImage
+            release-artifacts/*.deb
+            release-artifacts/*.rpm
+            release-artifacts/*.pkg.tar.zst
             release-artifacts/*.zip
             release-artifacts/*.tar.gz
             release-artifacts/*.apk

@@ -1,5 +1,7 @@
 # Rust build outputs
 target/
+dist/
+stage/
 
 # Web / Trunk build output
 web/dist/

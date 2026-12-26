@@ -24,18 +24,18 @@
 
 ## Downloads
 
-Prebuilt binaries are published on the [Releases](https://github.com/zadzanl/Project-Reality-Mortar-Calculator/releases) page. Desktop builds and the portable web bundle pair with `pr-maps-pack.zip`, hosted under the `maps-v1.9.0.1` release tag.
+Prebuilt native installers (with all 84 PR:BF2 maps bundled offline) and lightweight portable archives are published on the [Releases](https://github.com/zadzanl/Project-Reality-Mortar-Calculator/releases) page. Portable desktop archives and the portable web shell pair with `pr-maps-pack.zip` (`maps-v1.9.0.1`).
 
-| Target | Artifact | Size (`v2.1.0`) | Setup |
+| Target | Native Installer *(Offline, 84 Maps Bundled)* | Portable / Lite | Notes |
 | --- | --- | --- | --- |
-| **Windows (`x86_64`)** | `pr-mortar-windows-x86_64.zip` | 2.93 MB | Extract `packed_maps/` next to `pr-mortar.exe` (or in `%APPDATA%\pr-mortar\packed_maps\`) |
-| **Linux (`x86_64`)** | `pr-mortar-linux-x86_64.tar.gz` | 3.62 MB | glibc 2.35+; extract `packed_maps/` next to `pr-mortar` (or in `~/.local/share/pr-mortar/packed_maps/`) |
-| **macOS (`arm64` / `x86_64`)** | `pr-mortar-macos-*.zip` | 5.21 / 5.48 MB | Extract `packed_maps/` into `Contents/Resources/` or `~/Library/Application Support/pr-mortar/packed_maps/` |
-| **Android (`arm64-v8a`)** | `pr-mortar-android-arm64.apk` | 98.15 MB | Single offline APK (16 KB aligned, all 84 `.prmap` files bundled); custom maps in `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` override bundled ones |
-| **Web / iOS PWA** | `pr-mortar-web-pwa.zip` | 1.97 MB | Unzip with `pr-maps-pack.zip` and serve statically, or add the hosted GitHub Pages URL to your iOS Home Screen |
-| **Map Pack** | `pr-maps-pack.zip` | 92.77 MB | Hosted under `maps-v1.9.0.1` |
+| **Windows (`x86_64`)** | `pr-mortar-<ver>-windows-x86_64-setup.exe` / `.msi` | `pr-mortar-windows-x86_64-portable.zip` (`~2.9 MB`) | `.exe` wizard installs per-user by default (no UAC prompt) with Start Menu & optional Desktop shortcuts; user maps in `%APPDATA%\pr-mortar\packed_maps\` override bundled maps |
+| **macOS (`arm64` / `x86_64`)** | `pr-mortar-<ver>-macos-arm64.dmg` / `x86_64.dmg` | `pr-mortar-macos-*-portable.zip` (`~5.2–5.5 MB`) | Drag **PR Mortar Calculator.app** into **Applications**; user maps in `~/Library/Application Support/pr-mortar/packed_maps/` override bundled maps |
+| **Linux (`x86_64`)** | `.AppImage`, `.deb`, `.rpm`, `.pkg.tar.zst` | `pr-mortar-linux-x86_64-portable.tar.gz` (`~3.6 MB`) | glibc 2.35+; bundles maps under `/usr/share/pr-mortar/packed_maps/` with `.desktop` launcher & icon; user maps in `~/.local/share/pr-mortar/packed_maps/` override bundled maps |
+| **Android (`arm64-v8a`)** | `pr-mortar-android-arm64.apk` (`~98.2 MB`) | — | Single offline APK (16 KB aligned, signed); custom maps in `Android/data/com.projectreality.mortarcalculator/files/packed_maps/` override bundled ones |
+| **Web / iOS PWA** | — | `pr-mortar-web-pwa.zip` (`~2.0 MB`) | Unzip with `pr-maps-pack.zip` and serve statically, or add the hosted GitHub Pages URL to your iOS Home Screen |
+| **Map Pack** | — | `pr-maps-pack.zip` (`92.77 MB`) | Hosted under `maps-v1.9.0.1` (only needed for portable archives) |
 
-> **macOS Gatekeeper:** release `.app` bundles are unsigned. Right-click **PR Mortar Calculator.app** -> **Open**, or run `xattr -cr "PR Mortar Calculator.app"`.
+> **Unsigned desktop builds:** On Windows SmartScreen, click **More info** -> **Run anyway**. On macOS Gatekeeper, right-click **PR Mortar Calculator.app** -> **Open**, or run `xattr -cr "/Applications/PR Mortar Calculator.app"`.
 
 ## Building from Source
 
@@ -75,6 +75,7 @@ crates/pr-android/     # Android NativeActivity cdylib + AssetManager provider
 tools/pack-maps/       # Packs extracted maps into *.prmap and extracts dod_layers.bin
 tools/extract-game-data/ # Extracts data/weapons.toml & data/maps.toml from PR:BF2
 data/                  # weapons.toml, maps.toml, dod_layers.bin
+packaging/             # Windows (.iss/.wxs) and Linux (.desktop/nfpm/AppRun) installer configs
 web/                   # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
 android/               # Gradle 8.14.2 / AGP 8.9.1 wrapper (single offline APK)
 ```

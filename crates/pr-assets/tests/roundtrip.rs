@@ -109,6 +109,28 @@ fn memory_and_dir_providers_list_and_load_packs() {
     dir_provider.load_pack("muttrah_city_2", Box::new(move |res| { let _ = tx2.send(res); }));
     assert_eq!(rx2.recv().unwrap().unwrap(), bytes);
 
+    // Layered DirMapProvider merges bundled maps with user overrides, giving earlier dirs priority.
+    let override_folder =
+        std::env::temp_dir().join(format!("pr-assets-override-{}", std::process::id()));
+    std::fs::create_dir_all(&override_folder).unwrap();
+    let custom_bytes = sample(9).encode().unwrap();
+    std::fs::write(override_folder.join("muttrah_city_2.prmap"), &custom_bytes).unwrap();
+    std::fs::write(override_folder.join("adak.prmap"), &custom_bytes).unwrap();
+    let layered = DirMapProvider::from_dirs(vec![override_folder.clone(), folder.clone()])
+        .expect("layered");
+    assert_eq!(layered.list_maps(), vec!["adak", "muttrah_city_2"]);
+    assert_eq!(layered.read_pack_sync("muttrah_city_2").unwrap(), custom_bytes);
+    // User app-data roots must precede executable/system bundled directories.
+    if let Some(user_dir) = pr_assets::user_maps_dir() {
+        let user_pos = defaults.iter().position(|p| p == &user_dir).expect("user_maps_dir");
+        let cwd_pos = defaults
+            .iter()
+            .position(|p| p == std::path::Path::new("./packed_maps") || p == std::path::Path::new(".\\packed_maps"))
+            .expect("cwd packed_maps");
+        assert!(user_pos < cwd_pos, "user overrides must take priority over bundled/cwd dirs");
+    }
+
+    std::fs::remove_dir_all(&override_folder).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

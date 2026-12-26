@@ -1,0 +1,52 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="PR Mortar Calculator"
+      Manufacturer="Zaki Sutrisno and Contributors"
+      Version="$(var.Version)"
+      UpgradeCode="8B7D4F31-9C26-4E1B-A8D0-5F3E912C4A7E"
+      Scope="perMachine"
+      InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of PR Mortar Calculator is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="none" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/zadzanl/Project-Reality-Mortar-Calculator" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="PR Mortar Calculator">
+        <Directory Id="PACKEDMAPSDIR" Name="packed_maps" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="3F5C92A4-7E1B-4D83-9A20-6B4C81E7D501">
+        <File Id="AppExe" Source="$(var.BinPath)" KeyPath="yes">
+          <Shortcut
+              Id="StartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="PR Mortar Calculator"
+              Description="Offline indirect-fire calculator for Project Reality: BF2"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="AppIcon.ico"
+              Advertise="no" />
+        </File>
+      </Component>
+      <Component Id="LicenseFile" Guid="4A8E10B2-5C3D-4F91-8B72-9D1A63C4E802">
+        <File Source="$(var.LicensePath)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="MapPackComponents" Directory="PACKEDMAPSDIR">
+      <Files Include="$(var.MapsDir)\*.prmap" />
+      <Files Include="$(var.MapsDir)\manifest.json" />
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="PR Mortar Calculator" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+      <ComponentGroupRef Id="MapPackComponents" />
+    </Feature>
+  </Package>
+</Wix>

@@ -1,0 +1,44 @@
+name: pr-mortar
+arch: amd64
+platform: linux
+version: "${VERSION}"
+section: games
+priority: optional
+maintainer: "Zaki Sutrisno & Contributors <https://github.com/zadzanl/Project-Reality-Mortar-Calculator>"
+description: |
+  PR Mortar Calculator
+  Offline indirect-fire ballistic calculator for Project Reality: BF2 (v1.9.0.1).
+  Bundles all 84 packed PR:BF2 maps ready offline on first launch.
+homepage: https://github.com/zadzanl/Project-Reality-Mortar-Calculator
+license: MIT
+contents:
+  - src: target/x86_64-unknown-linux-gnu/release/pr-mortar
+    dst: /usr/bin/pr-mortar
+    file_info:
+      mode: 0755
+  - src: packaging/linux/pr-mortar.desktop
+    dst: /usr/share/applications/pr-mortar.desktop
+    file_info:
+      mode: 0644
+  - src: web/icon-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/pr-mortar.png
+    file_info:
+      mode: 0644
+  - src: crates/pr-app/assets/icon.png
+    dst: /usr/share/icons/hicolor/128x128/apps/pr-mortar.png
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/pr-mortar/LICENSE
+    file_info:
+      mode: 0644
+  - src: packed_maps/*.prmap
+    dst: /usr/share/pr-mortar/packed_maps/
+    file_info:
+      mode: 0644
+  - src: packed_maps/manifest.json
+    dst: /usr/share/pr-mortar/packed_maps/manifest.json
+    file_info:
+      mode: 0644
+archlinux:
+  packager: "PR Mortar Calculator CI"
