@@ -201,6 +201,7 @@ jobs:
             $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
             wix build packaging\windows\pr-mortar.wxs `
               -arch x64 `
+              -pdbtype none `
               -d "Version=$baseVer" `
               -d "BinPath=$bin" `
               -d "MapsDir=$maps" `
@@ -260,7 +261,8 @@ jobs:
             nfpm package -f packaging/linux/nfpm.yaml -p rpm -t "dist/pr-mortar-${VERSION}-linux-x86_64.rpm"
             nfpm package -f packaging/linux/nfpm.yaml -p archlinux -t "dist/pr-mortar-${VERSION}-linux-x86_64.pkg.tar.zst"
             dpkg-deb --info "dist/pr-mortar-${VERSION}-linux-x86_64.deb"
-            dpkg-deb --contents "dist/pr-mortar-${VERSION}-linux-x86_64.deb" | grep -q '/usr/share/pr-mortar/packed_maps/manifest.json'
+            DEB_CONTENTS="$(dpkg-deb --contents "dist/pr-mortar-${VERSION}-linux-x86_64.deb")"
+            printf '%s\n' "$DEB_CONTENTS" | grep -q '/usr/share/pr-mortar/packed_maps/manifest.json'
 
             # 2. Install pinned appimagetool 1.9.1 and build universal .AppImage
             curl -fsSL -o /tmp/appimagetool \
