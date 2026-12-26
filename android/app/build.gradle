@@ -2,8 +2,8 @@ plugins {
     id "com.android.application"
 }
 
-def appVersionName = project.findProperty("versionName") ?: "2.0.0"
-def appVersionCode = (project.findProperty("versionCode") ?: "20000").toInteger()
+def appVersionName = project.findProperty("versionName") ?: "2.1.0"
+def appVersionCode = (project.findProperty("versionCode") ?: "20100").toInteger()
 
 android {
     namespace "com.projectreality.mortarcalculator"

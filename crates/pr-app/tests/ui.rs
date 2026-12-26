@@ -1682,3 +1682,165 @@ fn mobile_target_stepper_renders_when_multiple_targets() {
         .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "T1/2"));
     assert!(has_stepper_2, "expected T1/2 mobile stepper when targets.len() > 1");
 }
+
+#[test]
+fn mobile_legend_popup_and_tabs_work_without_dropping_pins() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    let start_launcher = Vec2::new(250.0, 450.0);
+    let start_target = Vec2::new(650.0, 450.0);
+    app.mission.launcher = Some(start_launcher);
+    app.mission.aim_at(start_target);
+    let phone = vec2(390.0, 823.0);
+
+    let run = |app: &mut CalcApp, events: Vec<Event>| {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, phone)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let find_text = |out: &eframe::egui::FullOutput, needle: &str| -> Option<Pos2> {
+        out.shapes.iter().find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text().contains(needle) => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+    };
+    let click = |app: &mut CalcApp, pos: Pos2| {
+        run(
+            app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            app,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        run(app, Vec::new())
+    };
+
+    let initial = run(&mut app, Vec::new());
+    // Put mobile tap bar into TARGET mode before opening MAP LEGEND so an unguarded
+    // outside tap on the map would have moved the target pin.
+    let target_mode_btn = initial
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text() == "TARGET" => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+        .expect("TARGET tap bar button");
+    let armed = click(&mut app, target_mode_btn);
+    let legend_pos = find_text(&armed, "MAP LEGEND").expect("MAP LEGEND bar");
+
+    // Tap MAP LEGEND bar -> popup opens with DOD/STATIC toggles; tapping outside closes
+    // the popup without dropping or moving pins even in TARGET tap mode.
+    let opened = click(&mut app, legend_pos);
+    assert!(
+        find_text(&opened, "DOD").is_some() || find_text(&opened, "OVERLAY").is_some(),
+        "expected MAP LEGEND popup contents after tapping legend bar"
+    );
+    let dismissed = click(&mut app, Pos2::new(195.0, 260.0));
+    assert_eq!(app.mission.launcher, Some(start_launcher));
+    assert_eq!(app.mission.active_target().map(|t| t.at), Some(start_target));
+
+    // Switch to OFFSET tab -> shows height offset & spotter controls.
+    let offset_tab = find_text(&dismissed, "OFFSET").expect("OFFSET tab");
+    let offset_out = click(&mut app, offset_tab);
+    assert!(
+        find_text(&offset_out, "YOU HEIGHT").is_some(),
+        "expected YOU HEIGHT section on OFFSET tab"
+    );
+
+    // Switch to DISPLAY tab -> shows display options (including CONTOURS / GRAVITY).
+    let display_tab = find_text(&offset_out, "DISPLAY").expect("DISPLAY tab");
+    let display_out = click(&mut app, display_tab);
+    assert!(
+        find_text(&display_out, "CONTOURS").is_some(),
+        "expected CONTOURS toggle on DISPLAY tab"
+    );
+}
+
+#[test]
+fn elevation_profile_hover_readout_and_narrow_3_tick_layout() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&context, flat_map());
+    app.mission.launcher = Some(Vec2::new(200.0, 500.0));
+    app.mission.aim_at(Vec2::new(1000.0, 500.0));
+
+    let run_size = |app: &mut CalcApp, size: eframe::egui::Vec2, events: Vec<Event>| {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out
+    };
+
+    // Wide desktop: 5 X-axis ticks (0m, 200m, 400m, 600m, 800m) + hover pill on side_view.
+    let wide = vec2(1200.0, 760.0);
+    let wide_out = run_size(&mut app, wide, Vec::new());
+    let has_quarter_tick = wide_out
+        .shapes
+        .iter()
+        .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "200m"));
+    assert!(has_quarter_tick, "expected 5-tick 25% X label (200m) on wide profile");
+    let has_neg_zero = wide_out
+        .shapes
+        .iter()
+        .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "-0m"));
+    assert!(!has_neg_zero, "profile axis must never display -0m");
+
+    // Hover over the bottom profile strip to trigger the interactive readout pill.
+    let hover_out = run_size(&mut app, wide, vec![Event::PointerMoved(Pos2::new(450.0, 700.0))]);
+    let has_hover_pill = hover_out.shapes.iter().any(|c| {
+        matches!(&c.shape, Shape::Text(t) if t.galley.text().contains("GND") && t.galley.text().contains("ARC"))
+    });
+    assert!(has_hover_pill, "hovering side_view must render distance/GND/ARC readout pill");
+
+    // Narrower desktop window where profile plot_rect.width() < 380 pt -> 3 X-axis ticks (no 200m).
+    let narrow_desktop = vec2(740.0, 760.0);
+    let narrow_out = run_size(&mut app, narrow_desktop, Vec::new());
+    let has_mid_tick = narrow_out
+        .shapes
+        .iter()
+        .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "400m"));
+    let has_quarter_narrow = narrow_out
+        .shapes
+        .iter()
+        .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text() == "200m"));
+    assert!(has_mid_tick, "expected 50% X label (400m) on narrow profile");
+    assert!(
+        !has_quarter_narrow,
+        "expected 3-tick X layout without 25% tick when plot width < 380 pt"
+    );
+}

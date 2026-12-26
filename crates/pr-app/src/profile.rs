@@ -129,6 +129,11 @@ fn diamond(centre: Pos2, r: f32) -> Vec<Pos2> {
     ]
 }
 
+fn fmt_meters(meters: f64) -> String {
+    let rounded = meters.round();
+    format!("{:.0}m", if rounded == 0.0 { 0.0 } else { rounded })
+}
+
 fn label(painter: &Painter, at: Pos2, anchor: Align2, text: String, colour: Color32) {
     painter.text(at, anchor, text, FontId::monospace(11.0), colour);
 }
@@ -188,7 +193,7 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
         painter.text(
             pos2(plot_rect.left() - 4.0, y),
             anchor,
-            format!("{z:.0}m"),
+            fmt_meters(z),
             axis_font.clone(),
             colours.muted,
         );
@@ -217,7 +222,7 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
         painter.text(
             pos2(x, plot_rect.bottom() + 3.0),
             anchor,
-            format!("{dist:.0}m"),
+            fmt_meters(dist),
             axis_font.clone(),
             colours.muted,
         );
@@ -457,8 +462,10 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
             painter.circle_filled(a_pos, 3.0, colours.vector);
 
             let readout = format!(
-                "{:.0}m · GND {:.0}m · ARC {:.0}m",
-                sample.distance_m, sample.ground_z, sample.arc_z
+                "{} · GND {} · ARC {}",
+                fmt_meters(sample.distance_m),
+                fmt_meters(sample.ground_z),
+                fmt_meters(sample.arc_z),
             );
             let galley = painter.layout_no_wrap(readout, FontId::monospace(10.5), colours.text);
             let pad = Vec2::new(6.0, 3.0);
@@ -560,5 +567,13 @@ mod tests {
         assert!((mid.distance_m - 50.0).abs() < 1e-6);
         assert!((mid.ground_z - 30.0).abs() < 1e-6);
         assert!((mid.arc_z - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fmt_meters_normalizes_negative_zero() {
+        assert_eq!(fmt_meters(-0.4), "0m");
+        assert_eq!(fmt_meters(-0.0), "0m");
+        assert_eq!(fmt_meters(-0.6), "-1m");
+        assert_eq!(fmt_meters(12.4), "12m");
     }
 }
