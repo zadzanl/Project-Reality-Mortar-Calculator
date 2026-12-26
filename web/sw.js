@@ -4,7 +4,7 @@
 // - Tier 2 (MAPS_CACHE): caches each .prmap file on first open (cache-first
 //   thereafter), avoiding a 92.75 MB upfront download on mobile devices.
 
-const SHELL_CACHE = "pr-mortar-shell-v6";
+const SHELL_CACHE = "pr-mortar-shell-v7";
 const MAPS_CACHE = "pr-mortar-maps-v1";
 
 const SHELL_ASSETS = [
