@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logarithmic Height Profile Preview</title>
+  <style>
+    :root { color-scheme: dark; --bg: #101417; --panel: #171d21; --line: #334047; --text: #dbe4e8; --muted: #8b9aa2; --terrain: #78956e; --arc: #f1f5f6; --los: #6fa9d8; --danger: #d76d70; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 720px; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; }
+    main { width: 720px; padding: 18px; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+    h1 { margin: 0; font: 600 16px ui-monospace, monospace; letter-spacing: .02em; }
+    p { margin: 4px 0 0; color: var(--muted); }
+    .legend { display: flex; gap: 14px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .legend b { color: var(--text); }
+    .swatch { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 4px; background: currentColor; }
+    .swatch.terrain { color: var(--terrain); } .swatch.arc { color: var(--arc); } .swatch.los { color: var(--los); }
+    .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    figure { margin: 0; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; }
+    figcaption { display: flex; justify-content: space-between; margin: 0 2px 6px; color: var(--muted); font: 11px ui-monospace, monospace; }
+    figcaption strong { color: var(--text); font-weight: 500; }
+    svg { display: block; width: 100%; height: 260px; background: #12181b; }
+    .grid { stroke: #2b363c; stroke-width: 1; } .axis { stroke: #516069; stroke-width: 1; }
+    .terrain-fill { fill: var(--terrain); fill-opacity: .27; } .terrain-line { fill: none; stroke: var(--terrain); stroke-width: 2; }
+    .arc { fill: none; stroke: var(--arc); stroke-width: 2; } .los { fill: none; stroke: var(--los); stroke-width: 1.2; stroke-dasharray: 5 4; }
+    text { fill: var(--muted); font: 10px ui-monospace, monospace; } .label { fill: var(--text); }
+    footer { margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+    code { color: var(--text); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>HEIGHT PROFILE / Y-SCALE STUDY</h1><p>Same 2.4 km slice, different display transforms.</p></div>
+      <div class="legend"><span><i class="swatch terrain"></i>terrain</span><span><i class="swatch arc"></i>trajectory</span><span><i class="swatch los"></i>LOS</span></div>
+    </header>
+    <section class="compare" aria-label="Linear and logarithmic height profile comparison">
+      <figure><figcaption><strong>LINEAR</strong><span>current</span></figcaption><svg id="linear" viewBox="0 0 330 260" role="img" aria-label="Linear height profile"></svg></figure>
+      <figure><figcaption><strong>SHIFTED LOG</strong><span>preview</span></figcaption><svg id="log" viewBox="0 0 330 260" role="img" aria-label="Logarithmically compressed height profile"></svg></figure>
+    </section>
+    <footer><code>log(height - minimum + 1)</code> is used only for screen coordinates here. It keeps zero/negative relative heights valid while compressing the high arc and steep terrain. This demo does not change Rust or firing physics.</footer>
+  </main>
+  <script>
+    const W = 330, H = 260, pad = { left: 42, right: 10, top: 12, bottom: 28 };
+    const plot = { x: pad.left, y: pad.top, w: W - pad.left - pad.right, h: H - pad.top - pad.bottom };
+    const points = Array.from({ length: 49 }, (_, i) => {
+      const d = i * 50;
+      const ground = 112 + 10 * Math.sin(d / 180) + 7 * Math.sin(d / 67) + (d > 1280 ? (d - 1280) * .055 : 0);
+      const arc = 116 + 0.00013 * d * (2400 - d) + 0.1 * (ground - 112);
+      return { d, ground, arc };
+    });
+    const bounds = { low: 92, high: 225 };
+    const yValue = (z, logarithmic) => {
+      if (!logarithmic) return (z - bounds.low) / (bounds.high - bounds.low);
+      const min = bounds.low;
+      const max = Math.log1p(bounds.high - min);
+      return Math.log1p(Math.max(0, z - min)) / max;
+    };
+    const sx = d => plot.x + plot.w * d / 2400;
+    const sy = (z, logarithmic) => plot.y + plot.h * (1 - yValue(z, logarithmic));
+    const path = (items, key, logarithmic) => items.map((p, i) => `${i ? 'L' : 'M'}${sx(p.d).toFixed(1)},${sy(p[key], logarithmic).toFixed(1)}`).join(' ');
+    function draw(id, logarithmic) {
+      const svg = document.getElementById(id);
+      const grid = [0, .5, 1].map(f => {
+        const y = plot.y + plot.h * (1 - f);
+        const z = logarithmic ? bounds.low + Math.expm1(Math.log1p(bounds.high - bounds.low) * f) : bounds.low + (bounds.high - bounds.low) * f;
+        return `<line class="grid" x1="${plot.x}" y1="${y}" x2="${plot.x + plot.w}" y2="${y}"/><text x="${plot.x - 5}" y="${y + 3}" text-anchor="end">${Math.round(z)}m</text>`;
+      }).join('');
+      const fill = `${path(points, 'ground', logarithmic)} L${sx(2400)},${plot.y + plot.h} L${plot.x},${plot.y + plot.h} Z`;
+      svg.innerHTML = `${grid}<line class="axis" x1="${plot.x}" y1="${plot.y + plot.h}" x2="${plot.x + plot.w}" y2="${plot.y + plot.h}"/><path class="terrain-fill" d="${fill}"/><path class="terrain-line" d="${path(points, 'ground', logarithmic)}"/><path class="los" d="M${sx(0)},${sy(122, logarithmic)} L${sx(2400)},${sy(164, logarithmic)}"/><path class="arc" d="${path(points, 'arc', logarithmic)}"/><circle cx="${sx(0)}" cy="${sy(points[0].arc, logarithmic)}" r="4" fill="#83b99a"/><circle cx="${sx(2400)}" cy="${sy(points.at(-1).arc, logarithmic)}" r="4" fill="#d76d70"/><text class="label" x="${plot.x}" y="${H - 8}">0m</text><text x="${plot.x + plot.w}" y="${H - 8}" text-anchor="end">2400m</text>`;
+    }
+    draw('linear', false); draw('log', true);
+  </script>
+</body>
+</html>

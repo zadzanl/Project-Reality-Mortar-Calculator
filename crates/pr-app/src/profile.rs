@@ -29,6 +29,7 @@ struct Scale {
     distance: f64,
     low: f64,
     high: f64,
+    log_span: f64,
 }
 
 impl Scale {
@@ -37,24 +38,47 @@ impl Scale {
             .iter()
             .flat_map(|p| [p.ground_z, p.arc_z])
             .chain(los.into_iter().flat_map(|l| [l.launcher_eye_z, l.target_eye_z]));
-        let (low, high) = heights.fold((f64::MAX, f64::MIN), |(low, high), z| {
-            (low.min(z), high.max(z))
-        });
+        let (mut low, mut high) = heights.filter(|z| z.is_finite()).fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(low, high), z| (low.min(z), high.max(z)),
+        );
+        if !low.is_finite() || !high.is_finite() {
+            low = 0.0;
+            high = 20.0;
+        }
+        low -= 3.0;
+        high = (high + 3.0).max(low + 20.0);
+        let log_span = (high - low).ln_1p();
         Self {
             rect,
             distance: profile.last().map_or(1.0, |p| p.distance_m).max(1.0),
-            low: low - 3.0,
-            high: (high + 3.0).max(low + 20.0),
+            low,
+            high,
+            log_span,
         }
     }
 
     fn at(&self, distance: f64, height: f64) -> Pos2 {
         let x = distance / self.distance;
-        let y = (height - self.low) / (self.high - self.low);
+        let y = self.normalized_height(height);
         pos2(
             self.rect.left() + self.rect.width() * x as f32,
             self.rect.bottom() - self.rect.height() * y as f32,
         )
+    }
+
+    fn normalized_height(&self, height: f64) -> f64 {
+        if !height.is_finite() || !self.log_span.is_finite() || self.log_span <= 0.0 {
+            return 0.0;
+        }
+        ((height - self.low).max(0.0).ln_1p() / self.log_span).clamp(0.0, 1.0)
+    }
+
+    fn height_at_fraction(&self, fraction: f64) -> f64 {
+        if !self.log_span.is_finite() || self.log_span <= 0.0 {
+            return self.low;
+        }
+        self.low + (fraction.clamp(0.0, 1.0) * self.log_span).exp_m1()
     }
 }
 
@@ -154,6 +178,23 @@ fn dashed_line(painter: &Painter, from: Pos2, to: Pos2, dash: f32, gap: f32, str
     }
 }
 
+fn dashed_polyline(
+    painter: &Painter,
+    points: impl IntoIterator<Item = Pos2>,
+    dash: f32,
+    gap: f32,
+    stroke: Stroke,
+) {
+    let mut points = points.into_iter();
+    let Some(mut previous) = points.next() else {
+        return;
+    };
+    for current in points {
+        dashed_line(painter, previous, current, dash, gap, stroke);
+        previous = current;
+    }
+}
+
 fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
     const HEADER_H: f32 = 16.0;
     const AXIS_LEFT_W: f32 = 42.0;
@@ -182,7 +223,7 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
     for fraction in [0.0_f32, 0.5, 1.0] {
         let y = plot_rect.bottom() - plot_rect.height() * fraction;
         painter.line_segment([pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)], grid_stroke);
-        let z = scale.low + (scale.high - scale.low) * f64::from(fraction);
+        let z = scale.height_at_fraction(f64::from(fraction));
         let anchor = if fraction == 0.0 {
             Align2::RIGHT_BOTTOM
         } else if fraction == 1.0 {
@@ -282,8 +323,6 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
     // for ballistic weapons; guided ATGMs draw the LOS beam as the primary line).
     if !guided {
         if let Some(los) = los {
-            let from_eye = scale.at(0.0, los.launcher_eye_z);
-            let to_eye = scale.at(solution.distance, los.target_eye_z);
             let los_colour = if emplacement {
                 if los.exposed {
                     colours.friendly.gamma_multiply(0.6)
@@ -295,10 +334,17 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
             } else {
                 colours.friendly.gamma_multiply(0.55)
             };
-            dashed_line(
+            const LOS_SAMPLES: usize = 24;
+            let los_points = (0..=LOS_SAMPLES).map(|index| {
+                let fraction = index as f64 / LOS_SAMPLES as f64;
+                let distance = solution.distance * fraction;
+                let height = los.launcher_eye_z
+                    + (los.target_eye_z - los.launcher_eye_z) * fraction;
+                scale.at(distance, height)
+            });
+            dashed_polyline(
                 painter,
-                from_eye,
-                to_eye,
+                los_points,
                 6.0,
                 5.0,
                 Stroke::new(1.0, los_colour),
@@ -575,5 +621,48 @@ mod tests {
         assert_eq!(fmt_meters(-0.0), "0m");
         assert_eq!(fmt_meters(-0.6), "-1m");
         assert_eq!(fmt_meters(12.4), "12m");
+    }
+
+    #[test]
+    fn scale_uses_monotonic_shifted_log_height_mapping() {
+        let profile = [TrajectoryPoint {
+            distance_m: 100.0,
+            ground_z: -10.0,
+            arc_z: 90.0,
+        }];
+        let scale = Scale::around(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), &profile, None);
+        assert!((scale.normalized_height(scale.low) - 0.0).abs() < 1e-12);
+        assert!((scale.normalized_height(scale.high) - 1.0).abs() < 1e-12);
+        assert!(scale.normalized_height(-5.0) < scale.normalized_height(0.0));
+        assert!(scale.normalized_height(0.0) < scale.normalized_height(50.0));
+    }
+
+    #[test]
+    fn scale_height_inverse_round_trips_negative_zero_and_positive_values() {
+        let profile = [TrajectoryPoint {
+            distance_m: 100.0,
+            ground_z: -10.0,
+            arc_z: 90.0,
+        }];
+        let scale = Scale::around(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), &profile, None);
+        for height in [-10.0, 0.0, 42.5, 90.0] {
+            let restored = scale.height_at_fraction(scale.normalized_height(height));
+            assert!((restored - height).abs() < 1e-9, "{height} -> {restored}");
+        }
+    }
+
+    #[test]
+    fn scale_falls_back_to_finite_bounds_without_valid_heights() {
+        let profile = [TrajectoryPoint {
+            distance_m: 100.0,
+            ground_z: f64::NAN,
+            arc_z: f64::INFINITY,
+        }];
+        let scale = Scale::around(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), &profile, None);
+        assert!(scale.low.is_finite());
+        assert!(scale.high.is_finite());
+        assert!(scale.log_span.is_finite());
+        assert!(scale.at(0.0, 0.0).x.is_finite());
+        assert!(scale.at(0.0, 0.0).y.is_finite());
     }
 }
