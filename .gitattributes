@@ -7,3 +7,5 @@
 
 # Keep Linux packaging scripts/manifests LF across Windows checkouts
 packaging/linux/* text eol=lf
+
+/launch-pr-mortar.sh text eol=lf
