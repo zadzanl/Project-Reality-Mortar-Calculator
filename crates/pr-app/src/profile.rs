@@ -159,10 +159,12 @@ fn sample_at_distance(profile: &[TrajectoryPoint], dist_m: f64) -> Option<Trajec
         return Some(a);
     }
     let t = ((dist_m - a.distance_m) / span).clamp(0.0, 1.0);
+    let building_agl = if t < 0.5 { a.building_agl } else { b.building_agl };
     Some(TrajectoryPoint {
         distance_m: a.distance_m + (b.distance_m - a.distance_m) * t,
         ground_z: a.ground_z + (b.ground_z - a.ground_z) * t,
         arc_z: a.arc_z + (b.arc_z - a.arc_z) * t,
+        building_agl,
     })
 }
 
@@ -619,6 +621,7 @@ mod tests {
             distance_m: 5.0,
             ground_z: 12.0,
             arc_z: 20.0,
+            building_agl: 0.0,
         }];
         assert_eq!(sample_at_distance(&single, 0.0), Some(single[0]));
         assert_eq!(sample_at_distance(&single, 100.0), Some(single[0]));
@@ -628,11 +631,13 @@ mod tests {
                 distance_m: 0.0,
                 ground_z: 10.0,
                 arc_z: 10.0,
+                building_agl: 0.0,
             },
             TrajectoryPoint {
                 distance_m: 100.0,
                 ground_z: 50.0,
                 arc_z: 90.0,
+                building_agl: 0.0,
             },
         ];
         assert_eq!(sample_at_distance(&pts, -5.0), Some(pts[0]));
@@ -657,6 +662,7 @@ mod tests {
             distance_m: 100.0,
             ground_z: -10.0,
             arc_z: 90.0,
+            building_agl: 0.0,
         }];
         let scale = Scale::around(
             Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
@@ -676,6 +682,7 @@ mod tests {
             distance_m: 100.0,
             ground_z: -10.0,
             arc_z: 90.0,
+            building_agl: 0.0,
         }];
         let scale = Scale::around(
             Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
@@ -695,6 +702,7 @@ mod tests {
             distance_m: 100.0,
             ground_z: 0.0,
             arc_z: 100.0,
+            building_agl: 0.0,
         }];
         let scale = Scale::around(
             Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
@@ -717,6 +725,7 @@ mod tests {
             distance_m: 100.0,
             ground_z: f64::NAN,
             arc_z: f64::INFINITY,
+            building_agl: 0.0,
         }];
         let scale = Scale::around(
             Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),

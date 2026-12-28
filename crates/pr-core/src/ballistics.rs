@@ -7,8 +7,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DodLayer, Heightmap, Trajectory, Vec2, Vec3, WeaponCategory, WeaponProfile, DEGREES_PER_CIRCLE,
-    MILS_PER_CIRCLE, PR_GAME_GRAVITY,
+    DodLayer, DsmCellSpan, DsmGrid, Heightmap, Trajectory, Vec2, Vec3, WeaponCategory,
+    WeaponProfile, DEGREES_PER_CIRCLE, MILS_PER_CIRCLE, PR_GAME_GRAVITY,
 };
 
 /// Ignore ground contact this close to the muzzle and the target (metres).
@@ -102,22 +102,35 @@ pub struct DispersionEllipse {
     pub splash_radius_m: f64,
 }
 
+/// Whether an obstruction along the arc or sightline is bare terrain or a DSM structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionKind {
+    Terrain,
+    Building,
+}
+
 /// One sample of the launcher-to-target cross-section.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrajectoryPoint {
     pub distance_m: f64,
     pub ground_z: f64,
     pub arc_z: f64,
+    /// Maximum DSM structure height above `ground_z` within this profile bin (m AGL).
+    pub building_agl: f64,
 }
 
-/// First point where the arc runs into the ground.
+/// First point where the arc runs into terrain or a DSM structure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TerrainCollision {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// Bare terrain elevation beneath the strike (m ASL).
     pub ground_z: f64,
+    /// Blocking surface top elevation (`ground_z` for terrain, `ground_z + building_agl` for buildings, m ASL).
+    pub surface_z: f64,
     pub distance_m: f64,
+    pub kind: CollisionKind,
 }
 
 /// Manual near-field obstacle (building, wall, or treeline) directly in front
@@ -563,12 +576,14 @@ pub fn is_within_traverse(
 /// (reverse-slope defilade vs. direct enemy exposure).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DirectLosCheck {
-    /// True when no terrain rises above the straight sightline between launcher and target.
+    /// True when neither terrain nor DSM structures rise above the straight sightline.
     pub exposed: bool,
-    /// Horizontal distance from launcher to the first terrain crest blocking LOS (m).
+    /// Horizontal distance from launcher to the first crest blocking LOS (m).
     pub crest_distance_m: Option<f64>,
-    /// Terrain elevation at that blocking crest (m ASL).
+    /// Blocking surface elevation at that crest (m ASL).
     pub crest_z: Option<f64>,
+    /// Whether the earliest LOS blocker is bare terrain or a DSM building (`None` when exposed).
+    pub crest_kind: Option<CollisionKind>,
     /// Launcher sightline elevation (m ASL).
     pub launcher_eye_z: f64,
     /// Target sightline elevation (m ASL).
@@ -584,6 +599,28 @@ pub fn check_direct_los(
     target_xy: Vec2,
     target_eye_above_ground_m: f64,
 ) -> DirectLosCheck {
+    check_direct_los_with_dsm(
+        heightmap,
+        None,
+        launcher_xy,
+        launcher_eye_above_ground_m,
+        target_xy,
+        target_eye_above_ground_m,
+    )
+}
+
+/// Raycast a straight sightline across bare `heightmap` and optional `dsm` structures.
+///
+/// Bare terrain is never mutated; when both terrain and a DSM structure block the
+/// sightline, the strictly earliest crest along the horizontal ray wins.
+pub fn check_direct_los_with_dsm(
+    heightmap: &Heightmap,
+    dsm: Option<&DsmGrid>,
+    launcher_xy: Vec2,
+    launcher_eye_above_ground_m: f64,
+    target_xy: Vec2,
+    target_eye_above_ground_m: f64,
+) -> DirectLosCheck {
     let launcher_eye_z =
         heightmap.elevation_at(launcher_xy.x, launcher_xy.y) + launcher_eye_above_ground_m;
     let target_eye_z =
@@ -594,6 +631,7 @@ pub fn check_direct_los(
             exposed: true,
             crest_distance_m: None,
             crest_z: None,
+            crest_kind: None,
             launcher_eye_z,
             target_eye_z,
         };
@@ -601,8 +639,7 @@ pub fn check_direct_los(
     let cell = heightmap.map_size / (heightmap.resolution - 1) as f64;
     let steps = ((distance / cell).ceil() as usize).clamp(32, 1024);
     let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
-    let mut crest_distance_m = None;
-    let mut crest_z = None;
+    let mut crest: Option<(f64, f64, CollisionKind)> = None;
 
     for step in 1..steps {
         let fraction = step as f64 / steps as f64;
@@ -615,16 +652,57 @@ pub fn check_direct_los(
         let ground_z = heightmap.elevation_at(x, y);
         let los_z = launcher_eye_z + (target_eye_z - launcher_eye_z) * fraction;
         if ground_z > los_z {
-            crest_distance_m = Some(along);
-            crest_z = Some(ground_z);
+            crest = Some((along, ground_z, CollisionKind::Terrain));
             break;
         }
     }
+
+    if let Some(dsm) = dsm {
+        let mut dsm_crest: Option<(f64, f64)> = None;
+        let los_delta = target_eye_z - launcher_eye_z;
+        dsm.visit_segment_cells(launcher_xy, target_xy, |span| {
+            if dsm_crest.is_some() {
+                return;
+            }
+            if span.exit_dist_m <= margin || span.entry_dist_m >= distance - margin {
+                return;
+            }
+            let a = span.entry_dist_m.max(margin);
+            let b = span.exit_dist_m.min(distance - margin);
+            if a > b {
+                return;
+            }
+            let ground_z = heightmap.elevation_at(span.cell_center.x, span.cell_center.y);
+            let surface_z = ground_z + span.agl_m;
+            let los_a = launcher_eye_z + los_delta * (a / distance);
+            if surface_z > los_a {
+                dsm_crest = Some((a, surface_z));
+                return;
+            }
+            let los_b = launcher_eye_z + los_delta * (b / distance);
+            if surface_z > los_b {
+                dsm_crest = Some((b, surface_z));
+            }
+        });
+
+        if let Some((dsm_dist, dsm_z)) = dsm_crest {
+            let dsm_earlier = crest.is_none_or(|(terr_dist, _, _)| dsm_dist < terr_dist);
+            if dsm_earlier {
+                crest = Some((dsm_dist, dsm_z, CollisionKind::Building));
+            }
+        }
+    }
+
+    let (crest_distance_m, crest_z, crest_kind) = match crest {
+        Some((d, z, kind)) => (Some(d), Some(z), Some(kind)),
+        None => (None, None, None),
+    };
 
     DirectLosCheck {
         exposed: crest_distance_m.is_none(),
         crest_distance_m,
         crest_z,
+        crest_kind,
         launcher_eye_z,
         target_eye_z,
     }
@@ -937,11 +1015,28 @@ pub fn check_terrain_clearance(
     target: Vec3,
     solution: &FiringSolution,
 ) -> (Vec<TrajectoryPoint>, Option<TerrainCollision>) {
+    check_terrain_and_dsm_clearance(heightmap, None, launcher, target, solution)
+}
+
+/// Sample the cross-section under the arc across bare `heightmap` and optional `dsm`
+/// structures, reporting the strictly earliest ground or building strike.
+///
+/// Unclamped 2D DDA spans across `[0, distance]` max-pool `TrajectoryPoint::building_agl`
+/// so rooftop pins and thin walls appear cleanly in the 2D profile; collision detection
+/// separately clamps to `[margin, distance - margin]` and evaluates all occupied cell
+/// entry/exit distances in one batched [`Trajectory::sample_heights_at`] call.
+pub fn check_terrain_and_dsm_clearance(
+    heightmap: &Heightmap,
+    dsm: Option<&DsmGrid>,
+    launcher: Vec3,
+    target: Vec3,
+    solution: &FiringSolution,
+) -> (Vec<TrajectoryPoint>, Option<TerrainCollision>) {
     let distance = solution.distance;
     let cell = heightmap.map_size / (heightmap.resolution - 1) as f64;
     let steps = ((distance / cell).ceil() as usize).clamp(32, 1024);
     let margin = TERRAIN_MARGIN_M.min(distance * 0.05);
-    let mut collision = None;
+    let mut terrain_collision = None;
     let distances: Vec<f64> = (0..=steps)
         .map(|step| (step as f64 / steps as f64) * distance)
         .collect();
@@ -949,7 +1044,7 @@ pub fn check_terrain_clearance(
         .trajectory
         .sample_heights_at(solution.elevation_radians, &distances);
 
-    let profile = (0..=steps)
+    let mut profile: Vec<TrajectoryPoint> = (0..=steps)
         .map(|step| {
             let fraction = step as f64 / steps as f64;
             let along = distances[step];
@@ -958,22 +1053,119 @@ pub fn check_terrain_clearance(
             let ground_z = heightmap.elevation_at(x, y);
             let arc_z = launcher.z + arc_heights[step];
             let between_ends = along > margin && along < distance - margin;
-            if collision.is_none() && between_ends && arc_z < ground_z {
-                collision = Some(TerrainCollision {
+            if terrain_collision.is_none() && between_ends && arc_z < ground_z {
+                terrain_collision = Some(TerrainCollision {
                     x,
                     y,
                     z: arc_z,
                     ground_z,
+                    surface_z: ground_z,
                     distance_m: along,
+                    kind: CollisionKind::Terrain,
                 });
             }
             TrajectoryPoint {
                 distance_m: along,
                 ground_z,
                 arc_z,
+                building_agl: 0.0,
             }
         })
         .collect();
+
+    let mut dsm_collision = None;
+    if let Some(dsm) = dsm {
+        if distance <= 1e-6 {
+            let agl = dsm.height_agl_at(launcher.x, launcher.y);
+            for p in &mut profile {
+                p.building_agl = agl;
+            }
+        } else {
+            let bin_width = distance / steps as f64;
+            let mut collision_spans: Vec<(DsmCellSpan, f64, f64)> = Vec::new();
+            dsm.visit_segment_cells(
+                Vec2::new(launcher.x, launcher.y),
+                Vec2::new(target.x, target.y),
+                |span| {
+                    let first_bin = ((span.entry_dist_m / bin_width + 0.5).floor().max(0.0)
+                        as usize)
+                        .min(steps);
+                    let last_bin = ((span.exit_dist_m / bin_width + 0.5).floor().max(0.0)
+                        as usize)
+                        .min(steps);
+                    for p in &mut profile[first_bin..=last_bin] {
+                        p.building_agl = p.building_agl.max(span.agl_m);
+                    }
+
+                    if span.exit_dist_m > margin && span.entry_dist_m < distance - margin {
+                        let a = span.entry_dist_m.max(margin);
+                        let b = span.exit_dist_m.min(distance - margin);
+                        if a <= b {
+                            collision_spans.push((span, a, b));
+                        }
+                    }
+                },
+            );
+
+            if !collision_spans.is_empty() {
+                let mut query_dists = Vec::with_capacity(collision_spans.len() * 2);
+                let mut prev = 0.0_f64;
+                for &(_, a, b) in &collision_spans {
+                    let qa = a.max(prev);
+                    let qb = b.max(qa);
+                    query_dists.push(qa);
+                    query_dists.push(qb);
+                    prev = qb;
+                }
+                let query_heights = solution
+                    .trajectory
+                    .sample_heights_at(solution.elevation_radians, &query_dists);
+
+                for (idx, &(span, a, b)) in collision_spans.iter().enumerate() {
+                    let ground_z =
+                        heightmap.elevation_at(span.cell_center.x, span.cell_center.y);
+                    let surface_z = ground_z + span.agl_m;
+                    let arc_a = launcher.z + query_heights[2 * idx];
+                    let arc_b = launcher.z + query_heights[2 * idx + 1];
+
+                    let hit = if arc_a < surface_z {
+                        Some((a, arc_a))
+                    } else if arc_b < surface_z {
+                        Some((b, arc_b))
+                    } else {
+                        None
+                    };
+
+                    if let Some((hit_dist, hit_z)) = hit {
+                        let frac = (hit_dist / distance).clamp(0.0, 1.0);
+                        dsm_collision = Some(TerrainCollision {
+                            x: launcher.x + (target.x - launcher.x) * frac,
+                            y: launcher.y + (target.y - launcher.y) * frac,
+                            z: hit_z,
+                            ground_z,
+                            surface_z,
+                            distance_m: hit_dist,
+                            kind: CollisionKind::Building,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let collision = match (terrain_collision, dsm_collision) {
+        (Some(terr), Some(bldg)) => {
+            if bldg.distance_m < terr.distance_m {
+                Some(bldg)
+            } else {
+                Some(terr)
+            }
+        }
+        (Some(terr), None) => Some(terr),
+        (None, Some(bldg)) => Some(bldg),
+        (None, None) => None,
+    };
 
     (profile, collision)
 }
@@ -987,8 +1179,21 @@ pub fn solve_with_terrain(
     target: Vec3,
     opts: SolveOptions,
 ) -> Result<FiringSolution, SolutionError> {
+    solve_with_terrain_and_dsm(weapon, heightmap, None, launcher, target, opts)
+}
+
+/// [`solve_firing_solution`] plus bare terrain and optional DSM obstruction checks.
+pub fn solve_with_terrain_and_dsm(
+    weapon: &WeaponProfile,
+    heightmap: &Heightmap,
+    dsm: Option<&DsmGrid>,
+    launcher: Vec3,
+    target: Vec3,
+    opts: SolveOptions,
+) -> Result<FiringSolution, SolutionError> {
     let mut solution = solve_firing_solution(weapon, launcher, target, opts)?;
-    let (profile, collision) = check_terrain_clearance(heightmap, launcher, target, &solution);
+    let (profile, collision) =
+        check_terrain_and_dsm_clearance(heightmap, dsm, launcher, target, &solution);
     solution.profile = profile;
     solution.collision = collision;
     Ok(solution)

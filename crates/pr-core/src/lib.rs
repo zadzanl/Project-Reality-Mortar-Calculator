@@ -12,16 +12,17 @@ pub mod trajectory;
 pub mod weapons;
 
 pub use ballistics::{
-    calculate_azimuth, calculate_distance, check_direct_los, check_near_obstacle,
-    check_terrain_clearance, check_traverse, compute_dispersion, compute_fire_from_ring,
-    default_locked_elev_deg, degrees_to_mils, is_within_traverse, mils_to_degrees,
-    parking_delta_for_shooter, radians_to_degrees, radians_to_mils, range_envelope,
-    shortest_angle_diff_deg, sight_setting, solve_firing_solution, solve_pod_timed,
-    solve_with_terrain, solve_zero_aim, terrain_range_envelope, zero_locked_elev_deg, ArcMode,
-    DirectLosCheck, DispersionEllipse, FireFromOptions, FireFromRing, FireFromSample,
-    FiringSolution, NearObstacle, ObstacleCheck, ParkStatus, ParkingDelta, PodTimedCue,
-    SightSetting, SolutionError, SolutionWarning, SolveOptions, TerrainCollision, TrajectoryPoint,
-    TraverseCheck, ZeroAimSolution,
+    calculate_azimuth, calculate_distance, check_direct_los, check_direct_los_with_dsm,
+    check_near_obstacle, check_terrain_and_dsm_clearance, check_terrain_clearance, check_traverse,
+    compute_dispersion, compute_fire_from_ring, default_locked_elev_deg, degrees_to_mils,
+    is_within_traverse, mils_to_degrees, parking_delta_for_shooter, radians_to_degrees,
+    radians_to_mils, range_envelope, shortest_angle_diff_deg, sight_setting, solve_firing_solution,
+    solve_pod_timed, solve_with_terrain, solve_with_terrain_and_dsm, solve_zero_aim,
+    terrain_range_envelope, zero_locked_elev_deg, ArcMode, CollisionKind, DirectLosCheck,
+    DispersionEllipse, FireFromOptions, FireFromRing, FireFromSample, FiringSolution, NearObstacle,
+    ObstacleCheck, ParkStatus, ParkingDelta, PodTimedCue, SightSetting, SolutionError,
+    SolutionWarning, SolveOptions, TerrainCollision, TrajectoryPoint, TraverseCheck,
+    ZeroAimSolution,
 };
 pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,

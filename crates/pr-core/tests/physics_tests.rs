@@ -4,11 +4,12 @@
 use std::time::Instant;
 
 use pr_core::{
-    bf2_to_map, check_near_obstacle, grid_to_xy, parse_grid_ref, point_in_polygon, pr_grid_offset,
-    pr_grid_scale, range_envelope, sight_setting, signed_area2, solve_firing_solution,
-    solve_with_terrain, triangulate_polygon, xy_to_grid, ArcMode, GridRef, Heightmap, MapCatalog,
+    bf2_to_map, check_direct_los_with_dsm, check_near_obstacle, grid_to_xy, parse_grid_ref,
+    point_in_polygon, pr_grid_offset, pr_grid_scale, range_envelope, sight_setting, signed_area2,
+    solve_firing_solution, solve_with_terrain, solve_with_terrain_and_dsm, triangulate_polygon,
+    xy_to_grid, ArcMode, CollisionKind, DsmGrid, DsmTile, GridRef, Heightmap, MapCatalog,
     NearObstacle, SolutionError, SolveOptions, Trajectory, Vec2, Vec3, WeaponProfile,
-    WeaponsConfig, GRID_COLUMNS, PR_GAME_GRAVITY,
+    WeaponsConfig, DSM_TILE_CELLS, DSM_TILE_DIM, GRID_COLUMNS, PR_GAME_GRAVITY,
 };
 
 const MILS_PER_RADIAN: f64 = 6400.0 / std::f64::consts::TAU;
@@ -1260,5 +1261,272 @@ fn powered_sam_ballistics_match_refractor2_30hz_physics_and_ttl() {
         t0.elapsed().as_millis() < 250,
         "powered terrain + park ring took {:?}",
         t0.elapsed()
+    );
+}
+
+fn dsm_from_cells(grid_size: u16, cells: &[(usize, usize, f64)]) -> DsmGrid {
+    use std::collections::BTreeMap;
+    let mut by_tile: BTreeMap<(u16, u16), Box<[u8; DSM_TILE_CELLS]>> = BTreeMap::new();
+    for &(ix, iy, agl_m) in cells {
+        let tx = (ix / DSM_TILE_DIM) as u16;
+        let ty = (iy / DSM_TILE_DIM) as u16;
+        let lx = ix % DSM_TILE_DIM;
+        let ly = iy % DSM_TILE_DIM;
+        let raw = (agl_m / 0.5).round().clamp(0.0, 255.0) as u8;
+        let tile = by_tile
+            .entry((ty, tx))
+            .or_insert_with(|| Box::new([0u8; DSM_TILE_CELLS]));
+        tile[ly * DSM_TILE_DIM + lx] = tile[ly * DSM_TILE_DIM + lx].max(raw);
+    }
+    let tiles = by_tile
+        .into_iter()
+        .map(|((ty, tx), heights)| DsmTile { tx, ty, heights })
+        .collect();
+    DsmGrid::new(grid_size, 1.0, 0.5, tiles).expect("valid test DSM")
+}
+
+#[test]
+fn dsm_detects_1m_wall_on_4km_map_without_tunneling_and_hits_near_entry_face() {
+    // 4096 m map with 1025x1025 terrain (4 m cell spacing) — a naive terrain sampler would jump a 1 m wall.
+    let flat4k = Heightmap::new(1025, 4096.0, 100.0, vec![0; 1025 * 1025]).expect("flat 4k");
+    let mortar = weapon("mortar_m252");
+
+    // 1) 1000 m mortar shot (~69° descent, tan ~ 2.6): 10 m before target arc_z ~ 26 m,
+    // so a 1 m thick, 30 m tall wall at x=1990 cleanly blocks it without tunneling.
+    let wall_30m = dsm_from_cells(4096, &[(1990, 2000, 30.0)]);
+    let sol_30 = solve_with_terrain_and_dsm(
+        &mortar,
+        &flat4k,
+        Some(&wall_30m),
+        Vec3::new(1000.0, 2000.5, 0.0),
+        Vec3::new(2000.0, 2000.5, 0.0),
+        options(ArcMode::High),
+    )
+    .expect("1000 m mortar solution");
+    let hit_30 = sol_30.collision.expect("1 m wall must block descending mortar");
+    assert_eq!(hit_30.kind, CollisionKind::Building);
+    assert!((hit_30.surface_z - 30.0).abs() < 1e-6);
+    assert!((hit_30.ground_z - 0.0).abs() < 1e-6);
+    assert!(
+        (hit_30.distance_m - 990.0).abs() < 1e-6,
+        "descending 1 m wall strike must hit near entry face a=990.0, got {}",
+        hit_30.distance_m
+    );
+
+    // 2) Steep >80° mortar shot (300 m, ~84.3°): 10 m before target arc_z ~ 100 m;
+    // a 120 m tall 1 m wall at x=1990 must hit exact near entry face a=290.0 (not exit face 291.0).
+    let wall_120m = dsm_from_cells(4096, &[(1990, 2000, 120.0)]);
+    let sol_steep = solve_with_terrain_and_dsm(
+        &mortar,
+        &flat4k,
+        Some(&wall_120m),
+        Vec3::new(1700.0, 2000.5, 0.0),
+        Vec3::new(2000.0, 2000.5, 0.0),
+        options(ArcMode::High),
+    )
+    .expect("steep mortar solution");
+    assert!(
+        sol_steep.elevation_degrees > 80.0,
+        "expected >80° steep arc, got {}",
+        sol_steep.elevation_degrees
+    );
+    let hit_steep = sol_steep.collision.expect("steep >80° wall hit");
+    assert_eq!(hit_steep.kind, CollisionKind::Building);
+    assert!(
+        (hit_steep.distance_m - 290.0).abs() < 1e-6,
+        "descending >80° wall strike must report near entry face a=290.0, got {}",
+        hit_steep.distance_m
+    );
+    // Thin 1 m wall must also survive max-pooling into the profile.
+    assert!(
+        sol_steep.profile.iter().any(|p| p.building_agl >= 120.0),
+        "1 m wall must appear in profile building_agl"
+    );
+}
+
+#[test]
+fn dsm_earliest_strike_arbitrates_between_building_and_terrain_ridge() {
+    // 1024 m map with a 40 m tall terrain ridge at x = 600 m (100 m east of x=500).
+    let res = 513usize;
+    let mut data = vec![0u16; res * res];
+    for row in 0..res {
+        for col in 0..res {
+            let x = col as f64 * (1024.0 / (res - 1) as f64);
+            if (x - 600.0).abs() <= 10.0 {
+                data[row * res + col] = (40.0 / 100.0 * 65535.0) as u16;
+            }
+        }
+    }
+    let ridge_map = Heightmap::new(res, 1024.0, 100.0, data).expect("ridge map");
+    let tow = weapon("atgm_tow");
+    let launcher = Vec3::new(400.0, 500.5, 1.8);
+    let target = Vec3::new(800.0, 500.5, 2.0);
+
+    // Case 1: 30 m building at x=500 (distance 100 m) is closer than ridge at x=600 (distance 200 m).
+    let near_bldg = dsm_from_cells(1024, &[(500, 500, 30.0)]);
+    let sol1 = solve_with_terrain_and_dsm(&tow, &ridge_map, Some(&near_bldg), launcher, target, options(ArcMode::Low))
+        .expect("tow sol1");
+    let hit1 = sol1.collision.expect("hit1");
+    assert_eq!(hit1.kind, CollisionKind::Building);
+    assert!((hit1.distance_m - 100.0).abs() < 1.0);
+
+    let los1 = check_direct_los_with_dsm(
+        &ridge_map,
+        Some(&near_bldg),
+        Vec2::new(400.0, 500.5),
+        1.8,
+        Vec2::new(800.0, 500.5),
+        2.0,
+    );
+    assert!(!los1.exposed);
+    assert_eq!(los1.crest_kind, Some(CollisionKind::Building));
+    assert!((los1.crest_z.expect("crest_z") - 30.0).abs() < 1e-3);
+
+    // Case 2: 30 m building at x=700 (distance 300 m) is behind ridge at x=600 (distance 200 m).
+    let far_bldg = dsm_from_cells(1024, &[(700, 500, 30.0)]);
+    let sol2 = solve_with_terrain_and_dsm(&tow, &ridge_map, Some(&far_bldg), launcher, target, options(ArcMode::Low))
+        .expect("tow sol2");
+    let hit2 = sol2.collision.expect("hit2");
+    assert_eq!(hit2.kind, CollisionKind::Terrain);
+    assert!(hit2.distance_m < 210.0);
+
+    let los2 = check_direct_los_with_dsm(
+        &ridge_map,
+        Some(&far_bldg),
+        Vec2::new(400.0, 500.5),
+        1.8,
+        Vec2::new(800.0, 500.5),
+        2.0,
+    );
+    assert!(!los2.exposed);
+    assert_eq!(los2.crest_kind, Some(CollisionKind::Terrain));
+}
+
+#[test]
+fn dsm_rooftop_shots_avoid_self_collision_while_preserving_profile_roof_height() {
+    let flat = Heightmap::new(513, 1024.0, 100.0, vec![0; 513 * 513]).expect("flat");
+    // Two 12.0 m flat-roofed buildings: one under launcher (x=200..220, y=500..520), one under target (x=600..620, y=500..520).
+    let mut cells = Vec::new();
+    for x in 200..220 {
+        for y in 500..520 {
+            cells.push((x, y, 12.0));
+        }
+    }
+    for x in 600..620 {
+        for y in 500..520 {
+            cells.push((x, y, 12.0));
+        }
+    }
+    let dsm = dsm_from_cells(1024, &cells);
+
+    // Bare terrain slope must remain completely unaffected (0.0°).
+    assert_eq!(flat.slope_along_azimuth_deg(200.0, 510.0, 90.0, 2.5), 0.0);
+
+    // Mortar on rooftop (muzzle_height = 0, launcher_offset = 12.0) firing to rooftop target (offset = 12.0).
+    let mortar = weapon("mortar_m252");
+    let mut opts = options(ArcMode::High);
+    opts.target_height_offset_m = 12.0;
+    let sol_mortar = solve_with_terrain_and_dsm(
+        &mortar,
+        &flat,
+        Some(&dsm),
+        Vec3::new(210.0, 510.0, 12.0),
+        Vec3::new(610.0, 510.0, 0.0),
+        opts,
+    )
+    .expect("rooftop mortar");
+    assert!(
+        sol_mortar.collision.is_none(),
+        "rooftop-to-rooftop mortar must not self-collide: {:?}",
+        sol_mortar.collision
+    );
+    assert!(
+        sol_mortar.profile[0].building_agl >= 12.0,
+        "profile[0] must keep rooftop building height (no 3 m notch)"
+    );
+    assert!(
+        sol_mortar.profile.last().expect("last").building_agl >= 12.0,
+        "profile.last() must keep target rooftop building height (no 3 m notch)"
+    );
+
+    // Flat-fire ATGM on rooftop (muzzle 1.8 m above 12 m roof -> z=13.8) firing to ground target (z=2.0).
+    let tow = weapon("atgm_tow");
+    let mut tow_opts = options(ArcMode::Low);
+    tow_opts.target_height_offset_m = 2.0;
+    let sol_tow = solve_with_terrain_and_dsm(
+        &tow,
+        &flat,
+        Some(&dsm),
+        Vec3::new(210.0, 510.0, 13.8),
+        Vec3::new(400.0, 510.0, 0.0),
+        tow_opts,
+    )
+    .expect("rooftop tow");
+    assert!(
+        sol_tow.collision.is_none(),
+        "rooftop ATGM must clear its own flat roof: {:?}",
+        sol_tow.collision
+    );
+    assert!(sol_tow.profile[0].building_agl >= 12.0);
+}
+
+#[test]
+fn dsm_batched_powered_missile_clearance_is_fast_and_accurate() {
+    let flat4k = Heightmap::new(1025, 4096.0, 100.0, vec![0; 1025 * 1025]).expect("flat 4k");
+    // Place 500 m of dense buildings along the ray with a tall 45 m tower at x=1500.
+    let mut cells = Vec::new();
+    for x in 1100..1600 {
+        let h = if x == 1500 { 45.0 } else { 10.0 };
+        cells.push((x, 2000, h));
+    }
+    let dsm = dsm_from_cells(4096, &cells);
+    let stinger = weapon("static_stinger");
+    assert!(stinger.is_powered_ballistic());
+
+    let t0 = Instant::now();
+    let sol = solve_with_terrain_and_dsm(
+        &stinger,
+        &flat4k,
+        Some(&dsm),
+        Vec3::new(1000.0, 2000.5, 1.5),
+        Vec3::new(2500.0, 2000.5, 0.0),
+        options(ArcMode::Low),
+    )
+    .expect("powered SAM dsm solution");
+    assert!(
+        t0.elapsed().as_millis() < 50,
+        "batched powered SAM DSM check took {:?}",
+        t0.elapsed()
+    );
+    assert!(sol.profile.iter().any(|p| p.building_agl >= 45.0));
+}
+
+#[test]
+fn dsm_corner_grazing_uses_cell_center_elevation_on_sloped_terrain() {
+    // Sloped terrain rising +100 m along +X over 1024 m.
+    let res = 513usize;
+    let mut data = vec![0u16; res * res];
+    for row in 0..res {
+        for col in 0..res {
+            data[row * res + col] = ((col as f64 / (res - 1) as f64) * 65535.0) as u16;
+        }
+    }
+    let sloped = Heightmap::new(res, 1024.0, 100.0, data).expect("sloped");
+    let dsm = dsm_from_cells(1024, &[(512, 512, 10.0)]);
+    let los = check_direct_los_with_dsm(
+        &sloped,
+        Some(&dsm),
+        Vec2::new(400.0, 400.0),
+        1.8,
+        Vec2::new(624.0, 624.0),
+        1.8,
+    );
+    assert!(!los.exposed);
+    assert_eq!(los.crest_kind, Some(CollisionKind::Building));
+    let expected_center_z = sloped.elevation_at(512.5, 512.5) + 10.0;
+    assert!(
+        (los.crest_z.expect("crest_z") - expected_center_z).abs() < 1e-6,
+        "expected cell-center surface_z {expected_center_z}, got {:?}",
+        los.crest_z
     );
 }
