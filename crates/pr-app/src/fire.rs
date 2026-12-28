@@ -1,10 +1,11 @@
 //! Turning a weapon, a map and two points into something a player can dial in.
 
 use pr_core::{
-    calculate_azimuth, check_direct_los, check_near_obstacle, sight_setting, solve_pod_timed,
-    solve_with_terrain, ArcMode, DirectLosCheck, FiringSolution, Heightmap, NearObstacle,
-    ObstacleCheck, PodTimedCue, SightMode, SightSetting, SolutionError, SolveOptions, Vec2, Vec3,
-    WeaponCategory, WeaponProfile, PROJECT_GRAVITY, PR_GAME_GRAVITY,
+    calculate_azimuth, check_direct_los_with_dsm, check_near_obstacle, sight_setting,
+    solve_pod_timed, solve_with_terrain_and_dsm, ArcMode, CollisionKind, DirectLosCheck, DsmGrid,
+    FiringSolution, Heightmap, NearObstacle, ObstacleCheck, PodTimedCue, SightMode, SightSetting,
+    SolutionError, SolveOptions, Vec2, Vec3, WeaponCategory, WeaponProfile, PROJECT_GRAVITY,
+    PR_GAME_GRAVITY,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +113,21 @@ impl Setup<'_> {
         launcher_offset_m: f64,
         target: &Target,
     ) -> Shot {
+        self.solve_with_dsm(ground, None, launcher, launcher_offset_m, target)
+    }
+
+    /// Solve firing solution and direct LOS against bare `ground` plus optional building `dsm`.
+    ///
+    /// Bare terrain `ground` remains sole source of truth for `stands_at`, `ground_m`,
+    /// and vehicle `tilt_deg` so roof heights never corrupt chassis pitch or double-count offsets.
+    pub fn solve_with_dsm(
+        &self,
+        ground: &Heightmap,
+        dsm: Option<&DsmGrid>,
+        launcher: Vec2,
+        launcher_offset_m: f64,
+        target: &Target,
+    ) -> Shot {
         let muzzle_above_ground = muzzle_height_m(self.weapon) + launcher_offset_m;
         let stands_at = ground.elevation_at(launcher.x, launcher.y) + muzzle_above_ground;
         let ground_m = ground.elevation_at(target.at.x, target.at.y);
@@ -130,7 +146,7 @@ impl Setup<'_> {
             target_height_offset_m: target_offset,
             chassis_pitch_deg: tilt_deg,
         };
-        let solution = solve_with_terrain(self.weapon, ground, from, to, options);
+        let solution = solve_with_terrain_and_dsm(self.weapon, ground, dsm, from, to, options);
         let sight = solution
             .as_ref()
             .ok()
@@ -143,7 +159,7 @@ impl Setup<'_> {
         let launcher_eye =
             muzzle_height_m(self.weapon).max(LAUNCHER_LOS_MIN_M) + launcher_offset_m;
         let target_eye = TARGET_LOS_HEIGHT_M + target.offset_m;
-        let los = check_direct_los(ground, launcher, launcher_eye, target.at, target_eye);
+        let los = check_direct_los_with_dsm(ground, dsm, launcher, launcher_eye, target.at, target_eye);
         let pod = (self.weapon.sight_mode == SightMode::PodTimed)
             .then(|| {
                 solution
@@ -212,10 +228,11 @@ pub fn radio_call(number: usize, grid: &str, weapon: &WeaponProfile, shot: &Shot
         call += &format!(" | SIGHT {:.0} m", sight.equivalent_range_m);
     }
     if let Some(hit) = solution.collision {
-        let prefix = if weapon.is_guided() {
-            "LOS BLOCKED"
-        } else {
-            "BLOCKED"
+        let prefix = match (weapon.is_guided(), hit.kind) {
+            (true, CollisionKind::Building) => "LOS BUILDING BLOCKED",
+            (true, CollisionKind::Terrain) => "LOS BLOCKED",
+            (false, CollisionKind::Building) => "BUILDING BLOCKED",
+            (false, CollisionKind::Terrain) => "BLOCKED",
         };
         call += &format!(" | {prefix} at {:.0} m", hit.distance_m);
     } else if weapon.is_guided() {

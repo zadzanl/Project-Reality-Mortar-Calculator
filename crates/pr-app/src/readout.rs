@@ -97,6 +97,7 @@ pub(crate) enum TopAlert {
     TargetDod,
     Traverse,
     Blocked,
+    BuildingBlocked,
     Obstacle,
     WeaponUnavailable(&'static str),
 }
@@ -109,6 +110,7 @@ impl TopAlert {
             Self::TargetDod => "TGT DOD",
             Self::Traverse => "TRAVERSE",
             Self::Blocked => "BLOCKED",
+            Self::BuildingBlocked => "BLDG BLK",
             Self::Obstacle => "OBS",
             Self::WeaponUnavailable(badge) => badge,
         }
@@ -221,22 +223,43 @@ fn details(
             }
             let (los_text, los_colour) = if weapon.is_guided() {
                 if let Some(hit) = solution.collision {
-                    (format!("BLOCKED AT {:.0} M", hit.distance_m), colours.danger)
+                    let what = match hit.kind {
+                        pr_core::CollisionKind::Building => "BUILDING",
+                        pr_core::CollisionKind::Terrain => "BLOCKED",
+                    };
+                    (format!("{what} AT {:.0} M", hit.distance_m), colours.danger)
                 } else {
                     ("LOS CLEAR".to_owned(), colours.friendly)
                 }
             } else if weapon.category == WeaponCategory::Emplacement {
-                if solution.collision.is_some() {
-                    ("TERRAIN BLOCKED".to_owned(), colours.danger)
+                if let Some(hit) = solution.collision {
+                    let what = match hit.kind {
+                        pr_core::CollisionKind::Building => "BUILDING BLOCKED",
+                        pr_core::CollisionKind::Terrain => "TERRAIN BLOCKED",
+                    };
+                    (what.to_owned(), colours.danger)
                 } else if shot.los.exposed {
                     ("LOS CLEAR · SNIPE".to_owned(), colours.friendly)
                 } else {
-                    ("INDIRECT OVER CREST".to_owned(), colours.text)
+                    let label = match shot.los.crest_kind {
+                        Some(pr_core::CollisionKind::Building) => "INDIRECT OVER BLDG",
+                        _ => "INDIRECT OVER CREST",
+                    };
+                    (label.to_owned(), colours.text)
                 }
             } else if shot.los.exposed {
                 ("EXPOSED LOS".to_owned(), colours.danger)
             } else if solution.collision.is_none() {
-                ("DEFILADE (HIDDEN)".to_owned(), colours.friendly)
+                let label = match shot.los.crest_kind {
+                    Some(pr_core::CollisionKind::Building) => "DEFILADE (BLDG)",
+                    _ => "DEFILADE (HIDDEN)",
+                };
+                (label.to_owned(), colours.friendly)
+            } else if solution
+                .collision
+                .is_some_and(|h| h.kind == pr_core::CollisionKind::Building)
+            {
+                ("BUILDING BLOCKED".to_owned(), colours.danger)
             } else {
                 ("SHIELDED".to_owned(), colours.muted)
             };
@@ -289,8 +312,11 @@ impl CalcApp {
             return Some(TopAlert::Traverse);
         }
         if let Some(Ok(solution)) = shot.map(|s| &s.solution) {
-            if solution.collision.is_some() {
-                return Some(TopAlert::Blocked);
+            if let Some(hit) = solution.collision {
+                return Some(match hit.kind {
+                    pr_core::CollisionKind::Building => TopAlert::BuildingBlocked,
+                    pr_core::CollisionKind::Terrain => TopAlert::Blocked,
+                });
             }
         }
         if shot.is_some_and(|s| s.obstacle.is_some_and(|o| !o.clears)) {
@@ -345,13 +371,21 @@ impl CalcApp {
         let can_switch_high = solution.arc == pr_core::ArcMode::Low
             && self.weapon().arcs.contains(&pr_core::ArcMode::High);
         if let Some(hit) = solution.collision {
-            let banner = if self.weapon().is_guided() {
-                format!(
+            let banner = match (self.weapon().is_guided(), hit.kind) {
+                (true, pr_core::CollisionKind::Building) => format!(
+                    "LOS BLOCKED  |  BUILDING AT {:.0} M ({:.0} M ASL)",
+                    hit.distance_m, hit.surface_z
+                ),
+                (true, pr_core::CollisionKind::Terrain) => format!(
                     "LOS BLOCKED  |  RIDGE AT {:.0} M ({:.0} M ASL)",
                     hit.distance_m, hit.ground_z
-                )
-            } else {
-                format!("BLOCKED  |  TERRAIN AT {:.0} M", hit.distance_m)
+                ),
+                (false, pr_core::CollisionKind::Building) => {
+                    format!("BUILDING BLOCKED  |  AT {:.0} M", hit.distance_m)
+                }
+                (false, pr_core::CollisionKind::Terrain) => {
+                    format!("BLOCKED  |  TERRAIN AT {:.0} M", hit.distance_m)
+                }
             };
             blocked_banner(ui, &banner, colours);
             offer_high_arc |= can_switch_high;

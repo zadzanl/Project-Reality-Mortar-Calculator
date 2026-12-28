@@ -389,7 +389,13 @@ fn position_row(
     Some(grid_to_xy(moved, size).map_err(|e| e.to_string()))
 }
 
-fn height_row(ui: &mut Ui, ground_m: f64, offset_m: &mut f64, muted: eframe::egui::Color32) {
+fn height_row(
+    ui: &mut Ui,
+    ground_m: f64,
+    offset_m: &mut f64,
+    roof_agl: Option<f64>,
+    muted: eframe::egui::Color32,
+) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!("GND {ground_m:.1} M  +"))
@@ -410,6 +416,14 @@ fn height_row(ui: &mut Ui, ground_m: f64, offset_m: &mut f64, muted: eframe::egu
             *offset_m = (*offset_m - FLOOR_M).clamp(-30.0, 150.0);
         }
     });
+    if let Some(roof) = roof_agl {
+        ui.horizontal_wrapped(|ui| {
+            let label = format!("SET ROOF (+{roof:.1} M)");
+            if ui.add(theme::action(&label, vec2(128.0, 20.0))).clicked() {
+                *offset_m = roof.clamp(-30.0, 150.0);
+            }
+        });
+    }
 }
 
 /// Painter-aligned 4-stop `FIRE MISSION` row (`code | grid | az | elev`) so
@@ -641,11 +655,13 @@ impl CalcApp {
                 if let (Some(spot), Some(map)) = (self.mission.launcher, &self.map) {
                     theme::section_header(ui, "YOU HEIGHT", colours);
                     let ground = map.ground.elevation_at(spot.x, spot.y);
+                    let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), spot);
                     ui.push_id("mobile-shooter-height", |ui| {
                         mobile_height_row(
                             ui,
                             ground,
                             &mut self.mission.launcher_offset_m,
+                            roof,
                             colours.muted,
                         );
                     });
@@ -657,8 +673,9 @@ impl CalcApp {
                     let number = self.mission.active + 1;
                     theme::section_header(ui, &format!("T{number} HEIGHT"), colours);
                     let ground = map.ground.elevation_at(target.at.x, target.at.y);
+                    let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), target.at);
                     ui.push_id("mobile-target-height", |ui| {
-                        mobile_height_row(ui, ground, &mut target.offset_m, colours.muted);
+                        mobile_height_row(ui, ground, &mut target.offset_m, roof, colours.muted);
                     });
                     ui.add_space(6.0);
                 }
@@ -834,9 +851,9 @@ impl CalcApp {
                 ("CONTOURS", &mut s.contours),
             ],
             [
+                ("BLDG", &mut s.buildings),
+                ("BLDG OCCL", &mut s.building_occlusion),
                 ("RINGS", &mut s.rings),
-                ("SPREAD", &mut s.dispersion),
-                ("DARK", &mut s.dark),
             ],
         ];
         for row in rows {
@@ -848,6 +865,17 @@ impl CalcApp {
                 }
             });
         }
+        let half_row_w = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(88.0);
+        ui.horizontal(|ui| {
+            for (label, value) in [
+                ("SPREAD", &mut self.settings.dispersion),
+                ("DARK", &mut self.settings.dark),
+            ] {
+                if theme::toggle_tile(ui, *value, label, colours, vec2(half_row_w, H)).clicked() {
+                    *value = !*value;
+                }
+            }
+        });
         if self.settings.contours {
             ui.add(
                 Slider::new(&mut self.settings.contour_opacity, 0.15..=1.0)
@@ -2055,8 +2083,15 @@ impl CalcApp {
         }
         if let (Some(spot), Some(map)) = (self.mission.launcher, &self.map) {
             let ground = map.ground.elevation_at(spot.x, spot.y);
+            let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), spot);
             ui.push_id("shooter-height", |ui| {
-                height_row(ui, ground, &mut self.mission.launcher_offset_m, colours.muted);
+                height_row(
+                    ui,
+                    ground,
+                    &mut self.mission.launcher_offset_m,
+                    roof,
+                    colours.muted,
+                );
             });
         }
 
@@ -2086,8 +2121,9 @@ impl CalcApp {
         if let (Some(target), Some(map)) = (self.mission.targets.get_mut(self.mission.active), &self.map)
         {
             let ground = map.ground.elevation_at(target.at.x, target.at.y);
+            let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), target.at);
             ui.push_id("target-height", |ui| {
-                height_row(ui, ground, &mut target.offset_m, colours.muted);
+                height_row(ui, ground, &mut target.offset_m, roof, colours.muted);
             });
         }
         self.spotter_pad(ui, false);
@@ -2300,6 +2336,8 @@ impl CalcApp {
         .show(ui, |ui| {
             ui.checkbox(&mut self.settings.dod, "Dome of Death zones (D)");
             ui.checkbox(&mut self.settings.emplacements, "Static emplacements (E)");
+            ui.checkbox(&mut self.settings.buildings, "Buildings overlay (B)");
+            ui.checkbox(&mut self.settings.building_occlusion, "Building occlusion");
             ui.checkbox(&mut self.settings.park_ring, "Fire-From Ring around T1 (P)");
             ui.checkbox(&mut self.settings.grid_labels, "Viewport grid labels (L)");
             ui.checkbox(&mut self.settings.rings, "Range rings");
@@ -2370,7 +2408,7 @@ impl CalcApp {
                 .width(264.0)
                 .frame(popup_frame)
                 .show(|ui| {
-                    const SHORTCUTS: [(&str, &str); 14] = [
+                    const SHORTCUTS: [(&str, &str); 15] = [
                         ("Shift+Click", "Shooter / snap"),
                         ("Ctrl+Click", "Add target"),
                         ("Right-Click", "Remove target"),
@@ -2381,6 +2419,7 @@ impl CalcApp {
                         ("E", "Static guns"),
                         ("P", "Fire-from ring"),
                         ("C", "Contours"),
+                        ("B", "Buildings"),
                         ("R", "Reticle drop"),
                         ("1–9 / [ ]", "Select target"),
                         ("Del / Backspace", "Remove active"),
@@ -2433,6 +2472,7 @@ fn mobile_height_row(
     ui: &mut Ui,
     ground_m: f64,
     offset_m: &mut f64,
+    roof_agl: Option<f64>,
     muted: eframe::egui::Color32,
 ) {
     const H: f32 = 44.0;
@@ -2454,6 +2494,12 @@ fn mobile_height_row(
         }
         if ui.add(theme::action("-FLOOR", vec2(62.0, H))).clicked() {
             *offset_m = (*offset_m - FLOOR_M).clamp(-30.0, 150.0);
+        }
+        if let Some(roof) = roof_agl {
+            let label = format!("SET ROOF (+{roof:.1} M)");
+            if ui.add(theme::action(&label, vec2(148.0, H))).clicked() {
+                *offset_m = roof.clamp(-30.0, 150.0);
+            }
         }
     });
 }

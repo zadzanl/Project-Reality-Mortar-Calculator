@@ -26,6 +26,8 @@ fn flat_map() -> LoadedMap {
         ground,
         minimap: image.clone(),
         contours: image,
+        dsm: None,
+        buildings: None,
     }
 }
 
@@ -283,6 +285,8 @@ fn a_blocked_shot_draws_both_the_warning_and_the_split_side_view() {
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
     app.select_weapon("gl_m16a4");
@@ -576,6 +580,8 @@ fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
 
@@ -668,6 +674,8 @@ fn lashkar_valley_defaults_to_ins_standard_with_fennek_and_syncs_on_layer_switch
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
     assert_eq!(app.active_dod_layer().unwrap().id, "gpm_insurgency/64");
@@ -729,6 +737,8 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
@@ -1061,6 +1071,8 @@ fn static_emplacements_real_map_pins_snap_ammo_toggle_traverse_and_hotkey_e() {
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
     app.select_layer("gpm_cq/128");
@@ -1276,6 +1288,8 @@ fn mobile_park_ring_does_not_hide_no_shot_or_dod_warnings() {
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
     app.select_layer("gpm_cq/128");
@@ -1908,6 +1922,8 @@ fn operation_soul_rebel_carrier_and_island_sams_snap_and_toggle() {
             ground,
             minimap: image.clone(),
             contours: image,
+            dsm: None,
+            buildings: None,
         },
     );
     app.select_layer("gpm_cq/64");
@@ -1942,4 +1958,321 @@ fn operation_soul_rebel_carrier_and_island_sams_snap_and_toggle() {
         );
         assert!(app.canvas_rect().is_some());
     }
+}
+
+#[test]
+fn buildings_dsm_ui_shortcuts_roof_hints_set_roof_and_blocking_banners() {
+    use eframe::egui::Shape;
+    use pr_app::buildings::buildings_image;
+    use pr_core::{DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM};
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("fallujah_west")
+        .expect("fallujah_west")
+        .clone();
+    // Flat ground at 50.0 m ASL.
+    let level = (50.0 / info.height_scale * 65535.0).round() as u16;
+    let ground = Heightmap::new(3, info.size, info.height_scale, vec![level; 9]).expect("flat");
+    let image = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+
+    // Tile (tx=15, ty=15) -> x in [480, 512), y in [480, 512) and (tx=16, ty=16) -> [512, 544)
+    // both carry an 18.0 m building so map center (512, 512) AND launcher (504, 496) sit on a roof.
+    // Tile (tx=18, ty=15) -> x in [576, 608) has a 40.0 m blocking wall at x=590.
+    let mut t_roof = Box::new([0u8; DSM_TILE_CELLS]);
+    for ly in 0..DSM_TILE_DIM {
+        for lx in 16..DSM_TILE_DIM {
+            t_roof[ly * DSM_TILE_DIM + lx] = 36; // 18.0 m AGL
+        }
+    }
+    let mut t_center = Box::new([0u8; DSM_TILE_CELLS]);
+    t_center[0] = 36; // 18.0 m AGL at (512, 512) for center reticle check
+    let mut t_wall = Box::new([0u8; DSM_TILE_CELLS]);
+    for ly in 0..DSM_TILE_DIM {
+        t_wall[ly * DSM_TILE_DIM + 14] = 80; // 40.0 m AGL at x=590
+    }
+    let dsm = DsmGrid::new(
+        1024,
+        1.0,
+        0.5,
+        vec![
+            DsmTile { tx: 15, ty: 15, heights: t_roof },
+            DsmTile { tx: 18, ty: 15, heights: t_wall },
+            DsmTile { tx: 16, ty: 16, heights: t_center },
+        ],
+    )
+    .expect("dsm");
+    let bldg_img = buildings_image(&dsm);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "fallujah_west".to_owned(),
+            info,
+            ground,
+            minimap: image.clone(),
+            contours: image,
+            dsm: Some(dsm),
+            buildings: Some(bldg_img),
+        },
+    );
+
+    assert!(app.has_dsm());
+    assert!(!app.buildings_enabled());
+    assert!(app.building_occlusion_enabled());
+
+    // 1. Key::B toggles buildings overlay and Key::R enables center reticle.
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 960.0));
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(desktop),
+            events: vec![
+                Event::Key {
+                    key: Key::B,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Key {
+                    key: Key::R,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert!(app.buildings_enabled());
+
+    // 2. Place launcher on 18.0 m roof (504, 496) and ATGM target behind 40.0 m wall (680, 496).
+    app.select_weapon("atgm_tow");
+    app.mission.launcher = Some(Vec2::new(504.0, 496.0));
+    app.mission.add_target(Vec2::new(680.0, 496.0));
+
+    let mut out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+
+    let view = app.view().expect("view");
+    let canvas_rect = app.canvas_rect().expect("canvas_rect");
+    let roof_screen = view.to_screen(canvas_rect, Vec2::new(504.0, 496.0));
+
+    let mut out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            events: vec![Event::PointerMoved(roof_screen)],
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+
+    let text_shapes: Vec<(String, Rect)> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => None,
+        })
+        .collect();
+    let texts: Vec<&str> = text_shapes.iter().map(|(s, _)| s.as_str()).collect();
+
+    // Both center reticle (at map center 512,512) and pointer hover (at 504,496) show ROOF +18.0 M.
+    let roof_tag_count = texts.iter().filter(|t| t.contains("ROOF +18.0 M")).count();
+    assert!(
+        roof_tag_count >= 2,
+        "expected >= 2 ROOF +18.0 M tags (reticle + hover), got {roof_tag_count} in {texts:?}"
+    );
+    // Desktop SET ROOF (+18.0 M) button fits cleanly within the right 312 pt sidebar without clipping.
+    let (_, set_roof_rect) = text_shapes
+        .iter()
+        .find(|(t, _)| t == "SET ROOF (+18.0 M)")
+        .expect("expected SET ROOF (+18.0 M) button");
+    assert!(
+        set_roof_rect.left() >= desktop.right() - 320.0 && set_roof_rect.right() <= desktop.right(),
+        "SET ROOF button clipped outside right 312 pt sidebar: {set_roof_rect:?}"
+    );
+    // Clicking SET ROOF explicitly applies +18.0 m offset without auto-overwriting beforehand.
+    assert_eq!(app.mission.launcher_offset_m, 0.0);
+    let click_pos = set_roof_rect.center();
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(desktop),
+            events: vec![
+                Event::PointerMoved(click_pos),
+                Event::PointerButton {
+                    pos: click_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: click_pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert!((app.mission.launcher_offset_m - 18.0).abs() < 1e-6);
+
+    // Re-render from the rooftop (+18.0 m): now TOW clears its own 68 m roof and hits the 40 m wall (90 M ASL).
+    let mut roof_out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    roof_out.textures_delta.clear();
+    let roof_texts: Vec<String> = roof_out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+
+    // Guided ATGM banner uses hit.surface_z (50 + 40 = 90 M ASL), not bare ground_z (50 M).
+    assert!(
+        roof_texts
+            .iter()
+            .any(|t| t.contains("LOS BLOCKED  |  BUILDING AT") && t.contains("(90 M ASL)")),
+        "expected guided BUILDING banner with 90 M ASL in {roof_texts:?}"
+    );
+    // Profile header shows LOS BLOCKED · BLDG for guided ATGM.
+    assert!(
+        roof_texts.iter().any(|t| t == "LOS BLOCKED · BLDG"),
+        "expected profile LOS BLOCKED · BLDG in {roof_texts:?}"
+    );
+    app.mission.launcher_offset_m = 0.0;
+
+    // 3. Switch to indirect weapon (gl_m16a4) blocked by the same building -> BLDG crest in dial & BUILDING BLOCKED in profile.
+    app.select_weapon("gl_m16a4");
+    app.mission.launcher = Some(Vec2::new(400.0, 496.0));
+    app.mission.targets[0].at = Vec2::new(680.0, 496.0);
+    let mut out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "BUILDING BLOCKED"),
+        "expected profile BUILDING BLOCKED for ballistic weapon in {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("BLDG +") || t.starts_with("BLDG -")),
+        "expected dial BLDG crest label in {texts:?}"
+    );
+
+    // 4. Mobile readout shows `BLDG BLK` badge when building blocks the shot, and DISPLAY tab exposes BLDG + BLDG OCCL.
+    let phone = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+    let mut mobile_out = None;
+    for _ in 0..3 {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(phone),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        mobile_out = Some(out);
+    }
+    let mobile_texts: Vec<String> = mobile_out
+        .as_ref()
+        .unwrap()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        mobile_texts.iter().any(|t| t == "BLDG BLK"),
+        "expected mobile BLDG BLK alert badge in {mobile_texts:?}"
+    );
+
+    // Tap DISPLAY tab on mobile bottom bar and confirm BLDG + BLDG OCCL toggle tiles appear.
+    let display_btn = mobile_out
+        .as_ref()
+        .unwrap()
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text() == "DISPLAY" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .expect("mobile DISPLAY tab button");
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(phone),
+            events: vec![
+                Event::PointerMoved(display_btn),
+                Event::PointerButton {
+                    pos: display_btn,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: display_btn,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let mut disp_out = context.run_ui(
+        RawInput {
+            screen_rect: Some(phone),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    disp_out.textures_delta.clear();
+    let disp_texts: Vec<String> = disp_out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        disp_texts.iter().any(|t| t == "BLDG") && disp_texts.iter().any(|t| t == "BLDG OCCL"),
+        "expected BLDG and BLDG OCCL toggles in mobile DISPLAY tab: {disp_texts:?}"
+    );
 }

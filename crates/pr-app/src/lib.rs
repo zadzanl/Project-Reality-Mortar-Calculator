@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod arsenal;
+pub mod buildings;
 pub mod canvas;
 pub mod cli;
 pub mod contours;

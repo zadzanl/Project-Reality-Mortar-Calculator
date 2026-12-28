@@ -40,6 +40,10 @@ pub struct Settings {
     pub emplacements: bool,
     pub contours: bool,
     pub contour_opacity: f32,
+    /// Render the `.prdsm` building-height overlay on the map (`B`).
+    pub buildings: bool,
+    /// Include `.prdsm` buildings in trajectory and direct-LOS occlusion checks.
+    pub building_occlusion: bool,
     pub rings: bool,
     /// Show the reverse-solved Fire-From Ring around `T1` (`P`).
     pub park_ring: bool,
@@ -76,6 +80,8 @@ impl Default for Settings {
             emplacements: true,
             contours: false,
             contour_opacity: 0.32,
+            buildings: false,
+            building_occlusion: true,
             rings: true,
             park_ring: false,
             park_ring_slope: None,

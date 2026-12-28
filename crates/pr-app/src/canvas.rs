@@ -237,6 +237,27 @@ impl CalcApp {
             {
                 self.settings.contours = !self.settings.contours;
             }
+            let has_dsm = self.has_dsm();
+            let bldg_tip = if has_dsm {
+                "Building height overlay (B)"
+            } else {
+                "Building height overlay (B) — no .prdsm for this map"
+            };
+            ui.add_enabled_ui(has_dsm, |ui| {
+                if theme::toggle_tile(
+                    ui,
+                    self.settings.buildings && has_dsm,
+                    "BLDG",
+                    colours,
+                    vec2(50.0, H),
+                )
+                .on_hover_text(bldg_tip)
+                .on_disabled_hover_text(bldg_tip)
+                .clicked()
+                {
+                    self.settings.buildings = !self.settings.buildings;
+                }
+            });
             if theme::toggle_tile(
                 ui,
                 self.settings.park_ring,

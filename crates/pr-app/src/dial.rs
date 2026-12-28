@@ -734,10 +734,14 @@ fn draw_horizon_sight(
         } else {
             (pos2(rect.left() + 4.0, y_crest - 2.0), Align2::LEFT_BOTTOM)
         };
+        let crest_prefix = match shot.los.crest_kind {
+            Some(pr_core::CollisionKind::Building) => "BLDG",
+            _ => "RIDGE",
+        };
         clip.text(
             ridge_pos,
             ridge_anchor,
-            format!("RIDGE {crest_deg:+.1}°"),
+            format!("{crest_prefix} {crest_deg:+.1}°"),
             FontId::monospace(9.5),
             colours.muted,
         );

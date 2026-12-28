@@ -124,6 +124,8 @@ pub(crate) struct ActiveMap {
     pub elev_bounds: (f64, f64),
     pub minimap: TextureHandle,
     pub contours: TextureHandle,
+    pub dsm: Option<pr_core::DsmGrid>,
+    pub buildings: Option<TextureHandle>,
 }
 
 /// Active tab of the mobile (`< 720 pt`) bottom sheet.
@@ -269,6 +271,7 @@ impl CalcApp {
         }
         settings.compact |= args.compact;
         settings.park_ring |= args.park_ring;
+        settings.buildings |= args.buildings;
         Ok(Self {
             mission: Mission::default(),
             salvos: SalvoTracker::default(),
@@ -569,6 +572,26 @@ impl CalcApp {
 
     pub fn set_emplacements_enabled(&mut self, enabled: bool) {
         self.settings.emplacements = enabled;
+    }
+
+    pub fn buildings_enabled(&self) -> bool {
+        self.settings.buildings
+    }
+
+    pub fn set_buildings_enabled(&mut self, enabled: bool) {
+        self.settings.buildings = enabled;
+    }
+
+    pub fn building_occlusion_enabled(&self) -> bool {
+        self.settings.building_occlusion
+    }
+
+    pub fn set_building_occlusion_enabled(&mut self, enabled: bool) {
+        self.settings.building_occlusion = enabled;
+    }
+
+    pub fn has_dsm(&self) -> bool {
+        self.map.as_ref().is_some_and(|m| m.dsm.is_some())
     }
 
     /// Snap `YOU` onto the `index`-th static emplacement in the active layer,
@@ -965,6 +988,10 @@ impl CalcApp {
             mipmap_mode: None,
             ..TextureOptions::LINEAR
         };
+        let building_options = TextureOptions {
+            mipmap_mode: None,
+            ..TextureOptions::NEAREST
+        };
         let switching = self.map.as_ref().is_none_or(|m| m.name != loaded.name);
         let changed_map = self.map.as_ref().is_some_and(|m| m.name != loaded.name);
         let was_empty = self.map.is_none();
@@ -995,9 +1022,14 @@ impl CalcApp {
             self.dod_cache = None;
         }
         let elev_bounds = crate::contours::elevation_bounds(&loaded.ground);
+        let buildings = loaded
+            .buildings
+            .map(|img| context.load_texture("buildings", img, building_options));
         self.map = Some(ActiveMap {
             minimap: context.load_texture("minimap", loaded.minimap, options),
             contours: context.load_texture("contours", loaded.contours, contour_options),
+            dsm: loaded.dsm,
+            buildings,
             name: loaded.name,
             info: loaded.info,
             ground: loaded.ground,
@@ -1151,10 +1183,17 @@ impl CalcApp {
             return Vec::new();
         };
         let setup = self.setup();
+        let dsm = self
+            .settings
+            .building_occlusion
+            .then_some(map.dsm.as_ref())
+            .flatten();
         self.mission
             .targets
             .iter()
-            .map(|t| setup.solve(&map.ground, launcher, self.mission.launcher_offset_m, t))
+            .map(|t| {
+                setup.solve_with_dsm(&map.ground, dsm, launcher, self.mission.launcher_offset_m, t)
+            })
             .collect()
     }
 
@@ -1259,6 +1298,7 @@ impl CalcApp {
             Key::E => self.settings.emplacements = !self.settings.emplacements,
             Key::P => self.settings.park_ring = !self.settings.park_ring,
             Key::C => self.settings.contours = !self.settings.contours,
+            Key::B => self.settings.buildings = !self.settings.buildings,
             Key::R => self.canvas.crosshair = !self.canvas.crosshair,
             _ => {
                 if let Some(index) = DIGITS.iter().position(|&digit| digit == key) {

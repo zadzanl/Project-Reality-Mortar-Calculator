@@ -4,15 +4,16 @@ use std::collections::HashSet;
 use std::io::Cursor;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{ColorImage, Context};
 #[cfg(not(target_arch = "wasm32"))]
 use pr_assets::{discover_maps_dir, user_maps_dir, DirMapProvider};
-use pr_assets::{MapPack, MapProvider};
-use pr_core::{Heightmap, MapCatalog, MapInfo};
+use pr_assets::{decode_dsm, MapPack, MapProvider};
+use pr_core::{DsmGrid, Heightmap, MapCatalog, MapInfo};
 
+use crate::buildings::buildings_image;
 use crate::contours::contour_image;
 
 /// Contour overlays are never larger than this on a side, so that their
@@ -25,6 +26,8 @@ pub struct LoadedMap {
     pub ground: Heightmap,
     pub minimap: ColorImage,
     pub contours: ColorImage,
+    pub dsm: Option<DsmGrid>,
+    pub buildings: Option<ColorImage>,
 }
 
 /// Auto-discover a desktop map directory (`--maps`, exe dir, macOS `.app`
@@ -94,6 +97,19 @@ fn mostly_dark(image: &ColorImage) -> bool {
 
 /// Pure, platform-agnostic decode of raw `.prmap` bytes into textures + terrain.
 pub fn decode_loaded_map(name: &str, info: &MapInfo, bytes: &[u8]) -> Result<LoadedMap, String> {
+    decode_loaded_map_with_dsm(name, info, bytes, None)
+}
+
+/// Pure, platform-agnostic decode of raw `.prmap` bytes plus an optional `.prdsm` sidecar.
+///
+/// Corrupt or mismatched-extent `.prdsm` sidecars degrade cleanly to `dsm: None`
+/// without blocking loading the `.prmap`.
+pub fn decode_loaded_map_with_dsm(
+    name: &str,
+    info: &MapInfo,
+    bytes: &[u8],
+    dsm_bytes: Option<&[u8]>,
+) -> Result<LoadedMap, String> {
     let label = |error: &dyn std::fmt::Display| format!("{name}.prmap: {error}");
     let pack = MapPack::decode(bytes).map_err(|e| label(&e))?;
     let minimap = decode_webp(&pack.minimap).map_err(|e| label(&e))?;
@@ -102,20 +118,123 @@ pub fn decode_loaded_map(name: &str, info: &MapInfo, bytes: &[u8]) -> Result<Loa
         .with_water_level(info.water_level);
     let pixels = minimap.width().min(MAX_CONTOUR_PIXELS);
     let contours = contour_image(&ground, pixels, mostly_dark(&minimap));
+
+    let (dsm, buildings) = match dsm_bytes {
+        Some(raw) => match decode_dsm(raw) {
+            Ok(grid) => {
+                let extent = f64::from(grid.grid_size()) * grid.cell_size_m();
+                if (extent - info.size).abs() <= 1e-3 {
+                    let img = buildings_image(&grid);
+                    (Some(grid), Some(img))
+                } else {
+                    eprintln!(
+                        "warning: ignoring {name}.prdsm (extent {extent:.1} m != map size {:.1} m)",
+                        info.size
+                    );
+                    (None, None)
+                }
+            }
+            Err(err) => {
+                eprintln!("warning: ignoring corrupt {name}.prdsm: {err}");
+                (None, None)
+            }
+        },
+        None => (None, None),
+    };
+
     Ok(LoadedMap {
         name: name.to_owned(),
         info: info.clone(),
         ground,
         minimap,
         contours,
+        dsm,
+        buildings,
     })
 }
 
 /// Synchronous desktop helper for tests and scripts.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_map(folder: &Path, name: &str, info: &MapInfo) -> Result<LoadedMap, String> {
-    let bytes = DirMapProvider::new(folder.to_path_buf()).read_pack_sync(name)?;
-    decode_loaded_map(name, info, &bytes)
+    let provider = DirMapProvider::new(folder.to_path_buf());
+    let bytes = provider.read_pack_sync(name)?;
+    let dsm = match provider.read_dsm_sync(name) {
+        Ok(opt) => opt,
+        Err(err) => {
+            eprintln!("warning: skipping {name}.prdsm: {err}");
+            None
+        }
+    };
+    decode_loaded_map_with_dsm(name, info, &bytes, dsm.as_deref())
+}
+
+struct PendingLoad {
+    pack: Option<Result<Vec<u8>, String>>,
+    /// `None` = still loading; `Some(opt)` = finished (`None` when absent/failed).
+    dsm: Option<Option<Vec<u8>>>,
+    sent: bool,
+    sender: Option<Sender<Result<LoadedMap, String>>>,
+}
+
+enum ReadyWork {
+    Error(String, Sender<Result<LoadedMap, String>>),
+    Decode(Vec<u8>, Option<Vec<u8>>, Sender<Result<LoadedMap, String>>),
+}
+
+fn try_finish_load(
+    state: &Arc<Mutex<PendingLoad>>,
+    context: &Context,
+    map_name: &str,
+    info: &MapInfo,
+) {
+    // Take payloads while holding the lock, then drop the guard before decoding/sending
+    // so synchronous providers (e.g. MemoryMapProvider) can never deadlock.
+    let work = {
+        let Ok(mut pending) = state.lock() else {
+            return;
+        };
+        if pending.sent {
+            return;
+        }
+        if matches!(&pending.pack, Some(Err(_))) {
+            pending.sent = true;
+            let err = match pending.pack.take() {
+                Some(Err(err)) => err,
+                _ => return,
+            };
+            let Some(sender) = pending.sender.take() else {
+                return;
+            };
+            Some(ReadyWork::Error(err, sender))
+        } else if pending.pack.is_some() && pending.dsm.is_some() {
+            pending.sent = true;
+            let Some(Ok(pack)) = pending.pack.take() else {
+                return;
+            };
+            let Some(dsm) = pending.dsm.take() else {
+                return;
+            };
+            let Some(sender) = pending.sender.take() else {
+                return;
+            };
+            Some(ReadyWork::Decode(pack, dsm, sender))
+        } else {
+            None
+        }
+    };
+
+    if let Some(work) = work {
+        let (sender, outcome) = match work {
+            ReadyWork::Error(err, sender) => (sender, Err(err)),
+            ReadyWork::Decode(pack, dsm, sender) => {
+                let decoded = decode_loaded_map_with_dsm(map_name, info, &pack, dsm.as_deref());
+                (sender, decoded)
+            }
+        };
+        // Nobody is listening if another map was picked meanwhile.
+        let _ = sender.send(outcome);
+        context.request_repaint();
+    }
 }
 
 /// Loads one map at a time through a [`MapProvider`]; a newer request wins.
@@ -133,17 +252,52 @@ impl Loader {
         info: MapInfo,
     ) {
         let (sender, receiver) = channel();
-        let context = context.clone();
-        let map_name = name.clone();
+        let state = Arc::new(Mutex::new(PendingLoad {
+            pack: None,
+            dsm: None,
+            sent: false,
+            sender: Some(sender),
+        }));
+
+        let pack_state = Arc::clone(&state);
+        let pack_ctx = context.clone();
+        let pack_name = name.clone();
+        let pack_info = info.clone();
         provider.load_pack(
             &name,
             Box::new(move |raw| {
-                let decoded = raw.and_then(|bytes| decode_loaded_map(&map_name, &info, &bytes));
-                // Nobody is listening if another map was picked meanwhile.
-                let _ = sender.send(decoded);
-                context.request_repaint();
+                {
+                    if let Ok(mut pending) = pack_state.lock() {
+                        pending.pack = Some(raw);
+                    }
+                }
+                try_finish_load(&pack_state, &pack_ctx, &pack_name, &pack_info);
             }),
         );
+
+        let dsm_state = Arc::clone(&state);
+        let dsm_ctx = context.clone();
+        let dsm_name = name.clone();
+        let dsm_info = info;
+        provider.load_dsm(
+            &name,
+            Box::new(move |raw| {
+                let opt = match raw {
+                    Ok(opt) => opt,
+                    Err(err) => {
+                        eprintln!("warning: skipping {dsm_name}.prdsm: {err}");
+                        None
+                    }
+                };
+                {
+                    if let Ok(mut pending) = dsm_state.lock() {
+                        pending.dsm = Some(opt);
+                    }
+                }
+                try_finish_load(&dsm_state, &dsm_ctx, &dsm_name, &dsm_info);
+            }),
+        );
+
         self.pending = Some(receiver);
     }
 

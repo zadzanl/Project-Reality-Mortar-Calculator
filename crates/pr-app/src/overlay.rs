@@ -168,7 +168,7 @@ impl Sheet<'_> {
             .galley(rect.min + Offset::new(4.0, 2.0), galley, style.fg);
     }
 
-    fn base(&self, contours: bool, opacity: f32) {
+    fn base(&self, contours: bool, opacity: f32, buildings: bool) {
         let whole = Rect::from_min_max(
             self.at(Vec2::new(0.0, 0.0)),
             self.at(Vec2::new(self.map.info.size, self.map.info.size)),
@@ -179,6 +179,11 @@ impl Sheet<'_> {
         if contours {
             let tint = Color32::WHITE.gamma_multiply(opacity);
             self.painter.image(self.map.contours.id(), whole, uv, tint);
+        }
+        if buildings {
+            if let Some(tex) = &self.map.buildings {
+                self.painter.image(tex.id(), whole, uv, Color32::WHITE);
+            }
         }
     }
 
@@ -602,10 +607,14 @@ impl Sheet<'_> {
             let grid = xy_to_grid(spot.x, spot.y, size)
                 .map_or_else(|_| "OFF GRID".to_owned(), |g| g.to_string());
             let height = self.map.ground.elevation_at(spot.x, spot.y);
+            let mut text = format!("{grid}  {height:.1} M");
+            if let Some(roof) = crate::buildings::roof_hint_at(self.map.dsm.as_ref(), spot) {
+                text += &format!("  |  ROOF +{roof:.1} M");
+            }
             self.tag(
                 c + Offset::new(0.0, outer + 8.0),
                 Align2::CENTER_TOP,
-                format!("{grid}  {height:.1} M"),
+                text,
                 TagStyle::glass(DARK.text, DARK.hairline),
                 FontId::monospace(11.0),
             );
@@ -754,6 +763,9 @@ impl Sheet<'_> {
             .map_or_else(|_| "OFF GRID".to_owned(), |g| g.to_string());
         let height = self.map.ground.elevation_at(spot.x, spot.y);
         let mut text = format!("{grid}  {height:.1} M");
+        if let Some(roof) = crate::buildings::roof_hint_at(self.map.dsm.as_ref(), spot) {
+            text += &format!("  |  ROOF +{roof:.1} M");
+        }
         if let Some(from) = shooter {
             let distance = calculate_distance(from.x, from.y, spot.x, spot.y);
             let azimuth = calculate_azimuth(from.x, from.y, spot.x, spot.y);
@@ -821,7 +833,11 @@ impl CalcApp {
             colours,
             dark: self.settings.dark,
         };
-        sheet.base(self.settings.contours, self.settings.contour_opacity);
+        sheet.base(
+            self.settings.contours,
+            self.settings.contour_opacity,
+            self.settings.buildings,
+        );
         if self.settings.dod {
             if let Some(cached) = &self.dod_cache {
                 sheet.dod_zones(cached);

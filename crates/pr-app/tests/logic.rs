@@ -933,6 +933,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             ground: Heightmap::new(res, info.size, info.height_scale, vec![0; res * res]).unwrap(),
             minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+            dsm: None,
+            buildings: None,
         },
     );
     app.select_layer("gpm_cq/64");
@@ -956,6 +958,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             ground: Heightmap::new(res, b_info.size, b_info.height_scale, vec![0; res * res]).unwrap(),
             minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+            dsm: None,
+            buildings: None,
         },
     );
     assert!(
@@ -977,6 +981,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             ground: Heightmap::new(res, k_info.size, k_info.height_scale, vec![0; res * res]).unwrap(),
             minimap: ColorImage::filled([8, 8], eframe::egui::Color32::BLACK),
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
+            dsm: None,
+            buildings: None,
         },
     );
     assert!(!app2.keypad.open);
@@ -1051,5 +1057,183 @@ fn cli_size_rejects_nan_and_non_positive() {
             .unwrap()
             .window,
         Some([1280.0, 720.0])
+    );
+    assert!(
+        pr_app::cli::parse(["--buildings".to_owned()])
+            .unwrap()
+            .buildings
+    );
+}
+
+#[test]
+fn loader_join_handles_valid_missing_corrupt_mismatched_dsm_and_pack_err() {
+    use std::sync::Arc;
+    use pr_app::buildings::{buildings_image, roof_hint_at, MAX_BUILDING_TEX_PIXELS};
+    use pr_app::library::{decode_loaded_map_with_dsm, Loader};
+    use pr_assets::{encode_dsm, MapProvider, MemoryMapProvider};
+    use pr_core::{DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM};
+
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp)
+        .encode(&[40; 8 * 8 * 3], 8, 8, image_webp::ColorType::Rgb8)
+        .expect("encodes");
+    let pack_bytes = MapPack {
+        resolution: 3,
+        heights: vec![10_000; 9],
+        minimap: webp,
+    }
+    .encode()
+    .expect("encode pack");
+
+    let mut tile_h = Box::new([0u8; DSM_TILE_CELLS]);
+    tile_h[5 * DSM_TILE_DIM + 10] = 30; // 15.0 m AGL at (10.5, 5.5)
+    let valid_dsm = DsmGrid::new(
+        1024,
+        1.0,
+        0.5,
+        vec![DsmTile {
+            tx: 0,
+            ty: 0,
+            heights: tile_h.clone(),
+        }],
+    )
+    .expect("valid dsm");
+    let valid_dsm_bytes = encode_dsm(&valid_dsm).expect("encode dsm");
+
+    // buildings_image caps to <= MAX_BUILDING_TEX_PIXELS and roof_hint_at reads exact AGL.
+    let big_dsm = DsmGrid::new(
+        2048,
+        1.0,
+        0.5,
+        vec![DsmTile {
+            tx: 0,
+            ty: 0,
+            heights: tile_h,
+        }],
+    )
+    .expect("2km dsm");
+    let big_img = buildings_image(&big_dsm);
+    assert_eq!(
+        big_img.resolution(),
+        [MAX_BUILDING_TEX_PIXELS, MAX_BUILDING_TEX_PIXELS]
+    );
+    assert_eq!(roof_hint_at(Some(&valid_dsm), Vec2::new(10.5, 5.5)), Some(15.0));
+    assert_eq!(roof_hint_at(Some(&valid_dsm), Vec2::new(20.5, 5.5)), None);
+
+    let info = MapInfo {
+        size: 1024.0,
+        height_scale: 163.84,
+        resolution: 3,
+        water_level: None,
+        factions: Vec::new(),
+        vehicle_weapons: Vec::new(),
+    };
+
+    // Mismatched extent (2048 m DSM for 1024 m map) degrades cleanly to dsm: None.
+    let big_dsm_bytes = encode_dsm(&big_dsm).expect("encode 2km dsm");
+    let mismatched = decode_loaded_map_with_dsm(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        Some(&big_dsm_bytes),
+    )
+    .expect("pack still loads");
+    assert!(mismatched.dsm.is_none());
+    assert!(mismatched.buildings.is_none());
+
+    let ctx = eframe::egui::Context::default();
+    let mut mem = MemoryMapProvider::default();
+    mem.insert("fallujah_west", pack_bytes.clone());
+    mem.insert_dsm("fallujah_west", valid_dsm_bytes);
+    mem.insert("gaza_2", pack_bytes.clone());
+    // gaza_2 has no DSM
+    mem.insert("albasrah_2", pack_bytes);
+    mem.insert_dsm("albasrah_2", b"CORRUPT_DSM_DATA".to_vec());
+    let provider: Arc<dyn MapProvider> = Arc::new(mem);
+
+    // 1. Valid .prmap + valid .prdsm
+    let mut loader = Loader::default();
+    loader.start(&ctx, &provider, "fallujah_west".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.dsm.is_some());
+    assert!(loaded.buildings.is_some());
+
+    // 2. Valid .prmap + missing .prdsm -> Ok with dsm: None
+    loader.start(&ctx, &provider, "gaza_2".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.dsm.is_none());
+    assert!(loaded.buildings.is_none());
+
+    // 3. Valid .prmap + corrupt .prdsm -> Ok with dsm: None
+    loader.start(&ctx, &provider, "albasrah_2".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.dsm.is_none());
+    assert!(loaded.buildings.is_none());
+
+    // 4. Failed .prmap short-circuits immediately to Err (never stalls waiting for DSM).
+    loader.start(&ctx, &provider, "absent_map".to_owned(), info);
+    assert!(loader.poll().expect("ready immediately").is_err());
+}
+
+#[test]
+fn radio_call_distinguishes_building_blocked_from_terrain_blocked() {
+    use pr_core::{DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM};
+
+    let weapons = WeaponsConfig::load_default().expect("weapons");
+    let ground = Heightmap::new(3, 1024.0, 100.0, vec![0; 9]).expect("flat");
+    let mut heights = Box::new([0u8; DSM_TILE_CELLS]);
+    // 40 m building wall across x=200 m (tile tx=6 -> x in 192..224, ty=15 -> y in 480..512).
+    for ly in 0..DSM_TILE_DIM {
+        heights[ly * DSM_TILE_DIM + 8] = 80; // 40.0 m AGL at x=200
+    }
+    let dsm = DsmGrid::new(
+        1024,
+        1.0,
+        0.5,
+        vec![DsmTile {
+            tx: 6,
+            ty: 15,
+            heights,
+        }],
+    )
+    .expect("dsm");
+
+    let launcher = Vec2::new(100.0, 500.0);
+    let target = Target {
+        at: Vec2::new(300.0, 500.0),
+        offset_m: 0.0,
+        tag: None,
+    };
+
+    // Guided ATGM blocked by building -> "LOS BUILDING BLOCKED at ..."
+    let tow = weapons.by_id("atgm_tow").expect("tow");
+    let tow_setup = Setup {
+        weapon: tow,
+        arc: tow.default_arc(),
+        mortar_gravity: MortarGravity::Project,
+        pitch_offset_deg: 0.0,
+        near_obstacle: None,
+    };
+    let tow_shot = tow_setup.solve_with_dsm(&ground, Some(&dsm), launcher, 0.0, &target);
+    let tow_call = radio_call(1, "C4", tow, &tow_shot);
+    assert!(
+        tow_call.contains("| LOS BUILDING BLOCKED at "),
+        "got: {tow_call}"
+    );
+
+    // Low-arc ballistic weapon (gl_m16a4) blocked by 40 m building -> "BUILDING BLOCKED at ..."
+    let gl = weapons.by_id("gl_m16a4").expect("gl");
+    let gl_setup = Setup {
+        weapon: gl,
+        arc: gl.default_arc(),
+        mortar_gravity: MortarGravity::Project,
+        pitch_offset_deg: 0.0,
+        near_obstacle: None,
+    };
+    let gl_shot = gl_setup.solve_with_dsm(&ground, Some(&dsm), launcher, 0.0, &target);
+    let gl_call = radio_call(1, "C4", gl, &gl_shot);
+    assert!(
+        gl_call.contains("| BUILDING BLOCKED at "),
+        "got: {gl_call}"
     );
 }

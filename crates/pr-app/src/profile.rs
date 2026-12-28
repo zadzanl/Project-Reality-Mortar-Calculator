@@ -4,7 +4,10 @@ use eframe::egui::{
     pos2, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2,
 };
-use pr_core::{DirectLosCheck, FiringSolution, ObstacleCheck, TrajectoryPoint, WeaponCategory};
+use pr_core::{
+    CollisionKind, DirectLosCheck, FiringSolution, ObstacleCheck, TerrainCollision,
+    TrajectoryPoint, WeaponCategory,
+};
 
 use crate::app::CalcApp;
 use crate::contours::terrain_rgb;
@@ -44,7 +47,7 @@ impl Scale {
     ) -> Self {
         let heights = profile
             .iter()
-            .flat_map(|p| [p.ground_z, p.arc_z])
+            .flat_map(|p| [p.ground_z, p.ground_z + p.building_agl, p.arc_z])
             .chain(los.into_iter().flat_map(|l| [l.launcher_eye_z, l.target_eye_z]));
         let (mut low, mut high) = heights.filter(|z| z.is_finite()).fold(
             (f64::INFINITY, f64::NEG_INFINITY),
@@ -180,6 +183,54 @@ fn diamond(centre: Pos2, r: f32) -> Vec<Pos2> {
 fn fmt_meters(meters: f64) -> String {
     let rounded = meters.round();
     format!("{:.0}m", if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+/// Plot elevation for a collision marker (`X` and trajectory split).
+/// Side-wall strikes clamp `hit.z` into `[hit.ground_z, hit.surface_z]`.
+fn collision_plot_z(hit: TerrainCollision) -> f64 {
+    match hit.kind {
+        CollisionKind::Building => hit.z.clamp(hit.ground_z, hit.surface_z),
+        CollisionKind::Terrain => hit.ground_z,
+    }
+}
+
+/// Header status badge for all weapon categories in the 2D profile strip.
+fn header_status(
+    category: WeaponCategory,
+    collision: Option<TerrainCollision>,
+    los: Option<DirectLosCheck>,
+    colours: &Palette,
+) -> Option<(&'static str, Color32)> {
+    let guided = category == WeaponCategory::Atgm;
+    let emplacement = category == WeaponCategory::Emplacement;
+    if guided {
+        return Some(match collision {
+            Some(hit) if hit.kind == CollisionKind::Building => {
+                ("LOS BLOCKED · BLDG", colours.danger)
+            }
+            Some(_) => ("LOS BLOCKED", colours.danger),
+            None => ("LOS CLEAR", colours.friendly),
+        });
+    }
+    if let Some(hit) = collision {
+        return Some(match hit.kind {
+            CollisionKind::Building => ("BUILDING BLOCKED", colours.danger),
+            CollisionKind::Terrain => ("TERRAIN BLOCKED", colours.danger),
+        });
+    }
+    if emplacement {
+        return Some(if los.is_some_and(|l| l.exposed) {
+            ("LOS CLEAR · SNIPE", colours.friendly)
+        } else {
+            ("INDIRECT OVER CREST", colours.text)
+        });
+    }
+    let los = los?;
+    if los.exposed {
+        Some(("EXPOSED LOS", colours.danger))
+    } else {
+        Some(("DEFILADE", colours.friendly))
+    }
 }
 
 fn label(painter: &Painter, at: Pos2, anchor: Align2, text: String, colour: Color32) {
@@ -348,6 +399,45 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
         painter.add(Shape::line(ground.clone(), Stroke::new(1.5, colours.muted)));
     }
 
+    // Crisp stepped vertical-walled building silhouettes atop bare terrain.
+    let (bldg_fill, bldg_roof) = if view.dark {
+        (
+            Color32::from_rgba_unmultiplied(235, 165, 65, 140),
+            Color32::from_rgb(245, 190, 90),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(185, 105, 25, 145),
+            Color32::from_rgb(155, 80, 15),
+        )
+    };
+    for (idx, pt) in profile.iter().enumerate() {
+        if !pt.building_agl.is_finite() || pt.building_agl <= 0.0 {
+            continue;
+        }
+        let left_d = if idx == 0 {
+            pt.distance_m
+        } else {
+            0.5 * (profile[idx - 1].distance_m + pt.distance_m)
+        };
+        let right_d = if idx + 1 == profile.len() {
+            pt.distance_m
+        } else {
+            0.5 * (pt.distance_m + profile[idx + 1].distance_m)
+        };
+        let top_left = scale.at(left_d, pt.ground_z + pt.building_agl);
+        let bot_right = scale.at(right_d, pt.ground_z);
+        let x_max = bot_right.x.max(top_left.x + 1.5).min(plot_rect.right());
+        let bldg_rect = Rect::from_min_max(pos2(top_left.x, top_left.y), pos2(x_max, bot_right.y));
+        if bldg_rect.height() > 0.25 {
+            painter.rect_filled(bldg_rect, 0.0, bldg_fill);
+            painter.line_segment(
+                [bldg_rect.left_top(), bldg_rect.right_top()],
+                Stroke::new(1.25, bldg_roof),
+            );
+        }
+    }
+
     // Subtle straight dashed direct-LOS sightline (reverse-slope defilade check
     // for ballistic weapons; guided ATGMs draw the LOS beam as the primary line).
     if !guided {
@@ -386,7 +476,7 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
         let split = profile
             .partition_point(|p| p.distance_m <= hit.distance_m)
             .clamp(1, arc.len());
-        let impact = scale.at(hit.distance_m, hit.ground_z);
+        let impact = scale.at(hit.distance_m, collision_plot_z(hit));
         let mut live: Vec<Pos2> = arc[..split].to_vec();
         live.push(impact);
         painter.add(Shape::line(live, Stroke::new(2.0, colours.vector)));
@@ -435,7 +525,7 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
         );
     }
     if let Some(hit) = solution.collision {
-        let centre = scale.at(hit.distance_m, hit.ground_z);
+        let centre = scale.at(hit.distance_m, collision_plot_z(hit));
         let stroke = Stroke::new(2.5, colours.danger);
         for arm in [Vec2::new(6.0, 6.0), Vec2::new(6.0, -6.0)] {
             painter.line_segment([centre - arm, centre + arm], stroke);
@@ -462,12 +552,7 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
         format!("PEAK +{:.0} M", peak - shooter_z)
     };
     label(painter, rect.left_top(), Align2::LEFT_TOP, left_label, colours.muted);
-    if guided {
-        let (status, colour) = if solution.collision.is_some() {
-            ("LOS BLOCKED", colours.danger)
-        } else {
-            ("LOS CLEAR", colours.friendly)
-        };
+    if let Some((status, colour)) = header_status(category, solution.collision, los, colours) {
         label(
             painter,
             rect.center_top(),
@@ -475,39 +560,6 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
             status.to_owned(),
             colour,
         );
-    } else if emplacement {
-        let (status, colour) = if solution.collision.is_some() {
-            ("TERRAIN BLOCKED", colours.danger)
-        } else if los.is_some_and(|l| l.exposed) {
-            ("LOS CLEAR · SNIPE", colours.friendly)
-        } else {
-            ("INDIRECT OVER CREST", colours.text)
-        };
-        label(
-            painter,
-            rect.center_top(),
-            Align2::CENTER_TOP,
-            status.to_owned(),
-            colour,
-        );
-    } else if let Some(los) = los {
-        if los.exposed {
-            label(
-                painter,
-                rect.center_top(),
-                Align2::CENTER_TOP,
-                "EXPOSED LOS".to_owned(),
-                colours.danger,
-            );
-        } else if solution.collision.is_none() {
-            label(
-                painter,
-                rect.center_top(),
-                Align2::CENTER_TOP,
-                "DEFILADE".to_owned(),
-                colours.friendly,
-            );
-        }
     }
     label(
         painter,
@@ -534,14 +586,21 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
             let a_pos = scale.at(sample.distance_m, sample.arc_z);
             let g_col = terrain_color(sample.ground_z, view.elev_bounds).unwrap_or(colours.muted);
             painter.circle_filled(g_pos, 3.0, g_col);
+            if sample.building_agl > 0.0 {
+                let r_pos = scale.at(sample.distance_m, sample.ground_z + sample.building_agl);
+                painter.circle_filled(r_pos, 3.0, bldg_roof);
+            }
             painter.circle_filled(a_pos, 3.0, colours.vector);
 
-            let readout = format!(
+            let mut readout = format!(
                 "{} · GND {} · ARC {}",
                 fmt_meters(sample.distance_m),
                 fmt_meters(sample.ground_z),
                 fmt_meters(sample.arc_z),
             );
+            if sample.building_agl > 0.0 {
+                readout += &format!(" · BLDG +{:.1} M", sample.building_agl);
+            }
             let galley = painter.layout_no_wrap(readout, FontId::monospace(10.5), colours.text);
             let pad = Vec2::new(6.0, 3.0);
             let pill_size = galley.size() + pad * 2.0;
@@ -738,5 +797,70 @@ mod tests {
         assert!(scale.log_span.is_finite());
         assert!(scale.at(0.0, 0.0).x.is_finite());
         assert!(scale.at(0.0, 0.0).y.is_finite());
+    }
+
+    #[test]
+    fn scale_collision_plot_z_and_headers_handle_buildings() {
+        let profile = [
+            TrajectoryPoint {
+                distance_m: 0.0,
+                ground_z: 10.0,
+                arc_z: 15.0,
+                building_agl: 0.0,
+            },
+            TrajectoryPoint {
+                distance_m: 100.0,
+                ground_z: 10.0,
+                arc_z: 20.0,
+                building_agl: 45.0,
+            },
+        ];
+        let scale = Scale::around(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            &profile,
+            None,
+            ProfileScale::ShiftedLog,
+        );
+        assert!(scale.high >= 58.0, "high={}", scale.high);
+
+        // Nearest-bin building_agl prevents linear height smearing in hover readout.
+        assert_eq!(sample_at_distance(&profile, 20.0).unwrap().building_agl, 0.0);
+        assert_eq!(sample_at_distance(&profile, 80.0).unwrap().building_agl, 45.0);
+
+        // Side-wall strike plots at hit.z clamped to [ground_z, surface_z]; terrain plots at ground_z.
+        let wall_hit = TerrainCollision {
+            distance_m: 50.0,
+            x: 50.0,
+            y: 0.0,
+            z: 22.0,
+            ground_z: 10.0,
+            surface_z: 40.0,
+            kind: CollisionKind::Building,
+        };
+        assert_eq!(collision_plot_z(wall_hit), 22.0);
+        let below_ground_wall = TerrainCollision { z: 5.0, ..wall_hit };
+        assert_eq!(collision_plot_z(below_ground_wall), 10.0);
+        let terrain_hit = TerrainCollision {
+            kind: CollisionKind::Terrain,
+            surface_z: 10.0,
+            ..wall_hit
+        };
+        assert_eq!(collision_plot_z(terrain_hit), 10.0);
+
+        // All weapon categories surface BUILDING BLOCKED / LOS BLOCKED · BLDG.
+        let colours = theme::palette(true);
+        for cat in [
+            WeaponCategory::Mortar,
+            WeaponCategory::Grenadier,
+            WeaponCategory::Vehicle,
+            WeaponCategory::Rocket,
+            WeaponCategory::Emplacement,
+        ] {
+            let (text, _) = header_status(cat, Some(wall_hit), None, colours).expect("status");
+            assert_eq!(text, "BUILDING BLOCKED");
+        }
+        let (guided_text, _) =
+            header_status(WeaponCategory::Atgm, Some(wall_hit), None, colours).expect("guided");
+        assert_eq!(guided_text, "LOS BLOCKED · BLDG");
     }
 }
