@@ -19,7 +19,7 @@
 - **Exact PR ballistics:** closed-form linear drag (`k = drag / (32 * mass)`), Refractor 2 30 Hz powered-missile integration (`acceleration`, `maxSpeed`, `ForceObject` perpendicular gravity), 16-bit bilinear heightmap sampling with a mortar gravity toggle (`14.86` legacy default or `14.73` game table), terrain obstruction and LOS raycasts, vehicle slope compensation, and a reverse-solved **Fire From** parking ring.
 - **Map data bundled in-binary:** 82 maps / 727 layers of Dome of Death polygons, layer weapon checks, and 1,596 static & nested ship/ATC emplacement pins with 1-click snapping, ammo/mount switching (`HE`/`AP`, `FRAG`/`HEAT`, `SAM`/`CIWS`), and traverse-cone warnings.
 - **Mission tools:** multi-target missions (`T1..T12`) with barrage/sheaf patterns, spotter corrections, dispersion ellipse + splash ring, a colored 2D elevation profile, a live `FIRED` countdown timer, and 4 procedural in-game sights (`dial.rs`).
-- **Offline-first:** all 84 PR 1.9 maps pack into `92.75 MiB` of `.prmap` archives (WebP minimap + lossless `u16` heightmap). The only network call is the optional **PRSPY `LIVE`** server browser.
+- **Offline-first:** all 84 PR 1.9 maps pack into `92.75 MiB` of `.prmap` archives (WebP minimap + lossless `u16` heightmap), with optional `1 m` `.prdsm` building-height sidecars (`~+3.75 MiB` across 84 maps) powering stepped 2D profile silhouettes, the `BLDG` (`B`) map overlay, `ROOF +X.X M` / `SET ROOF` hints, and `BUILDING BLOCKED` flight-arc/LOS checks. The only network call is the optional **PRSPY `LIVE`** server browser.
 - **Desktop & mobile layouts:** full desktop view plus `--compact` overlay, and a `< 720 pt` mobile layout with `CONTROLS`, `KEYPAD`, `OFFSET`, and `DISPLAY` tabs.
 
 ## Downloads
@@ -52,7 +52,7 @@ RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
 cd android && ./gradlew --no-daemon assembleRelease
 ```
 
-Optional CLI flags for `pr-mortar`: `--map <NAME>`, `--layer <ID>`, `--weapon <ID>`, `--launcher <GRID>`, `--target <GRID>` (repeatable), `--size <WxH>`, `--compact`, `--park-ring`, and `--snap <INDEX>`. Building with `--features shots` adds `--screenshot <PATH>`.
+Optional CLI flags for `pr-mortar`: `--map <NAME>`, `--layer <ID>`, `--weapon <ID>`, `--launcher <GRID>`, `--target <GRID>` (repeatable), `--size <WxH>`, `--compact`, `--park-ring`, `--buildings`, and `--snap <INDEX>`. Building with `--features shots` adds `--screenshot <PATH>`.
 
 To sign Android releases, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (or `ANDROID_KEYSTORE_BASE64` plus the three password/alias secrets in GitHub Actions).
 
@@ -68,11 +68,11 @@ cargo ndk -t arm64-v8a -P 24 clippy --locked -p pr-android -- -D warnings
 ## Layout
 
 ```text
-crates/pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, raycasts
-crates/pr-assets/      # .prmap codec, manifest.json, MapProvider impls
+crates/pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, 1 m DSM & DDA raycasts
+crates/pr-assets/      # .prmap & .prdsm codecs, manifest.json, MapProvider impls
 crates/pr-app/         # Shared egui/eframe UI (Desktop, Mobile, WASM)
 crates/pr-android/     # Android NativeActivity cdylib + AssetManager provider
-tools/pack-maps/       # Packs extracted maps into *.prmap and extracts dod_layers.bin
+tools/pack-maps/       # Packs extracted maps into *.prmap, extracts *.prdsm DSMs & dod_layers.bin
 tools/extract-game-data/ # Extracts data/weapons.toml & data/maps.toml from PR:BF2
 data/                  # weapons.toml, maps.toml, dod_layers.bin
 packaging/             # Windows (.iss/.wxs) and Linux (.desktop/nfpm/AppRun) installer configs

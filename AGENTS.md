@@ -47,12 +47,12 @@ Do not change these unless the user asks for a verified game-version update:
 
 ```text
 crates/
-  pr-core/      # Pure Rust ballistics, PR grid, 16-bit heightmap, terrain raycast, DOD math
-  pr-assets/    # .prmap codec, PRDOD loader, manifest.json, MapProvider impls
+  pr-core/      # Pure Rust ballistics, PR grid, 16-bit heightmap, 1 m DSM grid, terrain+DSM raycast, DOD math
+  pr-assets/    # .prmap & .prdsm codecs, PRDOD loader, manifest.json, MapProvider impls
   pr-app/       # Shared egui/eframe UI (Desktop + Mobile + WASM), bin: pr-mortar
   pr-android/   # Android NativeActivity cdylib (libpr_mortar.so) + AssetManager
 tools/
-  pack-maps/         # Workspace CLI: maps -> packed_maps/*.prmap + manifest.json, and --extract-dod
+  pack-maps/         # Workspace CLI: maps -> packed_maps/*.prmap + manifest.json, --extract-dod, --extract-dsm
   extract-game-data/ # Python stdlib extractor: PR:BF2 install -> data/weapons.toml & data/maps.toml
 data/           # weapons.toml, maps.toml, dod_layers.bin
 web/            # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
@@ -100,6 +100,11 @@ cargo run --release -p pack-maps -- --input <extracted_maps_dir> --out packed_ma
 
 # 3. Extract data/dod_layers.bin (DOD zones + static emplacement pins)
 cargo run --release -p pack-maps -- --extract-dod --game "<PR_BF2_DIR>" --out data/dod_layers.bin
+
+# 4. Extract optional 1 m building-height sidecars (packed_maps/*.prdsm) and refresh manifest.json `dsm_bytes`
+cargo run --release -p pack-maps -- --extract-dsm --game "<PR_BF2_DIR>" --out packed_maps
 ```
+
+`.prdsm` sidecars (`PRDSM\x01\0\0`, 20 B LE header + raw-deflated sparse `32x32` `u8 @ 0.5 m` tiles for `>= 1.5 m` AGL man-made `col2`/`col0` structures) are optional per-map companions that keep `.prmap` v1 and `MANIFEST_VERSION = 1` backwards-compatible. Bare `Heightmap` (`ActiveMap.ground`) is never mutated with DSM heights.
 
 Keep extraction (`tools/extract-game-data/`) and packing (`tools/pack-maps/`) separate.
