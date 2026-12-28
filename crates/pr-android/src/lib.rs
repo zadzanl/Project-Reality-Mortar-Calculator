@@ -19,7 +19,7 @@ mod android_impl {
     use eframe::egui::Ui;
     use pr_app::app::{CalcApp, SafeInsets, StartError};
     use pr_app::cli::Args;
-    use pr_assets::{MapManifest, MapProvider, PackCallback};
+    use pr_assets::{DsmCallback, MapManifest, MapProvider, PackCallback};
 
     /// Physical-pixel safe-area insets pushed from `MainActivity.java`.
     static INSET_TOP_PX: AtomicI32 = AtomicI32::new(0);
@@ -117,23 +117,46 @@ mod android_impl {
         }
     }
 
-    fn read_asset_bytes(app: &AndroidApp, rel_path: &str) -> Result<Vec<u8>, String> {
+    fn read_asset_bytes_capped(
+        app: &AndroidApp,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
         let c_path = CString::new(rel_path).map_err(|e| format!("invalid asset path: {e}"))?;
         let manager = app.asset_manager();
-        let mut asset = manager
-            .open(&c_path)
-            .ok_or_else(|| format!("APK asset not found: {rel_path}"))?;
+        let Some(asset) = manager.open(&c_path) else {
+            return Ok(None);
+        };
         let mut bytes = Vec::new();
         asset
+            .take((max_bytes as u64).saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| format!("read APK asset {rel_path}: {e}"))?;
-        Ok(bytes)
+        if bytes.len() > max_bytes {
+            return Err(format!(
+                "APK asset {rel_path} exceeded {max_bytes}-byte limit"
+            ));
+        }
+        Ok(Some(bytes))
     }
 
-    /// Reads an asset from `assets/packed_maps/<file>` or `assets/<file>`.
-    fn read_bundled_asset(app: &AndroidApp, filename: &str) -> Result<Vec<u8>, String> {
+    /// Reads an optional asset from `assets/packed_maps/<file>` or `assets/<file>`.
+    fn read_bundled_asset_capped(
+        app: &AndroidApp,
+        filename: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
         let nested = format!("packed_maps/{filename}");
-        read_asset_bytes(app, &nested).or_else(|_| read_asset_bytes(app, filename))
+        if let Some(bytes) = read_asset_bytes_capped(app, &nested, max_bytes)? {
+            return Ok(Some(bytes));
+        }
+        read_asset_bytes_capped(app, filename, max_bytes)
+    }
+
+    /// Reads a required asset from `assets/packed_maps/<file>` or `assets/<file>`.
+    fn read_bundled_asset(app: &AndroidApp, filename: &str) -> Result<Vec<u8>, String> {
+        read_bundled_asset_capped(app, filename, pr_assets::MAX_PACK_BYTES)?
+            .ok_or_else(|| format!("APK asset not found: {filename}"))
     }
 
     fn list_prmap_stems(dir: &Path, out: &mut BTreeSet<String>) {
@@ -185,6 +208,36 @@ mod android_impl {
                     }
                 }
                 let result = read_bundled_asset(&app, &filename);
+                on_done(result);
+            });
+        }
+
+        fn load_dsm(&self, name: &str, on_done: DsmCallback) {
+            if !pr_assets::is_valid_map_id(name) {
+                on_done(Err(format!("invalid map id '{name}'")));
+                return;
+            }
+            let app = self.app.clone();
+            let dirs = self.storage_dirs.clone();
+            let filename = format!("{name}.prdsm");
+            thread::spawn(move || {
+                for dir in &dirs {
+                    let candidate = dir.join(&filename);
+                    if candidate.is_file() {
+                        let result = pr_assets::read_file_capped(
+                            &candidate,
+                            pr_assets::MAX_DSM_PACK_BYTES,
+                        )
+                        .map(Some);
+                        on_done(result);
+                        return;
+                    }
+                }
+                let result = read_bundled_asset_capped(
+                    &app,
+                    &filename,
+                    pr_assets::MAX_DSM_PACK_BYTES,
+                );
                 on_done(result);
             });
         }

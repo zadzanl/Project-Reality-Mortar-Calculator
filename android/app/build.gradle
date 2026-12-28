@@ -22,10 +22,10 @@ android {
         }
     }
 
-    // `.prmap` files already contain WebP + deflate data; storing them
+    // `.prmap` and `.prdsm` files are already compressed; storing them
     // uncompressed avoids double-compression overhead during AssetManager reads.
     androidResources {
-        noCompress += ["prmap"]
+        noCompress += ["prmap", "prdsm"]
     }
 
     // Store native `.so` uncompressed and 16 KB aligned for Android 15+ devices.
