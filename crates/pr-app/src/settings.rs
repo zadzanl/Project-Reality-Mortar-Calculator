@@ -7,6 +7,16 @@ use crate::fire::MortarGravity;
 
 pub const STORAGE_KEY: &str = "pr-mortar-settings";
 
+/// Vertical mapping used by the elevation profile's Y axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProfileScale {
+    /// Compresses high arcs while keeping low-relief terrain readable.
+    #[default]
+    ShiftedLog,
+    /// Uses equal screen distance for equal metres of elevation.
+    Linear,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -40,6 +50,7 @@ pub struct Settings {
     pub park_ring_use_zero: bool,
     pub dispersion: bool,
     pub profile: bool,
+    pub profile_scale: ProfileScale,
     pub sight_preview: bool,
     /// Fetch PRSPY once on startup and load the top populated English server
     /// (only when no CLI `--map` or pins are present).
@@ -71,6 +82,7 @@ impl Default for Settings {
             park_ring_use_zero: false,
             dispersion: true,
             profile: true,
+            profile_scale: ProfileScale::default(),
             sight_preview: true,
             auto_sync_prspy: false,
             always_on_top: false,

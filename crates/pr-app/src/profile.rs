@@ -9,6 +9,7 @@ use pr_core::{DirectLosCheck, FiringSolution, ObstacleCheck, TrajectoryPoint, We
 use crate::app::CalcApp;
 use crate::contours::terrain_rgb;
 use crate::fire::Shot;
+use crate::settings::ProfileScale;
 use crate::theme::{self, Palette};
 
 struct ProfileView<'a> {
@@ -20,6 +21,7 @@ struct ProfileView<'a> {
     water_level: Option<f64>,
     hover_pos: Option<Pos2>,
     dark: bool,
+    scale: ProfileScale,
     colours: &'a Palette,
 }
 
@@ -29,11 +31,17 @@ struct Scale {
     distance: f64,
     low: f64,
     high: f64,
+    mode: ProfileScale,
     log_span: f64,
 }
 
 impl Scale {
-    fn around(rect: Rect, profile: &[TrajectoryPoint], los: Option<DirectLosCheck>) -> Self {
+    fn around(
+        rect: Rect,
+        profile: &[TrajectoryPoint],
+        los: Option<DirectLosCheck>,
+        mode: ProfileScale,
+    ) -> Self {
         let heights = profile
             .iter()
             .flat_map(|p| [p.ground_z, p.arc_z])
@@ -54,6 +62,7 @@ impl Scale {
             distance: profile.last().map_or(1.0, |p| p.distance_m).max(1.0),
             low,
             high,
+            mode,
             log_span,
         }
     }
@@ -68,17 +77,30 @@ impl Scale {
     }
 
     fn normalized_height(&self, height: f64) -> f64 {
-        if !height.is_finite() || !self.log_span.is_finite() || self.log_span <= 0.0 {
+        let span = self.high - self.low;
+        if !height.is_finite() || !span.is_finite() || span <= 0.0 {
             return 0.0;
         }
-        ((height - self.low).max(0.0).ln_1p() / self.log_span).clamp(0.0, 1.0)
+        let relative = (height - self.low).max(0.0);
+        let fraction = match self.mode {
+            ProfileScale::Linear => relative / span,
+            ProfileScale::ShiftedLog if self.log_span.is_finite() && self.log_span > 0.0 => {
+                relative.ln_1p() / self.log_span
+            }
+            ProfileScale::ShiftedLog => return 0.0,
+        };
+        fraction.clamp(0.0, 1.0)
     }
 
     fn height_at_fraction(&self, fraction: f64) -> f64 {
-        if !self.log_span.is_finite() || self.log_span <= 0.0 {
-            return self.low;
+        let fraction = fraction.clamp(0.0, 1.0);
+        match self.mode {
+            ProfileScale::Linear => self.low + fraction * (self.high - self.low),
+            ProfileScale::ShiftedLog if self.log_span.is_finite() && self.log_span > 0.0 => {
+                self.low + (fraction * self.log_span).exp_m1()
+            }
+            ProfileScale::ShiftedLog => self.low,
         }
-        self.low + (fraction.clamp(0.0, 1.0) * self.log_span).exp_m1()
     }
 }
 
@@ -215,7 +237,12 @@ fn draw(painter: &Painter, rect: Rect, view: &ProfileView<'_>) {
     if plot_rect.width() < 2.0 || plot_rect.height() < 2.0 {
         return;
     }
-    let scale = Scale::around(plot_rect, profile, (!guided).then_some(los).flatten());
+    let scale = Scale::around(
+        plot_rect,
+        profile,
+        (!guided).then_some(los).flatten(),
+        view.scale,
+    );
 
     // Subtle horizontal altitude gridlines and Y-axis altitude labels.
     let grid_stroke = Stroke::new(1.0, colours.hairline.gamma_multiply(0.55));
@@ -563,6 +590,7 @@ impl CalcApp {
                     water_level,
                     hover_pos: response.hover_pos(),
                     dark: self.settings.dark,
+                    scale: self.settings.profile_scale,
                     colours,
                 };
                 draw(&painter, rect.shrink(8.0), &view);
@@ -630,7 +658,12 @@ mod tests {
             ground_z: -10.0,
             arc_z: 90.0,
         }];
-        let scale = Scale::around(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), &profile, None);
+        let scale = Scale::around(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            &profile,
+            None,
+            ProfileScale::ShiftedLog,
+        );
         assert!((scale.normalized_height(scale.low) - 0.0).abs() < 1e-12);
         assert!((scale.normalized_height(scale.high) - 1.0).abs() < 1e-12);
         assert!(scale.normalized_height(-5.0) < scale.normalized_height(0.0));
@@ -644,11 +677,38 @@ mod tests {
             ground_z: -10.0,
             arc_z: 90.0,
         }];
-        let scale = Scale::around(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), &profile, None);
+        let scale = Scale::around(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            &profile,
+            None,
+            ProfileScale::ShiftedLog,
+        );
         for height in [-10.0, 0.0, 42.5, 90.0] {
             let restored = scale.height_at_fraction(scale.normalized_height(height));
             assert!((restored - height).abs() < 1e-9, "{height} -> {restored}");
         }
+    }
+
+    #[test]
+    fn linear_scale_uses_equal_elevation_intervals() {
+        let profile = [TrajectoryPoint {
+            distance_m: 100.0,
+            ground_z: 0.0,
+            arc_z: 100.0,
+        }];
+        let scale = Scale::around(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            &profile,
+            None,
+            ProfileScale::Linear,
+        );
+
+        let quarter = scale.low + 0.25 * (scale.high - scale.low);
+        let midpoint = scale.low + 0.5 * (scale.high - scale.low);
+        let three_quarters = scale.low + 0.75 * (scale.high - scale.low);
+        assert!((scale.normalized_height(quarter) - 0.25).abs() < 1e-12);
+        assert!((scale.normalized_height(midpoint) - 0.5).abs() < 1e-12);
+        assert!((scale.height_at_fraction(0.75) - three_quarters).abs() < 1e-12);
     }
 
     #[test]
@@ -658,7 +718,12 @@ mod tests {
             ground_z: f64::NAN,
             arc_z: f64::INFINITY,
         }];
-        let scale = Scale::around(Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)), &profile, None);
+        let scale = Scale::around(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            &profile,
+            None,
+            ProfileScale::ShiftedLog,
+        );
         assert!(scale.low.is_finite());
         assert!(scale.high.is_finite());
         assert!(scale.log_span.is_finite());

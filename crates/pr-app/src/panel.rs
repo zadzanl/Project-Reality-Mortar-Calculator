@@ -2291,6 +2291,7 @@ impl CalcApp {
     }
 
     fn options(&mut self, ui: &mut Ui) {
+        let colours = theme::palette(self.settings.dark);
         CollapsingHeader::new(
             RichText::new("DISPLAY")
                 .family(semibold_family())
@@ -2304,6 +2305,31 @@ impl CalcApp {
             ui.checkbox(&mut self.settings.rings, "Range rings");
             ui.checkbox(&mut self.settings.dispersion, "Dispersion ellipse");
             ui.checkbox(&mut self.settings.profile, "Elevation profile (wide)");
+            ui.horizontal(|ui| {
+                ui.label("Profile Y-axis");
+                if ui
+                    .add(theme::tile(
+                        self.settings.profile_scale == crate::settings::ProfileScale::ShiftedLog,
+                        "LOG",
+                        colours,
+                        vec2(54.0, 24.0),
+                    ))
+                    .clicked()
+                {
+                    self.settings.profile_scale = crate::settings::ProfileScale::ShiftedLog;
+                }
+                if ui
+                    .add(theme::tile(
+                        self.settings.profile_scale == crate::settings::ProfileScale::Linear,
+                        "LINEAR",
+                        colours,
+                        vec2(64.0, 24.0),
+                    ))
+                    .clicked()
+                {
+                    self.settings.profile_scale = crate::settings::ProfileScale::Linear;
+                }
+            });
             ui.checkbox(&mut self.settings.sight_preview, "Sight preview");
             ui.checkbox(
                 &mut self.settings.auto_sync_prspy,
@@ -2322,7 +2348,6 @@ impl CalcApp {
                 self.send_window_level(ui.ctx());
             }
         });
-        let colours = theme::palette(self.settings.dark);
         ui.horizontal(|ui| {
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             if ui
