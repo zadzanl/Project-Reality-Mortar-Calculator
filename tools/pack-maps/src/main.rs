@@ -295,11 +295,16 @@ fn write_manifest(out: &Path, catalog: &MapCatalog) -> Result<usize> {
         let path = out.join(format!("{id}.prmap"));
         if let Ok(meta) = fs::metadata(&path) {
             if meta.is_file() {
+                let dsm_bytes = fs::metadata(out.join(format!("{id}.prdsm")))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len());
                 entries.push(MapManifestEntry {
                     id: id.clone(),
                     name: pretty_map_name(id),
                     size: info.size.round() as u32,
                     bytes: meta.len(),
+                    dsm_bytes,
                 });
             }
         }

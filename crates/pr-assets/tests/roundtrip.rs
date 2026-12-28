@@ -145,12 +145,14 @@ fn manifest_roundtrips_and_sorts_entries() {
             name: "Muttrah City 2".into(),
             size: 2048,
             bytes: 1_234_567,
+            dsm_bytes: Some(42_000),
         },
         MapManifestEntry {
             id: "al_basrah_2".into(),
             name: "Al Basrah 2".into(),
             size: 2048,
             bytes: 987_654,
+            dsm_bytes: None,
         },
     ]);
     assert_eq!(manifest.map_ids(), vec!["al_basrah_2", "muttrah_city_2"]);
@@ -489,4 +491,215 @@ fn decode_rejects_oversized_image_len_and_manifest_rejects_duplicates() {
     assert_eq!(list, vec!["valid_map".to_owned()]);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = MAX_PACK_BYTES;
+}
+
+#[test]
+fn dsm_roundtrip_empty_and_dense_and_security_bounds() {
+    use miniz_oxide::deflate::compress_to_vec;
+    use pr_assets::{decode_dsm, encode_dsm, DSM_MAGIC, MAX_DSM_PACK_BYTES};
+    use pr_core::{DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM};
+
+    // 1. Empty DSM (tile_count == 0) roundtrips cleanly and handles both empty and deflated-empty bodies.
+    let empty = DsmGrid::new(2048, 1.0, 0.5, Vec::new()).expect("empty dsm");
+    let empty_bytes = encode_dsm(&empty).expect("encode empty");
+    assert_eq!(empty_bytes.len(), 20);
+    assert_eq!(decode_dsm(&empty_bytes).expect("decode empty"), empty);
+
+    let mut empty_deflated = empty_bytes.clone();
+    let deflated_zero = compress_to_vec(&[], 9);
+    empty_deflated[16..20].copy_from_slice(&(deflated_zero.len() as u32).to_le_bytes());
+    empty_deflated.extend_from_slice(&deflated_zero);
+    assert_eq!(decode_dsm(&empty_deflated).expect("decode deflated empty"), empty);
+
+    // 2. Non-empty sparse DSM roundtrips losslessly.
+    let mut h0 = Box::new([0u8; DSM_TILE_CELLS]);
+    h0[2 * DSM_TILE_DIM + 3] = 24; // 12.0 m
+    let mut h1 = Box::new([0u8; DSM_TILE_CELLS]);
+    h1[31 * DSM_TILE_DIM + 31] = 255; // 127.5 m
+    let grid = DsmGrid::new(
+        64,
+        1.0,
+        0.5,
+        vec![
+            DsmTile { tx: 0, ty: 0, heights: h0 },
+            DsmTile { tx: 1, ty: 1, heights: h1 },
+        ],
+    )
+    .expect("valid dsm");
+    let encoded = encode_dsm(&grid).expect("encode dsm");
+    let decoded = decode_dsm(&encoded).expect("decode dsm");
+    assert_eq!(decoded, grid);
+    assert_eq!(decoded.height_agl_at(3.5, 2.5), 12.0);
+    assert_eq!(decoded.height_agl_at(63.5, 63.5), 127.5);
+
+    // 3. Bad magic, truncated header, truncated body, trailing bytes.
+    assert!(matches!(decode_dsm(b"NOTDSM\x01\0"), Err(PackError::NotAPack)));
+    assert!(matches!(decode_dsm(&encoded[..12]), Err(PackError::Truncated)));
+    assert!(matches!(
+        decode_dsm(&encoded[..encoded.len() - 1]),
+        Err(PackError::Truncated)
+    ));
+    let mut trailing = encoded.clone();
+    trailing.push(0xFF);
+    assert!(matches!(decode_dsm(&trailing), Err(PackError::Corrupt(_))));
+
+    // 4. Oversized input > MAX_DSM_PACK_BYTES rejected immediately.
+    let mut huge = vec![0u8; MAX_DSM_PACK_BYTES + 1];
+    huge[..8].copy_from_slice(DSM_MAGIC);
+    assert!(matches!(decode_dsm(&huge), Err(PackError::Corrupt(_))));
+
+    // 5. Non-zero flags, zero grid_size, grid_size > 4096, zero cell/step rejected.
+    let mut bad_flags = encoded.clone();
+    bad_flags[14] = 1;
+    assert!(matches!(decode_dsm(&bad_flags), Err(PackError::Corrupt(_))));
+
+    let mut zero_grid = encoded.clone();
+    zero_grid[8..10].copy_from_slice(&0u16.to_le_bytes());
+    assert!(matches!(decode_dsm(&zero_grid), Err(PackError::Corrupt(_))));
+
+    let mut big_grid = encoded.clone();
+    big_grid[8..10].copy_from_slice(&4097u16.to_le_bytes());
+    assert!(matches!(decode_dsm(&big_grid), Err(PackError::Corrupt(_))));
+
+    let mut zero_cell = encoded.clone();
+    zero_cell[10] = 0;
+    assert!(matches!(decode_dsm(&zero_cell), Err(PackError::Corrupt(_))));
+
+    let mut zero_step = encoded.clone();
+    zero_step[11] = 0;
+    assert!(matches!(decode_dsm(&zero_step), Err(PackError::Corrupt(_))));
+
+    // Helper to build a raw `.prdsm` with custom decompressed payload.
+    let build_raw = |grid_size: u16, tile_count: u16, raw_payload: &[u8]| {
+        let comp = compress_to_vec(raw_payload, 9);
+        let mut out = Vec::new();
+        out.extend_from_slice(DSM_MAGIC);
+        out.extend_from_slice(&grid_size.to_le_bytes());
+        out.push(10);
+        out.push(50);
+        out.extend_from_slice(&tile_count.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        out.extend_from_slice(&comp);
+        out
+    };
+
+    // 6. Truncated deflate payload (decompressed.len() < expected) rejected.
+    let short_payload = build_raw(64, 1, &[0u8; 500]);
+    assert!(matches!(decode_dsm(&short_payload), Err(PackError::Corrupt(_))));
+
+    // 7. Out-of-bounds, duplicate, and unsorted tiles rejected.
+    let mut oob_raw = vec![0u8; 1028];
+    oob_raw[0..2].copy_from_slice(&0u16.to_le_bytes()); // ty = 0
+    oob_raw[2..4].copy_from_slice(&2u16.to_le_bytes()); // tx = 2 (max is 1 for grid_size=64)
+    assert!(matches!(decode_dsm(&build_raw(64, 1, &oob_raw)), Err(PackError::Corrupt(_))));
+
+    let dup_raw = vec![0u8; 2 * 1028];
+    // both tiles at (ty=0, tx=0)
+    assert!(matches!(decode_dsm(&build_raw(64, 2, &dup_raw)), Err(PackError::Corrupt(_))));
+
+    let mut unsorted_raw = vec![0u8; 2 * 1028];
+    unsorted_raw[0..2].copy_from_slice(&1u16.to_le_bytes()); // tile 0: ty=1, tx=0
+    unsorted_raw[2..4].copy_from_slice(&0u16.to_le_bytes());
+    unsorted_raw[4..6].copy_from_slice(&0u16.to_le_bytes()); // tile 1: ty=0, tx=1
+    unsorted_raw[6..8].copy_from_slice(&1u16.to_le_bytes());
+    assert!(matches!(
+        decode_dsm(&build_raw(64, 2, &unsorted_raw)),
+        Err(PackError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn legacy_manifest_without_dsm_bytes_and_provider_dsm_security() {
+    use pr_assets::{
+        encode_dsm, DirMapProvider, MapManifest, MapProvider, MemoryMapProvider, MAX_DSM_PACK_BYTES,
+    };
+    use pr_core::DsmGrid;
+    use std::sync::mpsc::channel;
+
+    // 1. Legacy v1 manifest without `dsm_bytes` still parses cleanly and omits `None` on re-serialize.
+    let legacy_json = r#"{
+        "version": 1,
+        "maps": [
+            { "id": "muttrah_city_2", "name": "Muttrah City 2", "size": 2048, "bytes": 123456 }
+        ]
+    }"#;
+    let parsed = MapManifest::from_json(legacy_json).expect("legacy manifest");
+    assert_eq!(parsed.maps[0].dsm_bytes, None);
+    let reserialized = parsed.to_json_pretty().expect("serialize");
+    assert!(!reserialized.contains("dsm_bytes"));
+
+    // 2. MemoryMapProvider::load_dsm returns inserted DSM, Ok(None) when missing, Err on invalid ID.
+    let dsm_a = encode_dsm(&DsmGrid::new(64, 1.0, 0.5, vec![]).unwrap()).unwrap();
+    let mut mem = MemoryMapProvider::default();
+    mem.insert_dsm("muttrah_city_2", dsm_a.clone());
+
+    let (tx, rx) = channel();
+    mem.load_dsm("muttrah_city_2", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), Some(dsm_a.clone()));
+
+    let (tx, rx) = channel();
+    mem.load_dsm("adak", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), None);
+
+    for bad in ["../x", "a/b", "a\0b"] {
+        let (tx, rx) = channel();
+        mem.load_dsm(bad, Box::new(move |r| { let _ = tx.send(r); }));
+        assert!(rx.recv().unwrap().is_err(), "expected Err for {bad:?}");
+    }
+
+    // 3. DirMapProvider::load_dsm traversal rejection, layered precedence, missing Ok(None), oversized Err.
+    let base = std::env::temp_dir().join(format!("pr_dsm_base_{}", std::process::id()));
+    let over = std::env::temp_dir().join(format!("pr_dsm_over_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&over);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&over).unwrap();
+
+    let dsm_b = encode_dsm(&DsmGrid::new(128, 1.0, 0.5, vec![]).unwrap()).unwrap();
+    std::fs::write(base.join("muttrah_city_2.prdsm"), &dsm_a).unwrap();
+    std::fs::write(over.join("muttrah_city_2.prdsm"), &dsm_b).unwrap();
+    std::fs::write(base.join("adak.prdsm"), &dsm_a).unwrap();
+
+    // Create an oversized > MAX_DSM_PACK_BYTES sparse/regular file to test size rejection.
+    let oversized_path = base.join("huge_map.prdsm");
+    {
+        let f = std::fs::File::create(&oversized_path).unwrap();
+        f.set_len((MAX_DSM_PACK_BYTES + 1) as u64).unwrap();
+    }
+
+    let layered = DirMapProvider::from_dirs(vec![over.clone(), base.clone()]).expect("layered");
+
+    // Traversal IDs must return Err (never Ok(None)).
+    for bad in ["../x", "a/b", "a\0b"] {
+        assert!(layered.read_dsm_sync(bad).is_err(), "sync {bad:?}");
+        let (tx, rx) = channel();
+        layered.load_dsm(bad, Box::new(move |r| { let _ = tx.send(r); }));
+        assert!(rx.recv().unwrap().is_err(), "async {bad:?}");
+    }
+
+    // Layered override precedence: `over` wins over `base` for muttrah_city_2, `base` serves adak.
+    assert_eq!(layered.read_dsm_sync("muttrah_city_2").unwrap(), Some(dsm_b.clone()));
+    let (tx, rx) = channel();
+    layered.load_dsm("muttrah_city_2", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), Some(dsm_b));
+
+    let (tx, rx) = channel();
+    layered.load_dsm("adak", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), Some(dsm_a));
+
+    // Missing sidecar -> Ok(None).
+    assert_eq!(layered.read_dsm_sync("gaza_2").unwrap(), None);
+    let (tx, rx) = channel();
+    layered.load_dsm("gaza_2", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), None);
+
+    // Oversized sidecar -> Err.
+    assert!(layered.read_dsm_sync("huge_map").is_err());
+    let (tx, rx) = channel();
+    layered.load_dsm("huge_map", Box::new(move |r| { let _ = tx.send(r); }));
+    assert!(rx.recv().unwrap().is_err());
+
+    let _ = std::fs::remove_dir_all(&over);
+    let _ = std::fs::remove_dir_all(&base);
 }

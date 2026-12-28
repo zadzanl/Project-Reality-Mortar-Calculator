@@ -48,6 +48,9 @@ pub fn read_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String
 /// Callback receiving raw `.prmap` bytes (or a human-readable error).
 pub type PackCallback = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
 
+/// Callback receiving optional raw `.prdsm` bytes (`Ok(None)` when absent).
+pub type DsmCallback = Box<dyn FnOnce(Result<Option<Vec<u8>>, String>) + Send>;
+
 /// Source of `.prmap` map packs for any platform (desktop, Android, WASM).
 pub trait MapProvider: Send + Sync {
     /// Available map IDs (matching `data/maps.toml` keys), sorted.
@@ -59,24 +62,44 @@ pub trait MapProvider: Send + Sync {
     /// background thread on native, or `spawn_local(fetch)` on `wasm32`).
     fn load_pack(&self, name: &str, on_done: PackCallback);
 
+    /// Load optional raw `.prdsm` building-height sidecar bytes for `name`.
+    ///
+    /// Returns `Ok(None)` when the map has no `.prdsm` sidecar, or `Err` on
+    /// invalid map IDs or I/O / size-limit errors.
+    fn load_dsm(&self, name: &str, on_done: DsmCallback) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        on_done(Ok(None));
+    }
+
     /// Short description of where maps come from (shown in diagnostics).
     fn describe(&self) -> String;
 }
 
-/// In-memory provider backed by preloaded `.prmap` byte slices.
+/// In-memory provider backed by preloaded `.prmap` and optional `.prdsm` byte slices.
 /// Works identically on native, Android, and `wasm32` (and in headless tests).
 #[derive(Debug, Default, Clone)]
 pub struct MemoryMapProvider {
     packs: BTreeMap<String, Vec<u8>>,
+    dsms: BTreeMap<String, Vec<u8>>,
 }
 
 impl MemoryMapProvider {
     pub fn new(packs: BTreeMap<String, Vec<u8>>) -> Self {
-        Self { packs }
+        Self {
+            packs,
+            dsms: BTreeMap::new(),
+        }
     }
 
     pub fn insert(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
         self.packs.insert(name.into(), bytes);
+    }
+
+    pub fn insert_dsm(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
+        self.dsms.insert(name.into(), bytes);
     }
 }
 
@@ -92,6 +115,14 @@ impl MapProvider for MemoryMapProvider {
             .cloned()
             .ok_or_else(|| format!("map pack '{name}' not found in memory provider"));
         on_done(result);
+    }
+
+    fn load_dsm(&self, name: &str, on_done: DsmCallback) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        on_done(Ok(self.dsms.get(name).cloned()));
     }
 
     fn describe(&self) -> String {
@@ -281,10 +312,52 @@ impl DirMapProvider {
         Ok(self.dirs[0].join(filename))
     }
 
+    fn resolve_dsm(&self, name: &str) -> Result<Option<PathBuf>, String> {
+        if !crate::is_valid_map_id(name) {
+            return Err(format!("invalid map id '{name}'"));
+        }
+        let filename = format!("{name}.prdsm");
+        Ok(self
+            .dirs
+            .iter()
+            .map(|dir| dir.join(&filename))
+            .find(|p| p.is_file()))
+    }
+
     /// Synchronous read helper for CLI tools and tests.
     pub fn read_pack_sync(&self, name: &str) -> Result<Vec<u8>, String> {
         let path = self.resolve_pack(name)?;
         read_file_capped(&path, crate::MAX_PACK_BYTES)
+    }
+
+    /// Synchronous read helper for optional `.prdsm` sidecars (`Ok(None)` when absent).
+    pub fn read_dsm_sync(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some(path) = self.resolve_dsm(name)? else {
+            return Ok(None);
+        };
+        read_optional_file_capped(&path, crate::MAX_DSM_PACK_BYTES)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_optional_file_capped(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+    match fs::metadata(path) {
+        Ok(_) => match read_file_capped(path, max_bytes) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(err) => {
+                // Guard against concurrent deletion between `metadata` and `open`.
+                if fs::metadata(path)
+                    .err()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    Ok(None)
+                } else {
+                    Err(err)
+                }
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -326,6 +399,24 @@ impl MapProvider for DirMapProvider {
         });
     }
 
+    fn load_dsm(&self, name: &str, on_done: DsmCallback) {
+        let path = match self.resolve_dsm(name) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                on_done(Ok(None));
+                return;
+            }
+            Err(err) => {
+                on_done(Err(err));
+                return;
+            }
+        };
+        thread::spawn(move || {
+            let result = read_optional_file_capped(&path, crate::MAX_DSM_PACK_BYTES);
+            on_done(result);
+        });
+    }
+
     fn describe(&self) -> String {
         self.dirs
             .iter()
@@ -352,6 +443,7 @@ pub struct FetchMapProvider {
     base_url: String,
     maps: Vec<String>,
     expected_bytes: BTreeMap<String, u64>,
+    expected_dsm_bytes: BTreeMap<String, u64>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -361,6 +453,7 @@ impl FetchMapProvider {
             base_url: base_url.into(),
             maps,
             expected_bytes: BTreeMap::new(),
+            expected_dsm_bytes: BTreeMap::new(),
         }
     }
 
@@ -378,10 +471,20 @@ impl FetchMapProvider {
             .filter(|e| e.bytes > 0)
             .map(|e| (e.id.clone(), e.bytes))
             .collect();
+        let expected_dsm_bytes = manifest
+            .maps
+            .iter()
+            .filter_map(|e| {
+                e.dsm_bytes
+                    .filter(|&b| b > 0 && b <= crate::MAX_DSM_PACK_BYTES as u64)
+                    .map(|b| (e.id.clone(), b))
+            })
+            .collect();
         Ok(Self {
             base_url,
             maps: manifest.map_ids(),
             expected_bytes,
+            expected_dsm_bytes,
         })
     }
 }
@@ -420,6 +523,40 @@ impl MapProvider for FetchMapProvider {
                     }
                     Ok(bytes)
                 });
+            on_done(result);
+        });
+    }
+
+    fn load_dsm(&self, name: &str, on_done: DsmCallback) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        let Some(&want) = self.expected_dsm_bytes.get(name) else {
+            on_done(Ok(None));
+            return;
+        };
+        let url = format!(
+            "{}/{name}.prdsm?v={want}",
+            self.base_url.trim_end_matches('/')
+        );
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = wasm_fetch_bytes_inner(
+                &url,
+                crate::MAX_DSM_PACK_BYTES,
+                FETCH_TIMEOUT_MS,
+                true,
+            )
+            .await
+            .and_then(|(bytes, offline_legacy)| {
+                if !offline_legacy && bytes.len() as u64 != want {
+                    return Err(format!(
+                        "fetch {url}: size mismatch (got {} bytes, expected {want})",
+                        bytes.len()
+                    ));
+                }
+                Ok(Some(bytes))
+            });
             on_done(result);
         });
     }
