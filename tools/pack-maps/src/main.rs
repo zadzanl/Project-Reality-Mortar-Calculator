@@ -7,6 +7,7 @@
 //!     cargo run --release -p pack-maps -- --input <dir>
 //!         [--game "C:/.../Project Reality BF2"] [--out packed_maps] [--quality 75] [map ...]
 //!     cargo run --release -p pack-maps -- --manifest-only [--out packed_maps]
+//!     cargo run --release -p pack-maps -- --extract-dsm --game "C:/.../Project Reality BF2" [--out packed_maps] [map ...]
 //!
 //! The WebP encoder is C (libwebp), so building this tool needs a C compiler.
 //! The calculator itself does not.
@@ -24,7 +25,9 @@ use pr_assets::{pretty_map_name, MapManifest, MapManifestEntry, MapPack};
 use pr_core::{pr_grid_offset, pr_grid_scale, MapCatalog, MapInfo};
 use serde::Deserialize;
 
+mod colmesh;
 mod dod;
+mod dsm;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// A packed map's report line and size, or why it failed.
@@ -40,6 +43,7 @@ struct Args {
     quality: f32,
     manifest_only: bool,
     extract_dod: bool,
+    extract_dsm: bool,
     only: Vec<String>,
 }
 
@@ -63,6 +67,7 @@ fn parse_args() -> Result<Args> {
         quality: 75.0,
         manifest_only: false,
         extract_dod: false,
+        extract_dsm: false,
         only: Vec::new(),
     };
     let mut out_set = false;
@@ -74,6 +79,10 @@ fn parse_args() -> Result<Args> {
         }
         if arg == "--extract-dod" {
             args.extract_dod = true;
+            continue;
+        }
+        if arg == "--extract-dsm" {
+            args.extract_dsm = true;
             continue;
         }
         let mut value = || input.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -89,6 +98,12 @@ fn parse_args() -> Result<Args> {
             map => args.only.push(map.to_owned()),
         }
     }
+    let mode_count = usize::from(args.manifest_only)
+        + usize::from(args.extract_dod)
+        + usize::from(args.extract_dsm);
+    if mode_count > 1 {
+        return Err("--manifest-only, --extract-dod, and --extract-dsm are mutually exclusive".into());
+    }
     if args.extract_dod {
         if !out_set {
             args.out = PathBuf::from("data/dod_layers.bin");
@@ -98,8 +113,20 @@ fn parse_args() -> Result<Args> {
         }
         return Ok(args);
     }
+    if args.extract_dsm {
+        if args.input.is_some() {
+            return Err("--extract-dsm cannot be combined with --input".into());
+        }
+        if args.game.is_none() {
+            return Err("--extract-dsm requires --game <PR BF2 install dir>".into());
+        }
+        return Ok(args);
+    }
     if !args.manifest_only && args.input.is_none() {
-        return Err("missing --input <dir> (or pass --manifest-only / --extract-dod)".into());
+        return Err(
+            "missing --input <dir> (or pass --manifest-only / --extract-dod / --extract-dsm)"
+                .into(),
+        );
     }
     Ok(args)
 }
@@ -112,7 +139,7 @@ fn repo_heights(folder: &Path) -> Result<HeightmapJson> {
 }
 
 /// `heightmapprimary.raw` from the installed level, if the map is installed.
-fn game_heights(game: &Path, map: &str) -> Result<Option<Vec<u16>>> {
+pub(crate) fn game_heights(game: &Path, map: &str) -> Result<Option<Vec<u16>>> {
     let archive = game.join("mods/pr/levels").join(map).join("server.zip");
     if !archive.is_file() {
         return Ok(None);
@@ -124,8 +151,8 @@ fn game_heights(game: &Path, map: &str) -> Result<Option<Vec<u16>>> {
         .find(|name| name.eq_ignore_ascii_case("heightmapprimary.raw"))
         .map(std::borrow::Cow::into_owned)
         .ok_or("level has no heightmapprimary.raw")?;
-    let mut raw = Vec::new();
-    zip.by_name(&name)?.read_to_end(&mut raw)?;
+    let raw = dod::read_zip_bytes_capped(&mut zip, &name, dod::MAX_ZIP_ENTRY_BYTES)?
+        .ok_or("level has no heightmapprimary.raw")?;
     let (pairs, rem) = raw.as_chunks::<2>();
     if !rem.is_empty() {
         return Err("heightmapprimary.raw has odd byte length".into());
@@ -289,7 +316,7 @@ fn pack_all(args: &Args, jobs: &[(&String, &MapInfo)]) -> Vec<Outcome> {
     done.into_iter().map(|(_, outcome)| outcome).collect()
 }
 
-fn write_manifest(out: &Path, catalog: &MapCatalog) -> Result<usize> {
+pub(crate) fn write_manifest(out: &Path, catalog: &MapCatalog) -> Result<usize> {
     let mut entries = Vec::new();
     for (id, info) in &catalog.maps {
         let path = out.join(format!("{id}.prmap"));
@@ -325,6 +352,10 @@ fn main() -> Result<()> {
     if args.extract_dod {
         let game = args.game.as_deref().ok_or("missing --game")?;
         return dod::extract_all(game, &args.out, &catalog);
+    }
+    if args.extract_dsm {
+        let game = args.game.as_deref().ok_or("missing --game")?;
+        return dsm::extract_dsm_all(game, &args.out, &catalog, &args.only);
     }
 
     fs::create_dir_all(&args.out)?;

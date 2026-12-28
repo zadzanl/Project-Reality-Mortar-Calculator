@@ -325,8 +325,11 @@ fn attr_value<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
+/// Maximum uncompressed bytes read from any single ZIP archive entry (64 MiB).
+pub(crate) const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Yields trimmed, non-empty BF2 script lines outside `beginrem`/`endrem` and `rem` comments.
-fn bf2_active_lines(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn bf2_active_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut in_rem = false;
     text.lines().filter_map(move |raw| {
         let trimmed = raw.trim();
@@ -355,11 +358,64 @@ fn bf2_active_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Read raw bytes from a named ZIP entry up to `max_bytes`.
+///
+/// Returns `Ok(None)` when the entry is absent (`ZipError::FileNotFound`) and
+/// `Err` if the entry exceeds `max_bytes` or fails to decompress.
+pub(crate) fn read_zip_bytes_capped(
+    archive: &mut ZipArchive<BufReader<File>>,
+    name: &str,
+    max_bytes: u64,
+) -> std::result::Result<Option<Vec<u8>>, String> {
+    let file = match archive.by_name(name) {
+        Ok(file) => file,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(err) => return Err(format!("zip entry {name}: {err}")),
+    };
+    read_zip_entry_capped(file, name, max_bytes).map(Some)
+}
+
+/// Read an already-opened ZIP entry up to `max_bytes`.
+pub(crate) fn read_zip_entry_capped<R: Read>(
+    file: zip::read::ZipFile<'_, R>,
+    label: &str,
+    max_bytes: u64,
+) -> std::result::Result<Vec<u8>, String> {
+    let declared = file.size();
+    if declared > max_bytes {
+        return Err(format!(
+            "zip entry {label} too large ({declared} bytes, max {max_bytes})"
+        ));
+    }
+    let prealloc = usize::try_from(declared).unwrap_or(0).min(1024 * 1024);
+    let mut buf = Vec::with_capacity(prealloc);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("read zip entry {label}: {err}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "zip entry {label} exceeded {max_bytes}-byte limit"
+        ));
+    }
+    Ok(buf)
+}
+
+/// Read a named ZIP entry as Latin-1 text up to `max_bytes`.
+pub(crate) fn read_zip_text_capped(
+    archive: &mut ZipArchive<BufReader<File>>,
+    name: &str,
+    max_bytes: u64,
+) -> std::result::Result<Option<String>, String> {
+    let Some(bytes) = read_zip_bytes_capped(archive, name, max_bytes)? else {
+        return Ok(None);
+    };
+    Ok(Some(bytes.into_iter().map(char::from).collect()))
+}
+
 fn read_zip_text(archive: &mut ZipArchive<BufReader<File>>, name: &str) -> Option<String> {
-    let mut file = archive.by_name(name).ok()?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    Some(buf.into_iter().map(char::from).collect())
+    read_zip_text_capped(archive, name, MAX_ZIP_ENTRY_BYTES)
+        .ok()
+        .flatten()
 }
 
 /// Read `GamePlayObjects.con` and recursively inline any `run`/`include` `.con`
@@ -635,7 +691,7 @@ fn static_mortar_weapon_id(tpl: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_vec3_slash(raw: &str) -> Option<[f32; 3]> {
+pub(crate) fn parse_vec3_slash(raw: &str) -> Option<[f32; 3]> {
     let mut parts = raw.trim().split('/');
     let x = parts.next()?.trim().parse::<f32>().ok()?;
     let y = parts.next()?.trim().parse::<f32>().ok()?;
@@ -1608,5 +1664,47 @@ ObjectTemplate.setRotation -90/0/0
         assert_eq!(mounts["gb_carrier_illustrious"].len(), 1);
         assert_eq!(mounts["ru_atc_cuba"].len(), 1);
         assert_eq!(mounts["ru_atc_cuba"][0].local_yaw_deg, -90.0);
+    }
+
+    #[test]
+    fn read_zip_capped_enforces_limit_and_handles_missing_entries() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let path = std::env::temp_dir().join(format!("pr_pack_cap_{}.zip", std::process::id()));
+        {
+            let file = File::create(&path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("small.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hello").unwrap();
+            writer
+                .start_file("big.bin", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&[b'A'; 64]).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let mut archive = ZipArchive::new(BufReader::new(File::open(&path).unwrap())).unwrap();
+        assert_eq!(
+            read_zip_text_capped(&mut archive, "small.txt", 16).unwrap(),
+            Some("hello".to_owned())
+        );
+        assert_eq!(
+            read_zip_bytes_capped(&mut archive, "missing.txt", 16).unwrap(),
+            None
+        );
+        assert!(read_zip_bytes_capped(&mut archive, "big.bin", 16).is_err());
+        assert!(read_zip_text_capped(&mut archive, "big.bin", 16).is_err());
+        assert_eq!(
+            read_zip_bytes_capped(&mut archive, "big.bin", 64)
+                .unwrap()
+                .unwrap()
+                .len(),
+            64
+        );
+
+        let _ = fs::remove_file(&path);
     }
 }
