@@ -37,10 +37,10 @@ pub fn muzzle_height_m(weapon: &WeaponProfile) -> f64 {
 /// Which gravity the mortar is solved with. Other weapons always use the game's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MortarGravity {
-    /// 14.86 m/s², as the original web calculator.
-    #[default]
+    /// 14.86 m/s², as the original web calculator (legacy parity option).
     Project,
-    /// 14.73 m/s², which reproduces the game's own mortar table.
+    /// 14.73 m/s², matching the game's M252 table and live `.PRdemo` mortar arcs.
+    #[default]
     Game,
 }
 

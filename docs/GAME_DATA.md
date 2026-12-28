@@ -32,8 +32,29 @@ velocity (148.643923 m/s):
 The muzzle velocity points the same way: 148.643923² / 14.73 = **1500.0 m**, a
 round maximum range. With 14.86 it comes out at 1486.9 m.
 
-The original web calculator uses 14.86. The app keeps **14.86 as the default for
-mortars**, with a switch to the game table's 14.73. Every other weapon uses 14.73.
+The original web calculator uses 14.86 (kept only as a legacy toggle and in
+golden parity tests). Mortars now default to **14.73** (`MortarGravity::Game`),
+matching every other weapon and empirical live-server trajectories.
+
+### Empirical `.PRdemo` verification (M252, zero-drag orthogonal fit)
+
+Fitted across **190 clean M252 arcs** (`10,959` samples: 97 HE, 93 PRX) from
+2021 (`kashan_desert`) and 2026 (`zakho`, `operation_soul_rebel`) replays
+using an orthogonal latent-time parabola fit (removing `±0.038 s` tick-timing
+jitter, RMSE `0.357 m` vs `0.289 m` `1 m` integer quantization floor):
+
+| Model | Fit across 190 arcs (`10,959` samples) |
+|---|---|
+| Free `g`, `k = 0` | `14.7262 m/s²` (`95%` cluster-bootstrap CI `[14.7205, 14.7323]`, RMSE `0.3572 m`) |
+| Fixed `14.73`, `k = 0` | RMSE `0.3575 m` (`Δ = +0.0003 m`; ascending `14.7285` vs descending `14.7273`) |
+| Fixed `14.86`, `k = 0` | RMSE `0.6429 m` (`+80%` worse; lands `+13.1 m` long near `1486.9 m` max range) |
+
+Linear-drag sweep at fixed `14.73` confirms `k = 0.0` is optimal (`SSE = 1303.26`
+at `k = 0` vs `1355.41` at `k = +0.0005 s⁻¹` and `2382.05` at `k = -0.0010 s⁻¹`).
+Tight steady-aim M252 salvos match `minDev = 0.5°` (2D uniform disk `sd = 0.25°`).
+(`PP-87`, `2B14`, and `insurgent` share identical `.tweak` velocity/gravity/drag
+but lack local `.PRdemo` coverage; a separate `+0.334%` vertical launch-speed
+excess observed in raw tracks is left unpatched pending multi-mortar verification.)
 
 ### Drag is linear
 
@@ -53,7 +74,7 @@ Fitted against:
 
 ## Weapons present in the game
 
-`data/weapons.toml` holds **70** PR:BF2 v1.9.0.1 entries across **6** categories:
+`data/weapons.toml` holds **76** PR:BF2 v1.9.0.1 entries across **6** categories:
 
 - **4 mortars:** M252, PP-87, 2B14-1 Podnos, insurgent.
 - **21 grenade launchers and rifle grenades** across factions (17 with `.tweak`/`.baf` sight marks, 4 fixed-sight).
