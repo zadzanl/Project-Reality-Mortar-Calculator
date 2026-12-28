@@ -5,6 +5,7 @@
 
 pub mod ballistics;
 pub mod dod;
+pub mod dsm;
 pub mod grid;
 pub mod heightmap;
 pub mod trajectory;
@@ -26,6 +27,10 @@ pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
     DodLayer, DodTeam, DodZone, LayerAssets, LayerEmplacement, LayerVehicleSpawn, MortarStatus,
     WeaponAvailability,
+};
+pub use dsm::{
+    DsmCellSpan, DsmError, DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM, MAX_DSM_GRID,
+    MAX_DSM_TILES,
 };
 pub use grid::{
     grid_to_xy, parse_grid_ref, pr_grid_offset, pr_grid_scale, pr_keypad_scale, xy_to_grid,
