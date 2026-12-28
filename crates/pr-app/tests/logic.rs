@@ -169,9 +169,10 @@ fn offered_weapons_follow_the_maps_factions_and_vehicles() {
 fn only_mortars_follow_the_gravity_switch() {
     let mortar = weapon("mortar_m252");
     let rifle = weapon("gl_m16a4");
+    assert_eq!(MortarGravity::default(), MortarGravity::Game);
     assert_eq!(setup(&mortar).base_gravity(), PROJECT_GRAVITY);
     let game = Setup {
-        mortar_gravity: MortarGravity::Game,
+        mortar_gravity: MortarGravity::default(),
         ..setup(&mortar)
     };
     assert_eq!(game.base_gravity(), PR_GAME_GRAVITY);
