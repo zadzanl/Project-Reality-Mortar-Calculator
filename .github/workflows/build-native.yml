@@ -199,12 +199,14 @@ jobs:
             dotnet tool install --global wix --version 5.0.2
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+            $hasDsm = if (Test-Path "$maps\*.prdsm") { "1" } else { "0" }
             wix build packaging\windows\pr-mortar.wxs `
               -arch x64 `
               -pdbtype none `
               -d "Version=$baseVer" `
               -d "BinPath=$bin" `
               -d "MapsDir=$maps" `
+              -d "HasDsm=$hasDsm" `
               -d "IconPath=$icon" `
               -d "LicensePath=$license" `
               -o "$out\pr-mortar-$ver-windows-x86_64.msi"
@@ -246,6 +248,10 @@ jobs:
 
           if [ "$HAS_MAPS" = "true" ]; then
             unzip -q -o stage/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d .
+            ZIP_LIST="$(zipinfo -1 stage/maps-pack/pr-maps-pack.zip)"
+            if printf '%s\n' "$ZIP_LIST" | grep -Eq '^packed_maps/[^/]+\.prdsm$'; then
+              unzip -q -o stage/maps-pack/pr-maps-pack.zip "packed_maps/*.prdsm" -d .
+            fi
             test -f packed_maps/manifest.json
 
             # 1. Install pinned nfpm v2.49.2 and build .deb, .rpm, and Arch .pkg.tar.zst
@@ -257,12 +263,30 @@ jobs:
             rm -f /tmp/nfpm.tar.gz /tmp/nfpm
 
             export VERSION
-            nfpm package -f packaging/linux/nfpm.yaml -p deb -t "dist/pr-mortar-${VERSION}-linux-x86_64.deb"
-            nfpm package -f packaging/linux/nfpm.yaml -p rpm -t "dist/pr-mortar-${VERSION}-linux-x86_64.rpm"
-            nfpm package -f packaging/linux/nfpm.yaml -p archlinux -t "dist/pr-mortar-${VERSION}-linux-x86_64.pkg.tar.zst"
+            NFPM_CFG="packaging/linux/nfpm.yaml"
+            shopt -s nullglob
+            dsm_files=(packed_maps/*.prdsm)
+            shopt -u nullglob
+            if (( ${#dsm_files[@]} > 0 )); then
+              NFPM_CFG="stage/nfpm.yaml"
+              trap 'rm -f stage/nfpm.yaml' EXIT
+              cp packaging/linux/nfpm.yaml "$NFPM_CFG"
+              cat <<'YAML' >> "$NFPM_CFG"
+            - src: packed_maps/*.prdsm
+              dst: /usr/share/pr-mortar/packed_maps/
+              file_info:
+                mode: 0644
+          YAML
+            fi
+            nfpm package -f "$NFPM_CFG" -p deb -t "dist/pr-mortar-${VERSION}-linux-x86_64.deb"
+            nfpm package -f "$NFPM_CFG" -p rpm -t "dist/pr-mortar-${VERSION}-linux-x86_64.rpm"
+            nfpm package -f "$NFPM_CFG" -p archlinux -t "dist/pr-mortar-${VERSION}-linux-x86_64.pkg.tar.zst"
             dpkg-deb --info "dist/pr-mortar-${VERSION}-linux-x86_64.deb"
             DEB_CONTENTS="$(dpkg-deb --contents "dist/pr-mortar-${VERSION}-linux-x86_64.deb")"
             printf '%s\n' "$DEB_CONTENTS" | grep -q '/usr/share/pr-mortar/packed_maps/manifest.json'
+            if (( ${#dsm_files[@]} > 0 )); then
+              printf '%s\n' "$DEB_CONTENTS" | grep -Eq '/usr/share/pr-mortar/packed_maps/[^/]+\.prdsm$'
+            fi
 
             # 2. Install pinned appimagetool 1.9.1 and build universal .AppImage
             curl -fsSL -o /tmp/appimagetool \
@@ -278,6 +302,10 @@ jobs:
               "$APPDIR/usr/share/pr-mortar/packed_maps"
             install -m 0755 "target/${RUST_TARGET}/release/pr-mortar" "$APPDIR/usr/bin/pr-mortar"
             cp packed_maps/*.prmap packed_maps/manifest.json "$APPDIR/usr/share/pr-mortar/packed_maps/"
+            shopt -s nullglob
+            dsm_files=(packed_maps/*.prdsm)
+            shopt -u nullglob
+            (( ${#dsm_files[@]} == 0 )) || cp -- "${dsm_files[@]}" "$APPDIR/usr/share/pr-mortar/packed_maps/"
             cp packaging/linux/pr-mortar.desktop "$APPDIR/usr/share/applications/pr-mortar.desktop"
             cp packaging/linux/pr-mortar.desktop "$APPDIR/pr-mortar.desktop"
             cp web/icon-512.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/pr-mortar.png"
@@ -397,6 +425,10 @@ jobs:
           # 2. Offline-ready drag-to-Applications .dmg (all 84 maps in Contents/Resources/packed_maps)
           if [ "$HAS_MAPS" = "true" ]; then
             unzip -q -o stage/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d "$APP/Contents/Resources"
+            ZIP_LIST="$(zipinfo -1 stage/maps-pack/pr-maps-pack.zip)"
+            if printf '%s\n' "$ZIP_LIST" | grep -Eq '^packed_maps/[^/]+\.prdsm$'; then
+              unzip -q -o stage/maps-pack/pr-maps-pack.zip "packed_maps/*.prdsm" -d "$APP/Contents/Resources"
+            fi
             test -f "$APP/Contents/Resources/packed_maps/manifest.json"
             DMG_STAGE="stage/dmg"
             mkdir -p "$DMG_STAGE"
@@ -471,7 +503,12 @@ jobs:
       - name: Stage GitHub Pages artifact
         if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
+          set -euo pipefail
           unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d web/dist
+          ZIP_LIST="$(zipinfo -1 /tmp/maps-pack/pr-maps-pack.zip)"
+          if printf '%s\n' "$ZIP_LIST" | grep -Eq '^packed_maps/[^/]+\.prdsm$'; then
+            unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prdsm" -d web/dist
+          fi
           test -f web/dist/packed_maps/manifest.json
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         if: needs.fetch-maps.outputs.has_maps == 'true'
@@ -550,7 +587,12 @@ jobs:
       - name: Extract packed_maps for Android APK
         if: needs.fetch-maps.outputs.has_maps == 'true'
         run: |
+          set -euo pipefail
           unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prmap" "packed_maps/manifest.json" -d .
+          ZIP_LIST="$(zipinfo -1 /tmp/maps-pack/pr-maps-pack.zip)"
+          if printf '%s\n' "$ZIP_LIST" | grep -Eq '^packed_maps/[^/]+\.prdsm$'; then
+            unzip -q -o /tmp/maps-pack/pr-maps-pack.zip "packed_maps/*.prdsm" -d .
+          fi
           test -f packed_maps/manifest.json
       - name: Assemble signed/unsigned release APK
         if: needs.fetch-maps.outputs.has_maps == 'true'

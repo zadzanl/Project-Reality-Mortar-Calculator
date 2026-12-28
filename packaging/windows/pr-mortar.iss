@@ -51,9 +51,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#BinPath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-; `.prmap` archives are already WebP + deflate compressed; storing without
+; `.prmap` and `.prdsm` archives are already compressed; storing without
 ; recompression makes CI packaging and user installation much faster.
 Source: "{#MapsDir}\*.prmap"; DestDir: "{app}\packed_maps"; Flags: ignoreversion nocompression
+Source: "{#MapsDir}\*.prdsm"; DestDir: "{app}\packed_maps"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 Source: "{#MapsDir}\manifest.json"; DestDir: "{app}\packed_maps"; Flags: ignoreversion
 
 [Icons]

@@ -1,4 +1,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Pass `-d HasDsm=1` when `$(var.MapsDir)` contains optional `*.prdsm` sidecars. -->
+  <?ifndef HasDsm ?>
+    <?define HasDsm = 0 ?>
+  <?endif ?>
   <Package
       Name="PR Mortar Calculator"
       Manufacturer="Zaki Sutrisno and Contributors"
@@ -41,6 +45,9 @@
 
     <ComponentGroup Id="MapPackComponents" Directory="PACKEDMAPSDIR">
       <Files Include="$(var.MapsDir)\*.prmap" />
+      <?if $(var.HasDsm) = 1 ?>
+      <Files Include="$(var.MapsDir)\*.prdsm" />
+      <?endif ?>
       <Files Include="$(var.MapsDir)\manifest.json" />
     </ComponentGroup>
 
