@@ -8,6 +8,7 @@ pub mod dod;
 pub mod dsm;
 pub mod grid;
 pub mod heightmap;
+pub mod roads;
 pub mod trajectory;
 pub mod weapons;
 
@@ -38,6 +39,10 @@ pub use grid::{
     GridRef, GRID_COLUMNS,
 };
 pub use heightmap::Heightmap;
+pub use roads::{
+    RoadClass, RoadError, RoadGrid, RoadTile, MAX_ROAD_GRID, MAX_ROAD_TILES, ROAD_TILE_CELLS,
+    ROAD_TILE_DIM,
+};
 pub use trajectory::{PoweredMotor, Trajectory};
 pub use weapons::{
     MapCatalog, MapInfo, SightMode, WeaponCategory, WeaponProfile, WeaponsConfig,
