@@ -9,9 +9,9 @@
   Written in Rust with <code>egui</code>/<code>eframe</code> for Windows, Linux, macOS, Android (<code>arm64-v8a</code>), and Web/iOS (WASM PWA).
 </p>
 
-| Desktop | Mobile |
-| :---: | :---: |
-| <img src="assets/screenshot-desktop.png" alt="Desktop interface on Muttrah City 2 showing grid, contour lines, firing line, sight dials, and elevation profile" width="650"> | <img src="assets/screenshot-mobile.png" alt="Mobile interface on Muttrah City 2 showing the compact HUD and tabbed bottom sheet" width="188"> |
+| Setup & Firing Solution | Opening Flow (MEC Trucks & US Heli) | Mobile |
+| :---: | :---: | :---: |
+| <img src="assets/demo-setup.gif" alt="Screen recording: pick Muttrah City 2, enable buildings, place a shooter and a target, read the firing solution" width="350"> | <img src="assets/demo-flow.gif" alt="Screen recording: Opening Flow on Muttrah City 2 playing MEC truck routes, then US helicopter routes to the target" width="350"> | <img src="assets/screenshot-mobile.png" alt="Mobile interface on Muttrah City 2 showing the compact HUD and tabbed bottom sheet" width="105"> |
 
 ## Features
 
