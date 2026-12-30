@@ -1,9 +1,10 @@
-"""Generate data/weapons.toml and data/maps.toml from a local PR:BF2 install.
+"""Generate data/weapons.toml, data/maps.toml, and data/transports.toml from a local PR:BF2 install.
 
 Maintainer tool; end users never run it. Standard library only.
 
     python extract.py --game "C:/.../Project Reality BF2"
     python extract.py --game "..." --check-heightmaps
+    python extract.py --game "..." --transports-only
 
 Physics used by the app (verified against the game's own tables, see
 docs/GAME_DATA.md): gravity = 14.73 * gravityModifier, and linear drag
@@ -370,7 +371,7 @@ def read_levels(game: Game) -> dict[str, dict]:
             continue
         with zipfile.ZipFile(archive_path) as archive:
             names = {n.lower(): n for n in archive.namelist()}
-            text = lambda n: archive.read(names[n]).decode("latin-1")  # noqa: E731
+            text = lambda n: bf2.read_zip_entry_capped(archive, names[n]).decode("latin-1")  # noqa: E731
             factions: set[str] = set()
             spawns: set[tuple[str, str]] = set()  # (faction, vehicle template)
             for name in names:
@@ -395,7 +396,7 @@ def read_levels(game: Game) -> dict[str, dict]:
             if not scale_match:
                 scale_match = re.search(r"(?i)setScale\s+([\d.]+)/([\d.]+)/", heightdata)
             scale_x, scale_y = map(float, scale_match.groups())
-            raw_heights = archive.read(names["heightmapprimary.raw"])
+            raw_heights = bf2.read_zip_entry_capped(archive, names["heightmapprimary.raw"])
             if len(raw_heights) % 2 != 0:
                 raise ValueError(f"{folder.name}: odd byte length in heightmapprimary.raw")
             samples = array.array("H")
@@ -622,7 +623,7 @@ def faction_kits(game: Game) -> dict[str, set[str]]:
             match = re.match(r"(?i)spawnkits/([^/]+)/.*\.tweak$", name)
             if not match:
                 continue
-            for line in archive.read(name).decode("latin-1").splitlines():
+            for line in bf2.read_zip_entry_capped(archive, name).decode("latin-1").splitlines():
                 if '"initkit"' in line:
                     for kit in re.findall(r'"([^"]+)"', line)[2:4]:
                         result[base_faction(match.group(1))].add(kit.lower())
@@ -787,6 +788,12 @@ def toml_value(value) -> str:
     if isinstance(value, int):
         return str(value)
     return "[" + ", ".join(toml_value(v) for v in value) + "]"
+
+
+def toml_key(key: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return key
+    return json.dumps(key)
 
 
 def write_weapons(game: Game, weapons: list[dict], factions: dict[str, str], levels: dict) -> None:
@@ -1089,13 +1096,317 @@ def static_emplacements(game: Game, levels: dict) -> list[dict]:
     return result
 
 
+# ---------------------------------------------------------------- transports
+
+# Ordered substring table from PR:BF2 v1.9.0.1 `python/game/realityconstants.pyc::vehicleTypeMap`.
+VEHICLE_TYPE_MAP: tuple[tuple[str, str], ...] = (
+    ("cargoship_atlantic_conveyor", "VEHICLE_TYPE_OBJECTIVE"),
+    ("_obj_", "VEHICLE_TYPE_OBJECTIVE"),
+    ("_jet_a1h", "VEHICLE_TYPE_TURBOPROP"),
+    ("_jet_bf109g6", "VEHICLE_TYPE_TURBOPROP"),
+    ("_jet_p51d", "VEHICLE_TYPE_TURBOPROP"),
+    ("_jet_i16", "VEHICLE_TYPE_TURBOPROP"),
+    ("_jet_il2", "VEHICLE_TYPE_TURBOPROP"),
+    ("_jet_il2m", "VEHICLE_TYPE_TURBOPROP"),
+    ("_jet_la5fn", "VEHICLE_TYPE_TURBOPROP"),
+    ("_atm_technical", "VEHICLE_TYPE_APC"),
+    ("_apc_mtlb_30mm", "VEHICLE_TYPE_APC"),
+    ("_apc_fuchs", "VEHICLE_TYPE_AFV"),
+    ("_apc_mtlb", "VEHICLE_TYPE_APC"),
+    ("_apc_boragh", "VEHICLE_TYPE_AFV"),
+    ("_apc_m113", "VEHICLE_TYPE_AFV"),
+    ("_apc_m3", "VEHICLE_TYPE_AFV"),
+    ("_apc_m113_logistics", "VEHICLE_TYPE_ALC"),
+    ("_apc_mtplb", "VEHICLE_TYPE_ALC"),
+    ("_apc_acav", "VEHICLE_TYPE_AFV"),
+    ("_apc_ypr50", "VEHICLE_TYPE_AFV"),
+    ("_apc_vab", "VEHICLE_TYPE_AFV"),
+    ("_apc_wz551a", "VEHICLE_TYPE_AFV"),
+    ("_apc_251c", "VEHICLE_TYPE_AFV"),
+    ("_ifv_scimitar", "VEHICLE_TYPE_APC"),
+    ("_ifv_scorpion", "VEHICLE_TYPE_APC"),
+    ("_ifv_coyote", "VEHICLE_TYPE_APC"),
+    ("_jep_vn3", "VEHICLE_TYPE_APC"),
+    ("_jep_fennek", "VEHICLE_TYPE_APC"),
+    ("_shp_pbr", "VEHICLE_TYPE_APC"),
+    ("_tnk_", "VEHICLE_TYPE_ARMOR"),
+    ("_aav_", "VEHICLE_TYPE_AAV"),
+    ("_apc_", "VEHICLE_TYPE_APC"),
+    ("_ifv_", "VEHICLE_TYPE_IFV"),
+    ("_atm_", "VEHICLE_TYPE_IFV"),
+    ("_jet_", "VEHICLE_TYPE_JET"),
+    ("_the_", "VEHICLE_TYPE_HELI"),
+    ("_ahe_", "VEHICLE_TYPE_HELIATTACK"),
+    ("_jep_", "VEHICLE_TYPE_TRANSPORT"),
+    ("_jep_brdm2", "VEHICLE_TYPE_TRANSPORT"),
+    ("_trk_", "VEHICLE_TYPE_TRANSPORT"),
+    ("_civ_", "VEHICLE_TYPE_TRANSPORT"),
+    ("_bik_", "VEHICLE_TYPE_TRANSPORT"),
+    ("_shp_", "VEHICLE_TYPE_TRANSPORT"),
+    ("boat", "VEHICLE_TYPE_FREE"),
+    ("soldier", "VEHICLE_TYPE_SOLDIER"),
+    ("commandpost", "VEHICLE_TYPE_ASSET"),
+    ("rallypoint", "VEHICLE_TYPE_ASSET"),
+    ("firebase", "VEHICLE_TYPE_ASSET"),
+    ("bunker", "VEHICLE_TYPE_ASSET"),
+    ("hideout", "VEHICLE_TYPE_ASSET"),
+    ("acv", "VEHICLE_TYPE_ASSET"),
+    ("ru_ship_andreev_lpd_atc", "VEHICLE_TYPE_ASSET"),
+    ("deployable", "VEHICLE_TYPE_STATIC"),
+    ("ats", "VEHICLE_TYPE_STATIC"),
+    ("bipod", "VEHICLE_TYPE_STATIC"),
+    ("hmg", "VEHICLE_TYPE_STATIC"),
+    ("djigit", "VEHICLE_TYPE_STATIC"),
+    ("stinger", "VEHICLE_TYPE_STATIC"),
+    ("zis", "VEHICLE_TYPE_STATIC"),
+    ("zpu", "VEHICLE_TYPE_STATIC"),
+    ("uav", "VEHICLE_TYPE_UAV"),
+)
+
+WHEELED_ENGINES = frozenset({"c_etnewcar2", "c_etnewcar", "c_etcar"})
+GROUND_MOVER_KINDS = frozenset({"foot", "bike", "jeep", "truck", "apc_wheeled", "apc_tracked", "tank"})
+TRACKED_TEMPLATE_HINTS = (
+    "_bmp",
+    "_mtlb",
+    "_mtplb",
+    "_m113",
+    "_warrior",
+    "_puma",
+    "_namer",
+    "_cv90",
+    "_ypr",
+    "_boragh",
+    "_aavp",
+    "_lvtp",
+    "_scimitar",
+    "_scorpion",
+    "_type86",
+    "type95",
+    "_m163",
+    "_m2a2",
+    "_bwp",
+    "_shilka",
+    "_tunguska",
+    "_gopher",
+    "_stormer",
+    "_shturm",
+    "_zsu57",
+)
+
+
+def collect_spawner_templates(game: Game) -> dict[str, set[str]]:
+    """Collect active ObjectSpawner template names per map from levels/*/server.zip."""
+    by_map: dict[str, set[str]] = {}
+    for folder in sorted((game.mod / "levels").iterdir()):
+        map_name = folder.name.lower()
+        archive_path = folder / "server.zip"
+        # the_falklands is excluded on purpose (non-standard play area, see AGENTS.md).
+        if not archive_path.is_file() or map_name == "the_falklands":
+            continue
+        found: set[str] = set()
+        with zipfile.ZipFile(archive_path) as archive:
+            names = {n.lower(): n for n in archive.namelist()}
+            text = lambda n: bf2.read_zip_entry_capped(archive, names[n]).decode("latin-1")  # noqa: E731
+            for name in sorted(names):
+                layer = re.match(r"gamemodes/(\w+)/(\d+)/gameplayobjects\.con$", name)
+                if not layer or layer[1] in ("gpm_gungame", "gpm_tutorial") or "gungame" in layer[1]:
+                    continue
+                expanded = _read_con_expanded(text, names, name)
+                cur_kind = None
+                for line in expanded.splitlines():
+                    parts = line.split()
+                    if not parts:
+                        continue
+                    head = parts[0].lower()
+                    if head in ("objecttemplate.create", "objecttemplate.activesafe") and len(parts) >= 3:
+                        cur_kind = parts[1].lower()
+                    elif (
+                        cur_kind == "objectspawner"
+                        and head == "objecttemplate.setobjecttemplate"
+                        and len(parts) >= 3
+                        and parts[1] in ("1", "2")
+                    ):
+                        found.add(parts[2].strip('"').lower())
+        if found:
+            by_map[map_name] = found
+    return by_map
+
+
+def _vmap_type(template_id: str) -> str | None:
+    lower = template_id.lower()
+    for pattern, vtype in VEHICLE_TYPE_MAP:
+        if pattern in lower:
+            return vtype
+    return None
+
+
+def classify_transport(template_id: str, db: bf2.TemplateDb) -> dict:
+    """Classify one spawner template using PR vehicleTypeMap, engine type, and PCO seats."""
+    lower = template_id.lower()
+    root = db.get(lower) or db.get(lower.removesuffix("_bf2"))
+    if root is None:
+        return {
+            "kind": "none",
+            "seats": 0,
+            "propulsion": "none",
+            "amphibious": False,
+        }
+
+    seats = 0
+    unarmed_passenger_seats = 0
+    engines: list[str] = []
+    for node, _ in db.walk(root.name, max_depth=32):
+        kind_lower = node.kind.lower()
+        if kind_lower == "playercontrolobject":
+            seats += 1
+            if (
+                seats > 1
+                and "copilot" not in node.name.lower()
+                and (node.props.get("aitemplate") or "").strip().lower() == "passenger_the_0_unarmed_ai"
+            ):
+                unarmed_passenger_seats += 1
+        elif kind_lower == "engine":
+            eng = (node.props.get("setenginetype") or "").strip().lower()
+            if eng:
+                engines.append(eng)
+
+    ground_engine = next((e for e in engines if e == "c_ettank" or e in WHEELED_ENGINES), None)
+    vtype = _vmap_type(lower)
+
+    if vtype in ("VEHICLE_TYPE_TURBOPROP", "VEHICLE_TYPE_JET", "VEHICLE_TYPE_UAV") or lower.startswith(
+        ("air_", "usair_")
+    ) or "_air_" in lower:
+        kind, propulsion = "none", "fixed_wing"
+    elif vtype in ("VEHICLE_TYPE_OBJECTIVE", "VEHICLE_TYPE_ASSET", "VEHICLE_TYPE_STATIC"):
+        kind, propulsion = "none", "static"
+    elif vtype == "VEHICLE_TYPE_SOLDIER":
+        kind, propulsion = "foot", "none"
+    elif vtype == "VEHICLE_TYPE_HELI":
+        if seats > 0:
+            kind, propulsion = "heli", "rotor"
+        else:
+            kind, propulsion = "none", "none"
+    elif vtype == "VEHICLE_TYPE_HELIATTACK" or lower.startswith("ahe_"):
+        # Only `_ahe_` variants with dedicated unarmed troop seats (`ch_ahe_z9wa*`, `us_ahe_oh6`)
+        # are modelled as transport helis; 2-seat attack helis and armed-gunner variants stay
+        # `"unmodelled_heli"` (copilot seats on e.g. `us_ahe_uh1nrockets` also use `passenger_THE_0_unarmed_ai`).
+        if seats > 2 and unarmed_passenger_seats > 0:
+            kind, propulsion = "heli", "rotor"
+        else:
+            kind, propulsion = "unmodelled_heli", "rotor"
+    elif vtype == "VEHICLE_TYPE_FREE" or "_shp_" in lower or (ground_engine is None and "c_etship" in engines):
+        kind, propulsion = "boat", "naval"
+    elif vtype == "VEHICLE_TYPE_ARMOR":
+        propulsion = "wheeled" if ground_engine in WHEELED_ENGINES else "tracked"
+        kind = "tank"
+    elif vtype in (
+        "VEHICLE_TYPE_APC",
+        "VEHICLE_TYPE_AFV",
+        "VEHICLE_TYPE_ALC",
+        "VEHICLE_TYPE_IFV",
+        "VEHICLE_TYPE_AAV",
+    ) or lower.startswith("aav_"):
+        if ground_engine == "c_ettank":
+            kind, propulsion = "apc_tracked", "tracked"
+        elif ground_engine in WHEELED_ENGINES:
+            kind, propulsion = "apc_wheeled", "wheeled"
+        elif any(hint in lower for hint in TRACKED_TEMPLATE_HINTS):
+            kind, propulsion = "apc_tracked", "tracked"
+        else:
+            kind, propulsion = "apc_wheeled", "wheeled"
+    elif vtype == "VEHICLE_TYPE_TRANSPORT" or lower.startswith("chjep_"):
+        if "_bik_" in lower:
+            kind, propulsion = "bike", "wheeled"
+        elif "_trk_" in lower:
+            if ground_engine == "c_ettank":
+                kind, propulsion = "apc_tracked", "tracked"
+            else:
+                kind, propulsion = "truck", "wheeled"
+        else:
+            kind, propulsion = "jeep", "wheeled"
+    elif lower.startswith("civ_") and "technical" in lower:
+        kind, propulsion = "jeep", "wheeled"
+    elif ground_engine == "c_ettank":
+        kind, propulsion = "apc_tracked", "tracked"
+    elif ground_engine in WHEELED_ENGINES:
+        kind, propulsion = "jeep", "wheeled"
+    elif "c_ethelicopter" in engines:
+        kind, propulsion = "unmodelled_heli", "rotor"
+    elif "c_etplane" in engines:
+        kind, propulsion = "none", "fixed_wing"
+    else:
+        kind, propulsion = "none", "static"
+
+    amphibious = kind in GROUND_MOVER_KINDS and ground_engine is not None and "c_etship" in engines
+
+    return {
+        "kind": kind,
+        "seats": seats,
+        "propulsion": propulsion,
+        "amphibious": amphibious,
+    }
+
+
+def build_transports(game: Game, spawners_by_map: dict[str, set[str]]) -> dict[str, dict]:
+    """Resolve all spawned templates across content archives and per-map objects_server.zip."""
+    all_templates = sorted({tpl for tpls in spawners_by_map.values() for tpl in tpls})
+    entries: dict[str, dict] = {tpl: classify_transport(tpl, game.db) for tpl in all_templates}
+
+    # Process test_* maps first so production map overrides take deterministic precedence.
+    ordered_maps = sorted(spawners_by_map, key=lambda m: (0 if m.startswith("test_") else 1, m))
+    for map_name in ordered_maps:
+        local_zip = game.mod / "levels" / map_name / "objects_server.zip"
+        if not local_zip.is_file():
+            continue
+        map_fs = game.fs.clone()
+        try:
+            added = map_fs.add_archive(local_zip)
+            map_db = bf2.TemplateDb(map_fs, parent=game.db)
+            map_db.load_paths(added, force=True)
+            for tpl in sorted(spawners_by_map[map_name]):
+                resolved = classify_transport(tpl, map_db)
+                if resolved != classify_transport(tpl, game.db):
+                    entries[tpl] = resolved
+        finally:
+            map_fs.close()
+
+    return {tpl: entries[tpl] for tpl in sorted(entries)}
+
+
+def write_transports(game: Game, transports: dict[str, dict]) -> None:
+    lines = [
+        f"# Generated by tools/extract-game-data/extract.py from PR:BF2 v{game.version} \u2014 do not edit by hand.",
+        "",
+        f"game_version = {toml_value(game.version)}",
+    ]
+    for tpl, meta in sorted(transports.items()):
+        lines += [
+            "",
+            f"[transports.{toml_key(tpl)}]",
+            f"kind = {toml_value(meta['kind'])}",
+            f"seats = {toml_value(meta['seats'])}",
+            f"propulsion = {toml_value(meta['propulsion'])}",
+        ]
+        if meta.get("amphibious"):
+            lines.append("amphibious = true")
+    (REPO / "data" / "transports.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, default=Path(r"C:\Program Files (x86)\Project Reality\Project Reality BF2"))
     parser.add_argument("--check-heightmaps", action="store_true")
+    parser.add_argument("--transports-only", action="store_true")
     args = parser.parse_args()
 
     game = Game(args.game)
+    spawners_by_map = collect_spawner_templates(game)
+    transports = build_transports(game, spawners_by_map)
+    write_transports(game, transports)
+    if args.transports_only:
+        print(f"PR {game.version}: {len(transports)} transports")
+        return
+
     source = game.python_config()
     levels = read_levels(game)
     vehicle_entries = vehicle_weapons(game, levels)
@@ -1108,7 +1419,10 @@ def main() -> None:
     )
     write_weapons(game, weapons, faction_names(source), levels)
     write_maps(game, levels, vehicle_entries)
-    print(f"PR {game.version}: {len(weapons)} weapons, {len(levels)} maps")
+    print(
+        f"PR {game.version}: {len(weapons)} weapons, {len(levels)} maps, "
+        f"{len(transports)} transports"
+    )
     if args.check_heightmaps:
         check_heightmaps(levels)
 
