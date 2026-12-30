@@ -3,12 +3,14 @@
 //! Jost + Barlow Semi Condensed typography, monochrome white-on-black active
 //! inversion, and strict semantic accents (Friendly Blue / Enemy Crimson).
 
+use std::hash::Hash;
 use std::sync::Arc;
 
+use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{
     pos2, vec2, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Frame, Margin, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, TextStyle,
-    Theme, Ui, Vec2, Visuals, WidgetInfo,
+    FontId, Frame, Margin, Response, RichText, Role, Sense, Shadow, Shape, Stroke, StrokeKind,
+    TextStyle, Theme, Ui, Vec2, Visuals, WidgetInfo,
 };
 
 const JOST_REGULAR: &[u8] = include_bytes!("../assets/fonts/Jost-Regular.ttf");
@@ -361,4 +363,83 @@ pub fn section_header(ui: &mut Ui, title: &str, colours: &Palette) {
         ui.painter()
             .hline(line_left..=line_right, y, Stroke::new(1.0, colours.hairline));
     }
+}
+
+/// BF5 collapsible section header with crisp 1px right-extending hairline and
+/// hover-safe foreground contrast (avoiding egui's default CollapsingHeader
+/// dark-on-dark hover inversion when `hovered.fg_stroke` is inverted).
+pub fn collapsing_section(
+    ui: &mut Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+    colours: &Palette,
+    add_body: impl FnOnce(&mut Ui),
+) {
+    let id = ui.make_persistent_id(id_salt);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    let narrow = ui.ctx().content_rect().width() < 720.0;
+    let row_h = if narrow { 32.0 } else { 22.0 };
+    let width = ui.available_width().max(64.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
+    if response.clicked() {
+        state.toggle(ui);
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), title));
+
+    if ui.is_rect_visible(rect) {
+        let open = state.is_open();
+        let hovered = response.hovered() || response.is_pointer_button_down_on();
+        let painter = ui.painter();
+        if hovered {
+            painter.rect_filled(rect, CornerRadius::ZERO, colours.border);
+        }
+        let fg = if open || hovered {
+            colours.text
+        } else {
+            colours.muted
+        };
+
+        // Crisp vector disclosure triangle (no font-glyph dependency).
+        let cx = rect.left() + 6.0;
+        let cy = rect.center().y;
+        let r = 3.5;
+        let tri = if open {
+            vec![
+                pos2(cx - r, cy - r * 0.6),
+                pos2(cx + r, cy - r * 0.6),
+                pos2(cx, cy + r * 0.8),
+            ]
+        } else {
+            vec![
+                pos2(cx - r * 0.6, cy - r),
+                pos2(cx + r * 0.8, cy),
+                pos2(cx - r * 0.6, cy + r),
+            ]
+        };
+        painter.add(Shape::convex_polygon(tri, fg, Stroke::NONE));
+
+        let text_left = rect.left() + 16.0;
+        let max_text_w = (rect.right() - text_left - 4.0).max(20.0);
+        let font = FontId::new(11.0, semibold_family());
+        let galley = painter.layout(title.to_owned(), font, Color32::PLACEHOLDER, max_text_w);
+        let text_pos = pos2(text_left, rect.center().y - galley.size().y * 0.5);
+        let text_right = text_left + galley.size().x;
+        painter.galley(text_pos, galley, fg);
+
+        let line_left = text_right + 8.0;
+        let line_right = rect.right();
+        if line_right > line_left && !hovered {
+            painter.hline(
+                line_left..=line_right,
+                cy,
+                Stroke::new(1.0, colours.hairline),
+            );
+        }
+    }
+
+    state.show_body_indented(&response, ui, |ui| {
+        ui.add_space(2.0);
+        add_body(ui);
+    });
 }

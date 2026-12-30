@@ -189,24 +189,6 @@ impl CalcApp {
                     self.canvas.reset();
                 }
             }
-            if theme::toggle_tile(ui, self.settings.grid, "GRID", colours, vec2(48.0, H))
-                .on_hover_text("Grid lines (G)")
-                .clicked()
-            {
-                self.settings.grid = !self.settings.grid;
-            }
-            if theme::toggle_tile(
-                ui,
-                self.settings.grid_labels,
-                "LABELS",
-                colours,
-                vec2(58.0, H),
-            )
-            .on_hover_text("Viewport-edge A-M / 1-13 ticks (L)")
-            .clicked()
-            {
-                self.settings.grid_labels = !self.settings.grid_labels;
-            }
             if theme::toggle_tile(ui, self.settings.dod, "DOD", colours, vec2(44.0, H))
                 .on_hover_text("Dome of Death restricted zones (D)")
                 .clicked()

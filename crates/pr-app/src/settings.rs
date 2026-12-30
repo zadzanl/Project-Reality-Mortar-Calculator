@@ -17,6 +17,19 @@ pub enum ProfileScale {
     Linear,
 }
 
+/// Which team's Opening Flow corridors are displayed on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FlowTeams {
+    Team1,
+    Team2,
+    #[default]
+    Both,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -62,6 +75,27 @@ pub struct Settings {
     pub always_on_top: bool,
     /// Only the readout, in a small window over the game.
     pub compact: bool,
+    /// Render the Opening Flow reachability/corridor overlay on the map (`O`).
+    pub flow_enabled: bool,
+    /// Opening Flow reachability horizon in minutes (`0..=7.5`, legacy key kept in minutes).
+    pub flow_horizon_min: f32,
+    /// Which team's Opening Flow corridors are shown.
+    pub flow_teams: FlowTeams,
+    /// Optional single mover class filter (`None` = merged across all movers).
+    pub flow_mover: Option<pr_core::MoverKind>,
+    /// Show corridor likelihood heatmap instead of time-to-arrival bands.
+    pub flow_likelihood: bool,
+    /// Exponent applied to corridor likelihood weights.
+    pub flow_exponent: f32,
+    /// Include land ground vehicles/infantry in Opening Flow.
+    #[serde(default = "default_true")]
+    pub flow_land: bool,
+    /// Include sea/amphibious watercraft in Opening Flow.
+    #[serde(default = "default_true")]
+    pub flow_sea: bool,
+    /// Include air transport helicopters in Opening Flow.
+    #[serde(default)]
+    pub flow_air: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +127,68 @@ impl Default for Settings {
             auto_sync_prspy: false,
             always_on_top: false,
             compact: false,
+            flow_enabled: false,
+            flow_horizon_min: 5.0,
+            flow_teams: FlowTeams::Both,
+            flow_mover: None,
+            flow_likelihood: true,
+            flow_exponent: 4.0,
+            flow_land: true,
+            flow_sea: true,
+            flow_air: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_defaults_and_legacy_json_deserialization() {
+        let defaults = Settings::default();
+        assert!(!defaults.flow_enabled);
+        assert_eq!(defaults.flow_horizon_min, 5.0);
+        assert_eq!(defaults.flow_teams, FlowTeams::Both);
+        assert_eq!(defaults.flow_mover, None);
+        assert!(defaults.flow_likelihood);
+        assert_eq!(defaults.flow_exponent, 4.0);
+        assert!(defaults.flow_land);
+        assert!(defaults.flow_sea);
+        assert!(!defaults.flow_air);
+
+        // Older persisted settings JSON without any `flow_*` keys must decode cleanly.
+        let legacy_json = r#"{"map":"muttrah_city_2","compact":true}"#;
+        let decoded: Settings = serde_json::from_str(legacy_json).expect("legacy json decodes");
+        assert_eq!(decoded.map.as_deref(), Some("muttrah_city_2"));
+        assert!(decoded.compact);
+        assert!(!decoded.flow_enabled);
+        assert_eq!(decoded.flow_horizon_min, 5.0);
+        assert_eq!(decoded.flow_teams, FlowTeams::Both);
+        assert_eq!(decoded.flow_mover, None);
+        assert!(decoded.flow_likelihood);
+        assert_eq!(decoded.flow_exponent, 4.0);
+        assert!(decoded.flow_land);
+        assert!(decoded.flow_sea);
+        assert!(!decoded.flow_air);
+    }
+
+    #[test]
+    fn settings_flow_fields_roundtrip() {
+        let settings = Settings {
+            flow_enabled: true,
+            flow_horizon_min: 8.5,
+            flow_teams: FlowTeams::Team2,
+            flow_mover: Some(pr_core::MoverKind::ApcWheeled),
+            flow_likelihood: false,
+            flow_exponent: 2.5,
+            flow_land: false,
+            flow_sea: false,
+            flow_air: true,
+            ..Settings::default()
+        };
+        let encoded = serde_json::to_string(&settings).expect("encodes");
+        let decoded: Settings = serde_json::from_str(&encoded).expect("decodes");
+        assert_eq!(decoded, settings);
     }
 }

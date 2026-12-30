@@ -5,11 +5,12 @@ use eframe::egui::{
     vec2, Align, Color32, Context, Frame, Grid, Label, Layout, Margin, RichText, Stroke, Ui,
 };
 use pr_core::{
-    calculate_azimuth, xy_to_grid, FiringSolution, ParkStatus, ParkingDelta, SightSetting,
-    SolutionError, SolutionWarning, Vec2, WeaponAvailability, WeaponCategory, WeaponProfile,
+    calculate_azimuth, xy_to_grid, DodTeam, FiringSolution, MoverKind, MoversConfig, ParkStatus,
+    ParkingDelta, Route, RouteFailure, SightSetting, SolutionError, SolutionWarning, Vec2,
+    WeaponAvailability, WeaponCategory, WeaponProfile,
 };
 
-use crate::app::CalcApp;
+use crate::app::{CalcApp, MOBILE_WIDTH};
 use crate::fire::{elevation_text, radio_call, tilt_hint, Shot};
 use crate::theme::{self, semibold_family, Palette};
 
@@ -637,38 +638,157 @@ impl CalcApp {
         theme::section_header(ui, "FIRE SOLUTION", colours);
         self.dod_warnings(ui);
         self.park_ring_banner(ui);
-        let Some(shot) = shots.get(self.mission.active) else {
-            let hint = if self.mission.launcher.is_none() {
-                "Shift+click map to place shooter"
-            } else {
-                "Click map to designate target"
+        if let Some(shot) = shots.get(self.mission.active) {
+            self.solution_card(ui, shot, true);
+            self.sight_preview(ui, shot);
+            if shot.solution.is_ok() {
+                ui.add_space(4.0);
+                let now_s = ui.input(|i| i.time);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(theme::action("COPY CALL", vec2(92.0, 26.0)))
+                        .on_hover_text("Ctrl+C")
+                        .clicked()
+                    {
+                        self.copy_call(ui.ctx());
+                    }
+                    if ui
+                        .add(theme::action("FIRED", vec2(66.0, 26.0)))
+                        .on_hover_text("Start live Time-of-Flight splash countdown")
+                        .clicked()
+                    {
+                        self.fire_active_salvo(now_s, shots);
+                    }
+                });
+            }
+            self.salvo_strip(ui, ui.input(|i| i.time));
+        } else {
+            let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+            let hint = match (self.mission.launcher.is_none(), narrow) {
+                (true, true) => "Tap SHOOTER, then tap map",
+                (true, false) => "Shift+click map to place shooter",
+                (false, true) => "Tap TARGET, then tap map",
+                (false, false) => "Click map to designate target",
             };
             ui.label(RichText::new(hint).color(colours.muted));
+        }
+        self.opening_flow_eta_card(ui);
+    }
+
+    fn opening_flow_eta_card(&self, ui: &mut Ui) {
+        if !self.settings.flow_enabled {
+            return;
+        }
+        let Some(target) = self.mission.active_target() else {
             return;
         };
-        self.solution_card(ui, shot, true);
-        self.sight_preview(ui, shot);
-        if shot.solution.is_ok() {
-            ui.add_space(4.0);
-            let now_s = ui.input(|i| i.time);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(theme::action("COPY CALL", vec2(92.0, 26.0)))
-                    .on_hover_text("Ctrl+C")
-                    .clicked()
-                {
-                    self.copy_call(ui.ctx());
-                }
-                if ui
-                    .add(theme::action("FIRED", vec2(66.0, 26.0)))
-                    .on_hover_text("Start live Time-of-Flight splash countdown")
-                    .clicked()
-                {
-                    self.fire_active_salvo(now_s, shots);
+        let colours = theme::palette(self.settings.dark);
+        let layer = self.active_dod_layer();
+        let dsm = self.map.as_ref().and_then(|m| m.dsm.as_ref());
+
+        ui.add_space(6.0);
+        Frame::NONE
+            .fill(colours.inset)
+            .stroke(Stroke::new(1.0, colours.hairline))
+            .inner_margin(Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("OPENING ROUTE ETA")
+                            .family(semibold_family())
+                            .size(11.0)
+                            .color(colours.muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("PR-derived estimate")
+                                .size(10.0)
+                                .color(colours.muted),
+                        );
+                    });
+                });
+                ui.add_space(3.0);
+
+                for team in [DodTeam::Team1, DodTeam::Team2] {
+                    if !crate::flow::team_enabled(self.settings.flow_teams, team) {
+                        continue;
+                    }
+                    let team_name = crate::flow::team_label(team, layer);
+                    let team_color = if team == DodTeam::Team1 {
+                        colours.danger
+                    } else {
+                        colours.friendly
+                    };
+                    match self.flow.route_eta(
+                        team,
+                        self.settings.flow_mover,
+                        target.at,
+                        &self.movers,
+                        dsm,
+                    ) {
+                        Ok((mover, route)) => {
+                            let mover_label = flow_route_label(&self.movers, mover, &route);
+                            let eta = format_mm_ss(route.eta_s);
+                            let dist = format!("{:.0} m", route.distance_m);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(team_name)
+                                        .family(semibold_family())
+                                        .size(11.5)
+                                        .color(team_color),
+                                );
+                                ui.label(
+                                    RichText::new(mover_label)
+                                        .size(11.5)
+                                        .color(colours.text),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{eta} · {dist}"))
+                                            .monospace()
+                                            .size(12.0)
+                                            .color(colours.text),
+                                    );
+                                });
+                            });
+                            if let Some(breakdown) = flow_route_breakdown(mover, &route) {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(breakdown)
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(colours.muted),
+                                    );
+                                });
+                            }
+                        }
+                        Err(reason) => {
+                            let err_text = route_failure_text(
+                                reason,
+                                self.settings.flow_mover,
+                                self.flow.domains(),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(team_name)
+                                        .family(semibold_family())
+                                        .size(11.5)
+                                        .color(team_color),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(err_text)
+                                            .size(11.5)
+                                            .color(colours.muted),
+                                    );
+                                });
+                            });
+                        }
+                    }
                 }
             });
-        }
-        self.salvo_strip(ui, ui.input(|i| i.time));
     }
 
     pub(crate) fn salvo_strip(&mut self, ui: &mut Ui, now_s: f64) {
@@ -1000,5 +1120,214 @@ impl CalcApp {
             self.fire_active_salvo(now_s, shots);
         }
         self.salvo_strip(ui, now_s);
+    }
+}
+
+/// Format an elapsed duration in seconds as `mm:ss` (`--:--` for invalid values).
+pub(crate) fn format_mm_ss(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "--:--".to_owned();
+    }
+    let total = seconds.round() as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// Display label for a resolved Opening Flow route (`Boat→Foot`, `Transport Heli (LZ)`,
+/// `<Class> (Amphib)`, or the mover profile label).
+pub(crate) fn flow_route_label(
+    movers: &MoversConfig,
+    mover: MoverKind,
+    route: &Route,
+) -> String {
+    if route.legs.len() >= 2 && route.transition.is_some() {
+        "Boat→Foot".to_owned()
+    } else if mover == MoverKind::Heli {
+        match route.airframe_label.as_deref().map(str::trim) {
+            Some(label) if !label.is_empty() => format!("{label} (LZ)"),
+            _ => "Transport Heli (LZ)".to_owned(),
+        }
+    } else if route.amphibious {
+        format!("{} (Amphib)", mover.label())
+    } else {
+        movers
+            .by_kind(mover)
+            .map(|p| p.label.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| mover.label())
+            .to_owned()
+    }
+}
+
+/// Compact phase timing breakdown (`warmup 43s + flight 51s + land 15s` or
+/// `board 10s + drive 95s`) for the `OPENING ROUTE ETA` card.
+fn flow_route_breakdown(mover: MoverKind, route: &Route) -> Option<String> {
+    let startup = route.startup_s.max(0.0).round() as u64;
+    let transit = route.transit_s().max(0.0).round() as u64;
+    let disembark = route.disembark_s.max(0.0).round() as u64;
+    if startup == 0 && disembark == 0 {
+        return None;
+    }
+    if mover == MoverKind::Heli {
+        Some(format!(
+            "warmup {startup}s + flight {transit}s + land {disembark}s"
+        ))
+    } else if route.legs.len() >= 2 && route.transition.is_some() {
+        Some(format!(
+            "board {startup}s + transit {transit}s + beach {disembark}s"
+        ))
+    } else if disembark > 0 {
+        Some(format!(
+            "board {startup}s + transit {transit}s + land {disembark}s"
+        ))
+    } else {
+        Some(format!("board {startup}s + drive {transit}s"))
+    }
+}
+
+fn route_failure_text(
+    failure: RouteFailure,
+    flow_mover: Option<MoverKind>,
+    domains: crate::flow::FlowDomains,
+) -> &'static str {
+    match failure {
+        RouteFailure::OutOfBounds => "Out of bounds",
+        RouteFailure::StartBlocked => "No valid start",
+        RouteFailure::GoalBlocked => {
+            if flow_mover == Some(MoverKind::Heli) || domains.air_only() {
+                "No clear LZ"
+            } else {
+                "Target blocked"
+            }
+        }
+        RouteFailure::NoPath => "No path",
+        RouteFailure::BeyondHorizon => "Beyond 7m30s horizon",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::FlowDomains;
+    use pr_core::{RouteLeg, RouteLegKind};
+
+    fn dummy_route(legs: Vec<RouteLeg>, transition: Option<Vec2>, amphibious: bool) -> Route {
+        Route {
+            polyline: Vec::new(),
+            distance_m: 100.0,
+            eta_s: 30.0,
+            startup_s: 0.0,
+            disembark_s: 0.0,
+            source_index: Some(0),
+            legs,
+            transition,
+            amphibious,
+            airframe_label: None,
+        }
+    }
+
+    #[test]
+    fn flow_route_breakdown_formats_ground_heli_and_boat_phases() {
+        let mut foot = dummy_route(Vec::new(), None, false);
+        foot.eta_s = 60.0;
+        assert_eq!(flow_route_breakdown(MoverKind::Foot, &foot), None);
+
+        let mut truck = dummy_route(Vec::new(), None, false);
+        truck.startup_s = 10.0;
+        truck.eta_s = 105.2;
+        assert_eq!(
+            flow_route_breakdown(MoverKind::Truck, &truck).as_deref(),
+            Some("board 10s + drive 95s")
+        );
+
+        let mut heli = dummy_route(Vec::new(), None, false);
+        heli.startup_s = 43.1;
+        heli.disembark_s = 15.0;
+        heli.eta_s = 109.3;
+        assert_eq!(
+            flow_route_breakdown(MoverKind::Heli, &heli).as_deref(),
+            Some("warmup 43s + flight 51s + land 15s")
+        );
+    }
+
+    #[test]
+    fn flow_route_labels_cover_boat_foot_heli_and_amphib() {
+        let movers = MoversConfig::load_default().expect("movers");
+        let boat_foot = dummy_route(
+            vec![
+                RouteLeg {
+                    kind: RouteLegKind::Sea,
+                    points: vec![Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0)],
+                    duration_s: 10.0,
+                    distance_m: 50.0,
+                },
+                RouteLeg {
+                    kind: RouteLegKind::Ground,
+                    points: vec![Vec2::new(50.0, 0.0), Vec2::new(100.0, 0.0)],
+                    duration_s: 20.0,
+                    distance_m: 50.0,
+                },
+            ],
+            Some(Vec2::new(50.0, 0.0)),
+            false,
+        );
+        assert_eq!(flow_route_label(&movers, MoverKind::Boat, &boat_foot), "Boat→Foot");
+
+        let heli = dummy_route(Vec::new(), None, false);
+        assert_eq!(
+            flow_route_label(&movers, MoverKind::Heli, &heli),
+            "Transport Heli (LZ)"
+        );
+
+        let mut named_heli = dummy_route(Vec::new(), None, false);
+        named_heli.airframe_label = Some("UH-60L".to_owned());
+        assert_eq!(
+            flow_route_label(&movers, MoverKind::Heli, &named_heli),
+            "UH-60L (LZ)"
+        );
+
+        let mut blank_heli = dummy_route(Vec::new(), None, false);
+        blank_heli.airframe_label = Some("   ".to_owned());
+        assert_eq!(
+            flow_route_label(&movers, MoverKind::Heli, &blank_heli),
+            "Transport Heli (LZ)"
+        );
+
+        let amphib_apc = dummy_route(Vec::new(), None, true);
+        assert_eq!(
+            flow_route_label(&movers, MoverKind::ApcWheeled, &amphib_apc),
+            "Wheeled APC (Amphib)"
+        );
+
+        let regular_apc = dummy_route(Vec::new(), None, false);
+        assert_eq!(
+            flow_route_label(&movers, MoverKind::ApcWheeled, &regular_apc),
+            "Wheeled APC"
+        );
+    }
+
+    #[test]
+    fn route_failure_text_reports_no_clear_lz_for_heli_or_air_only() {
+        let mixed = FlowDomains {
+            land: true,
+            sea: true,
+            air: true,
+        };
+        let air_only = FlowDomains {
+            land: false,
+            sea: false,
+            air: true,
+        };
+        assert_eq!(
+            route_failure_text(RouteFailure::GoalBlocked, Some(MoverKind::Heli), mixed),
+            "No clear LZ"
+        );
+        assert_eq!(
+            route_failure_text(RouteFailure::GoalBlocked, None, air_only),
+            "No clear LZ"
+        );
+        assert_eq!(
+            route_failure_text(RouteFailure::GoalBlocked, None, mixed),
+            "Target blocked"
+        );
     }
 }
