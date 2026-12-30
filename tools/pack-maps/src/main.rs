@@ -8,6 +8,7 @@
 //!         [--game "C:/.../Project Reality BF2"] [--out packed_maps] [--quality 75] [map ...]
 //!     cargo run --release -p pack-maps -- --manifest-only [--out packed_maps]
 //!     cargo run --release -p pack-maps -- --extract-dsm --game "C:/.../Project Reality BF2" [--out packed_maps] [map ...]
+//!     cargo run --release -p pack-maps -- --extract-roads --game "C:/.../Project Reality BF2" [--out packed_maps] [map ...]
 //!
 //! The WebP encoder is C (libwebp), so building this tool needs a C compiler.
 //! The calculator itself does not.
@@ -28,6 +29,7 @@ use serde::Deserialize;
 mod colmesh;
 mod dod;
 mod dsm;
+mod roads;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 /// A packed map's report line and size, or why it failed.
@@ -44,6 +46,7 @@ struct Args {
     manifest_only: bool,
     extract_dod: bool,
     extract_dsm: bool,
+    extract_roads: bool,
     only: Vec<String>,
 }
 
@@ -68,6 +71,7 @@ fn parse_args() -> Result<Args> {
         manifest_only: false,
         extract_dod: false,
         extract_dsm: false,
+        extract_roads: false,
         only: Vec::new(),
     };
     let mut out_set = false;
@@ -85,6 +89,10 @@ fn parse_args() -> Result<Args> {
             args.extract_dsm = true;
             continue;
         }
+        if arg == "--extract-roads" {
+            args.extract_roads = true;
+            continue;
+        }
         let mut value = || input.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--input" | "--maps" => args.input = Some(value()?.into()),
@@ -100,9 +108,13 @@ fn parse_args() -> Result<Args> {
     }
     let mode_count = usize::from(args.manifest_only)
         + usize::from(args.extract_dod)
-        + usize::from(args.extract_dsm);
+        + usize::from(args.extract_dsm)
+        + usize::from(args.extract_roads);
     if mode_count > 1 {
-        return Err("--manifest-only, --extract-dod, and --extract-dsm are mutually exclusive".into());
+        return Err(
+            "--manifest-only, --extract-dod, --extract-dsm, and --extract-roads are mutually exclusive"
+                .into(),
+        );
     }
     if args.extract_dod {
         if !out_set {
@@ -122,9 +134,18 @@ fn parse_args() -> Result<Args> {
         }
         return Ok(args);
     }
+    if args.extract_roads {
+        if args.input.is_some() {
+            return Err("--extract-roads cannot be combined with --input".into());
+        }
+        if args.game.is_none() {
+            return Err("--extract-roads requires --game <PR BF2 install dir>".into());
+        }
+        return Ok(args);
+    }
     if !args.manifest_only && args.input.is_none() {
         return Err(
-            "missing --input <dir> (or pass --manifest-only / --extract-dod / --extract-dsm)"
+            "missing --input <dir> (or pass --manifest-only / --extract-dod / --extract-dsm / --extract-roads)"
                 .into(),
         );
     }
@@ -361,6 +382,10 @@ fn main() -> Result<()> {
     if args.extract_dsm {
         let game = args.game.as_deref().ok_or("missing --game")?;
         return dsm::extract_dsm_all(game, &args.out, &catalog, &args.only);
+    }
+    if args.extract_roads {
+        let game = args.game.as_deref().ok_or("missing --game")?;
+        return roads::extract_roads_all(game, &args.out, &catalog, &args.only);
     }
 
     fs::create_dir_all(&args.out)?;
