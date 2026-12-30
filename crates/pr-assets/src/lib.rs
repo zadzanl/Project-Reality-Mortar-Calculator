@@ -17,7 +17,9 @@ pub mod manifest;
 pub mod provider;
 pub mod roads;
 
-pub use dod::{decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog};
+pub use dod::{
+    decode_dod_catalog, encode_dod_catalog, load_default_dod_catalog, MAX_DOD_PACK_BYTES,
+};
 pub use dsm::{decode_dsm, encode_dsm, DSM_MAGIC, MAX_DSM_PACK_BYTES};
 pub use manifest::{is_valid_map_id, pretty_map_name, MapManifest, MapManifestEntry, MANIFEST_VERSION};
 pub use provider::{DsmCallback, MapProvider, MemoryMapProvider, PackCallback, RoadsCallback};
