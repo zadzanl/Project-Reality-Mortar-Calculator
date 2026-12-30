@@ -22,10 +22,10 @@ android {
         }
     }
 
-    // `.prmap` and `.prdsm` files are already compressed; storing them
+    // `.prmap`, `.prdsm`, and `.prroad` files are already compressed; storing them
     // uncompressed avoids double-compression overhead during AssetManager reads.
     androidResources {
-        noCompress += ["prmap", "prdsm"]
+        noCompress += ["prmap", "prdsm", "prroad"]
     }
 
     // Store native `.so` uncompressed and 16 KB aligned for Android 15+ devices.

@@ -112,10 +112,15 @@ if ! maps_ready; then
             cp -p "$map_file" "$staged_dir/"
         fi
     done
-    # Keep optional building-height sidecars when the release contains them.
+    # Keep optional building-height and road-class sidecars when the release contains them.
     for dsm_file in "$source_dir"/*.prdsm; do
         if [ -f "$dsm_file" ]; then
             cp -p "$dsm_file" "$staged_dir/"
+        fi
+    done
+    for road_file in "$source_dir"/*.prroad; do
+        if [ -f "$road_file" ]; then
+            cp -p "$road_file" "$staged_dir/"
         fi
     done
 

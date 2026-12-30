@@ -1,18 +1,33 @@
 // Two-tier Offline Service Worker for PR Mortar Calculator:
 // - Tier 1 (SHELL_CACHE): precaches the app shell (.html, .js, .wasm, icons,
 //   webmanifest) and caches packed_maps/manifest.json on demand.
-// - Tier 2 (MAPS_CACHE): caches each .prmap and optional .prdsm sidecar on first
-//   open (cache-first thereafter), validating magic headers and size caps before
-//   evicting prior cache entries.
+// - Tier 2 (MAPS_CACHE): caches each .prmap and optional .prdsm / .prroad sidecar
+//   on first open (cache-first thereafter), validating magic headers and size caps
+//   before evicting prior cache entries.
 
-const SHELL_CACHE = "pr-mortar-shell-v9";
+const SHELL_CACHE = "pr-mortar-shell-v10";
 const MAPS_CACHE = "pr-mortar-maps-v1";
 
-// Must stay in sync with crates/pr-assets/src/{lib.rs,dsm.rs,provider.rs}.
+// Must stay in sync with crates/pr-assets/src/{lib.rs,dsm.rs,roads.rs,provider.rs}.
 const PRMAP_MAGIC = [0x50, 0x52, 0x4d, 0x41, 0x50, 0x01, 0x00, 0x00]; // "PRMAP\x01\0\0"
 const PRDSM_MAGIC = [0x50, 0x52, 0x44, 0x53, 0x4d, 0x01, 0x00, 0x00]; // "PRDSM\x01\0\0"
+const PRROAD_MAGIC = [0x50, 0x52, 0x52, 0x4f, 0x41, 0x44, 0x01, 0x00]; // "PRROAD\x01\0"
 const MAX_PRMAP_BYTES = 64 * 1024 * 1024;
 const MAX_PRDSM_BYTES = 16 * 1024 * 1024;
+const MAX_PRROAD_BYTES = 16 * 1024 * 1024;
+
+const MAP_ASSET_SPECS = {
+  prmap: { magic: PRMAP_MAGIC, maxBytes: MAX_PRMAP_BYTES },
+  prdsm: { magic: PRDSM_MAGIC, maxBytes: MAX_PRDSM_BYTES },
+  prroad: { magic: PRROAD_MAGIC, maxBytes: MAX_PRROAD_BYTES },
+};
+
+function resolveMapAssetKind(pathname) {
+  if (pathname.endsWith(".prmap")) return "prmap";
+  if (pathname.endsWith(".prdsm")) return "prdsm";
+  if (pathname.endsWith(".prroad")) return "prroad";
+  return null;
+}
 
 const SHELL_ASSETS = [
   "./",
@@ -140,12 +155,14 @@ async function readBodyCapped(response, maxBytes) {
   return new Uint8Array(ab);
 }
 
-async function validateMapAssetResponse(copy, isDsm) {
+async function validateMapAssetResponse(copy, assetKind) {
+  const spec = MAP_ASSET_SPECS[assetKind];
+  if (!spec) return null;
   if (copy.status !== 200 || copy.type !== "basic") return null;
   const contentType = (copy.headers.get("content-type") || "").toLowerCase();
   if (contentType.includes("text/html")) return null;
 
-  const maxBytes = isDsm ? MAX_PRDSM_BYTES : MAX_PRMAP_BYTES;
+  const { maxBytes, magic: expectedMagic } = spec;
   const lenHeader = copy.headers.get("content-length");
   if (lenHeader !== null && lenHeader.trim() !== "") {
     const declared = Number(lenHeader);
@@ -155,7 +172,6 @@ async function validateMapAssetResponse(copy, isDsm) {
   const buf = await readBodyCapped(copy, maxBytes);
   if (!buf || buf.byteLength < 8 || buf.byteLength > maxBytes) return null;
 
-  const expectedMagic = isDsm ? PRDSM_MAGIC : PRMAP_MAGIC;
   if (!hasMagic(buf, expectedMagic)) return null;
 
   // Strip content-encoding and set exact decoded content-length so compressed
@@ -177,11 +193,10 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Tier 2: .prmap archives & .prdsm sidecars — cache-first on demand,
+  // Tier 2: .prmap archives & .prdsm / .prroad sidecars — cache-first on demand,
   // validated against magic/size caps before evicting prior cache entries.
-  const isPrmap = url.pathname.endsWith(".prmap");
-  const isPrdsm = url.pathname.endsWith(".prdsm");
-  if (isPrmap || isPrdsm) {
+  const assetKind = resolveMapAssetKind(url.pathname);
+  if (assetKind) {
     event.respondWith(
       caches.open(MAPS_CACHE).then(async (cache) => {
         const cached = await cache.match(request);
@@ -193,7 +208,7 @@ self.addEventListener("fetch", (event) => {
             const copy = response.clone();
             event.waitUntil(
               (async () => {
-                const validated = await validateMapAssetResponse(copy, isPrdsm);
+                const validated = await validateMapAssetResponse(copy, assetKind);
                 if (!validated) return;
                 // Evict superseded versioned/unversioned entries only after validation passes.
                 const keys = await cache.keys();
@@ -214,7 +229,7 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         } catch (_) {
-          // Offline fallback for pre-upgrade unversioned cached `.prmap` / `.prdsm` entries.
+          // Offline fallback for pre-upgrade unversioned cached `.prmap` / `.prdsm` / `.prroad` entries.
           const legacy = await cache.match(request, { ignoreSearch: true });
           if (legacy) return tagOfflineLegacy(legacy);
           return new Response("Map offline and not cached", { status: 503 });
