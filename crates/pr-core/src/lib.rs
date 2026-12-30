@@ -8,6 +8,7 @@ pub mod dod;
 pub mod dsm;
 pub mod grid;
 pub mod heightmap;
+pub mod movers;
 pub mod roads;
 pub mod trajectory;
 pub mod weapons;
@@ -39,6 +40,11 @@ pub use grid::{
     GridRef, GRID_COLUMNS,
 };
 pub use heightmap::Heightmap;
+pub use movers::{
+    AirFlightProfile, HeliArchitecture, HeliCatalog, HeliCatalogError, HeliProfile, HeliReference,
+    MoverDomain, MoverKind, MoverProfile, MoversConfig, MoversError, HELI_CRUISE_EFFICIENCY,
+    HELI_MANEUVER_EFFICIENCY, HELI_PILOT_ENTRY_S, HELI_WARMUP_MARGIN_S,
+};
 pub use roads::{
     RoadClass, RoadError, RoadGrid, RoadTile, MAX_ROAD_GRID, MAX_ROAD_TILES, ROAD_TILE_CELLS,
     ROAD_TILE_DIM,

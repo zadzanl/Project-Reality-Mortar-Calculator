@@ -1,0 +1,281 @@
+# Mover catalog for Opening Flow reachability and route/ETA estimation.
+#
+# PROVENANCE NOTICE:
+# These speeds are CALIBRATED PR-DERIVED ESTIMATES, NOT exact game-file km/h
+# constants. PR:BF2 v1.9.0.1 `.con`/`.tweak` files do not contain an explicit
+# absolute ground top-speed field (`ObjectTemplate.setMaxSpeed` is vector-valued
+# on steering/turret/throttle axes, `c_ETNewCar2` is force-limited inside
+# PRBF2.exe, and `c_ETTank` omits `newCar2.*` fields). Infantry base speeds
+# (`phy-soldier-*-speed`) live in compiled `PRBF2.exe` and are absent from
+# archive scripts. See:
+#   openspec/changes/opening-flow-simulator/artifacts/research-001-vehicle-speed.md
+#
+# Each `[mover.sources]` entry tags its field as one of:
+#   - "published:<url>"             community/manual reference range
+#   - "extracted:<archive!entry>"   directly read from PR:BF2 game archives
+#   - "assumed"                     calibrated estimate or v1 modelling default
+#
+# Optional `[mover.reference]` blocks record extracted PR:BF2 v1.9.0.1
+# drivetrain/stamina parameters for a representative template (informational;
+# used for relative ranking and auditability, not naive redline conversion).
+
+version = 1
+
+[[mover]]
+id = "foot"
+label = "Infantry"
+road_paved_mps = 3.5
+road_dirt_mps = 3.5
+offroad_mps = 3.5
+max_grade_deg = 45.0
+grade_k = 0.0
+min_width_m = 1.0
+boarding_delay_s = 0.0
+
+[mover.sources]
+road_paved_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFV4iU5DM55t2nYeKJbXhBv9dVlpwfZOCwmJyjxtKCnjJsWKgEdBWOSuVdiKfJcJf-lbsolUkcJDtFgR4jTp-abXqAULfIVZx5xUJHlneSQhCD446MyLQdBB3x8DkFVOOMIx6EXit-I_g=="
+road_dirt_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFV4iU5DM55t2nYeKJbXhBv9dVlpwfZOCwmJyjxtKCnjJsWKgEdBWOSuVdiKfJcJf-lbsolUkcJDtFgR4jTp-abXqAULfIVZx5xUJHlneSQhCD446MyLQdBB3x8DkFVOOMIx6EXit-I_g=="
+offroad_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFV4iU5DM55t2nYeKJbXhBv9dVlpwfZOCwmJyjxtKCnjJsWKgEdBWOSuVdiKfJcJf-lbsolUkcJDtFgR4jTp-abXqAULfIVZx5xUJHlneSQhCD446MyLQdBB3x8DkFVOOMIx6EXit-I_g=="
+max_grade_deg = "assumed (calibrated infantry climb cutoff; Tobler-shaped grade factor)"
+grade_k = "assumed (unused for Foot; Tobler-shaped formula normalized to 1.0 flat)"
+min_width_m = "assumed (physical infantry passage width estimate)"
+boarding_delay_s = "assumed (v1 default: infantry spawn ready on foot)"
+
+[mover.reference]
+representative_template = "soldiers/common/bodyarmor.tweak"
+mass_kg = 200.0
+sprint_recover_s = 30.0
+sprint_dissipation_s = 30.0
+sprint_limit = 0.5
+
+[[mover]]
+id = "bike"
+label = "Bike / ATV"
+road_paved_mps = 27.0
+road_dirt_mps = 22.0
+offroad_mps = 16.0
+max_grade_deg = 32.0
+grade_k = 3.0
+min_width_m = 1.5
+boarding_delay_s = 5.0
+
+[mover.sources]
+road_paved_mps = "assumed (PR-derived estimate above HMMWV; no published PR table entry; ref objects_vehicles_server.zip!vehicles/civilian/civ_bik_atv/civ_bik_atv.tweak)"
+road_dirt_mps = "assumed (PR-derived estimate scaled down for dirt resistance)"
+offroad_mps = "assumed (PR-derived estimate scaled down for off-road resistance)"
+max_grade_deg = "assumed (calibrated climb limit; no slope cap in .tweak)"
+grade_k = "assumed (calibrated uphill penalty; relative ranking informed by slopeTorqueMod)"
+min_width_m = "assumed (physical corridor width estimate)"
+boarding_delay_s = "assumed (calibrated single-rider mount and roll-out delay)"
+
+[mover.reference]
+representative_template = "vehicles/civilian/civ_bik_atv/civ_bik_atv.tweak"
+mass_kg = 500.0
+torque = 350.0
+differential = 2.9
+wheel_radius_m = 0.3101
+slope_torque_mod = 0.95
+
+[[mover]]
+id = "jeep"
+label = "Jeep / Light"
+road_paved_mps = 25.0
+road_dirt_mps = 19.0
+offroad_mps = 13.0
+max_grade_deg = 28.0
+grade_k = 4.0
+min_width_m = 2.5
+boarding_delay_s = 8.0
+water_mps = 3.2
+min_depth_m = 0.5
+min_bridge_clearance_m = 5.0
+
+[mover.sources]
+road_paved_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFBqjUn4bWgvi2-bEJfNbtUpm9ixOnUeM_g3bMMQQ3A40hB4FwzH0vbGbwCmNqFPTcIQMlF2uwBlhqVfYh5gS384MkVg435OMPBZCt-tivZ_MTiJQC8pLthpmDkrqdf21skI3svu_eZzGY="
+road_dirt_mps = "assumed (PR-derived estimate scaled down from published HMMWV road speed)"
+offroad_mps = "assumed (PR-derived estimate scaled down for off-road resistance)"
+max_grade_deg = "assumed (calibrated climb limit; no slope cap in .tweak)"
+grade_k = "assumed (calibrated uphill penalty; relative ranking informed by slopeTorqueMod)"
+min_width_m = "assumed (physical corridor width estimate)"
+boarding_delay_s = "assumed (calibrated light-vehicle boarding and roll-out delay)"
+water_mps = "assumed (calibrated amphibious swimming speed for afloat land vehicles)"
+min_depth_m = "assumed (minimum water depth below water_level for amphibious swimming)"
+min_bridge_clearance_m = "assumed (minimum vertical clearance under bridges for afloat transit)"
+
+[mover.reference]
+representative_template = "vehicles/land/idf_jep_hmmwv/idf_jep_hmmwv.tweak"
+mass_kg = 1800.0
+torque = 300.0
+differential = 4.0
+wheel_radius_m = 0.4453
+slope_torque_mod = 0.5
+
+[[mover]]
+id = "apc_wheeled"
+label = "Wheeled APC"
+road_paved_mps = 23.5
+road_dirt_mps = 17.5
+offroad_mps = 12.0
+max_grade_deg = 28.0
+grade_k = 4.5
+min_width_m = 3.5
+boarding_delay_s = 15.0
+water_mps = 3.2
+min_depth_m = 0.5
+min_bridge_clearance_m = 5.0
+
+[mover.sources]
+road_paved_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFBqjUn4bWgvi2-bEJfNbtUpm9ixOnUeM_g3bMMQQ3A40hB4FwzH0vbGbwCmNqFPTcIQMlF2uwBlhqVfYh5gS384MkVg435OMPBZCt-tivZ_MTiJQC8pLthpmDkrqdf21skI3svu_eZzGY="
+road_dirt_mps = "assumed (PR-derived estimate scaled down from published Stryker/BTR-80 road speed)"
+offroad_mps = "assumed (PR-derived estimate scaled down for off-road resistance)"
+max_grade_deg = "assumed (calibrated climb limit; no slope cap in .tweak)"
+grade_k = "assumed (calibrated uphill penalty; relative ranking informed by slopeTorqueMod)"
+min_width_m = "assumed (physical corridor width estimate)"
+boarding_delay_s = "assumed (calibrated crewman kit, boarding, and wheeled-APC roll-out delay)"
+water_mps = "assumed (calibrated amphibious swimming speed for afloat land vehicles)"
+min_depth_m = "assumed (minimum water depth below water_level for amphibious swimming)"
+min_bridge_clearance_m = "assumed (minimum vertical clearance under bridges for afloat transit)"
+
+[mover.reference]
+representative_template = "vehicles/land/us_apc_stryker/us_apc_stryker.tweak"
+mass_kg = 2500.0
+torque = 300.0
+differential = 6.0
+wheel_radius_m = 0.5810
+slope_torque_mod = 1.0
+
+[[mover]]
+id = "truck"
+label = "Truck / Logi"
+road_paved_mps = 22.0
+road_dirt_mps = 15.5
+offroad_mps = 10.0
+max_grade_deg = 22.0
+grade_k = 5.5
+min_width_m = 3.5
+boarding_delay_s = 10.0
+
+[mover.sources]
+road_paved_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHDVSK7Lp7mx_QA5dN7qxJ7b_nbG6s5ZkcJX2pJXGFxbpNzTEAKVMjgW0tLeyuiY4cMwPf6Nb62f8V3lDdZpCLMKp2eJ_jowudYLyTN0N0leMmyiU0sob2HvCk77vh9-121HuSskg=="
+road_dirt_mps = "assumed (PR-derived estimate scaled down from published logistics truck road speed)"
+offroad_mps = "assumed (PR-derived estimate scaled down for off-road resistance)"
+max_grade_deg = "assumed (calibrated climb limit; no slope cap in .tweak)"
+grade_k = "assumed (calibrated uphill penalty; heavy engineBrakeTorque/frictionMod)"
+min_width_m = "assumed (physical corridor width estimate)"
+boarding_delay_s = "assumed (calibrated squad boarding and roll-out delay for troop/logi trucks)"
+
+[mover.reference]
+representative_template = "vehicles/land/us_trk_logistics/us_trk_logistics.tweak"
+mass_kg = 5000.0
+torque = 500.0
+differential = 6.0
+wheel_radius_m = 0.4903
+slope_torque_mod = 0.5
+
+[[mover]]
+id = "apc_tracked"
+label = "Tracked APC / IFV"
+road_paved_mps = 18.5
+road_dirt_mps = 14.5
+offroad_mps = 11.0
+max_grade_deg = 35.0
+grade_k = 3.5
+min_width_m = 3.8
+boarding_delay_s = 20.0
+water_mps = 3.2
+min_depth_m = 0.5
+min_bridge_clearance_m = 5.0
+
+[mover.sources]
+road_paved_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHDVSK7Lp7mx_QA5dN7qxJ7b_nbG6s5ZkcJX2pJXGFxbpNzTEAKVMjgW0tLeyuiY4cMwPf6Nb62f8V3lDdZpCLMKp2eJ_jowudYLyTN0N0leMmyiU0sob2HvCk77vh9-121HuSskg=="
+road_dirt_mps = "assumed (PR-derived estimate interpolated between published tracked road and off-road bands)"
+offroad_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHDVSK7Lp7mx_QA5dN7qxJ7b_nbG6s5ZkcJX2pJXGFxbpNzTEAKVMjgW0tLeyuiY4cMwPf6Nb62f8V3lDdZpCLMKp2eJ_jowudYLyTN0N0leMmyiU0sob2HvCk77vh9-121HuSskg=="
+max_grade_deg = "assumed (calibrated climb limit for tracked chassis)"
+grade_k = "assumed (calibrated uphill penalty for tracked chassis)"
+min_width_m = "assumed (physical corridor width estimate)"
+boarding_delay_s = "assumed (calibrated crewman kit, squad boarding, and tracked-IFV startup delay)"
+water_mps = "assumed (calibrated amphibious swimming speed for afloat land vehicles)"
+min_depth_m = "assumed (minimum water depth below water_level for amphibious swimming)"
+min_bridge_clearance_m = "assumed (minimum vertical clearance under bridges for afloat transit)"
+
+[mover.reference]
+representative_template = "vehicles/land/us_ifv_m2a2/us_ifv_m2a2.tweak"
+mass_kg = 10000.0
+torque = 200.0
+differential = 22.0
+wheel_radius_m = 0.3339
+
+[[mover]]
+id = "tank"
+label = "Tank / MBT"
+road_paved_mps = 17.5
+road_dirt_mps = 13.5
+offroad_mps = 10.5
+max_grade_deg = 35.0
+grade_k = 4.0
+min_width_m = 4.0
+boarding_delay_s = 20.0
+water_mps = 3.2
+min_depth_m = 0.5
+min_bridge_clearance_m = 5.0
+
+[mover.sources]
+road_paved_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHDVSK7Lp7mx_QA5dN7qxJ7b_nbG6s5ZkcJX2pJXGFxbpNzTEAKVMjgW0tLeyuiY4cMwPf6Nb62f8V3lDdZpCLMKp2eJ_jowudYLyTN0N0leMmyiU0sob2HvCk77vh9-121HuSskg=="
+road_dirt_mps = "assumed (PR-derived estimate interpolated between published tracked road and off-road bands)"
+offroad_mps = "published:https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHDVSK7Lp7mx_QA5dN7qxJ7b_nbG6s5ZkcJX2pJXGFxbpNzTEAKVMjgW0tLeyuiY4cMwPf6Nb62f8V3lDdZpCLMKp2eJ_jowudYLyTN0N0leMmyiU0sob2HvCk77vh9-121HuSskg=="
+max_grade_deg = "assumed (calibrated climb limit for tracked chassis)"
+grade_k = "assumed (calibrated uphill penalty for tracked chassis)"
+min_width_m = "assumed (physical corridor width estimate)"
+boarding_delay_s = "assumed (calibrated crewman kit and MBT startup delay)"
+water_mps = "assumed (calibrated amphibious swimming speed for afloat land vehicles)"
+min_depth_m = "assumed (minimum water depth below water_level for amphibious swimming)"
+min_bridge_clearance_m = "assumed (minimum vertical clearance under bridges for afloat transit)"
+
+[mover.reference]
+representative_template = "vehicles/land/us_tnk_m1a2/us_tnk_m1a2.tweak"
+mass_kg = 25000.0
+torque = 200.0
+differential = 21.0
+wheel_radius_m = 0.3130
+
+[[mover]]
+id = "boat"
+label = "Boat"
+water_mps = 15.0
+boarding_delay_s = 10.0
+disembark_s = 5.0
+min_width_m = 3.5
+min_depth_m = 0.5
+min_bridge_clearance_m = 5.0
+
+[mover.sources]
+water_mps = "assumed (PR-derived water cruise estimate across c_ETShip RIB/LCVP templates)"
+boarding_delay_s = "assumed (v1 default boat boarding/launch delay)"
+disembark_s = "assumed (v1 default beach disembark delay)"
+min_width_m = "assumed (waterway corridor width estimate)"
+min_depth_m = "assumed (minimum water depth below water_level for hull draft)"
+min_bridge_clearance_m = "assumed (minimum vertical clearance under bridges for boat passage)"
+
+[mover.reference]
+# PR:BF2 c_ETShip .tweak files: boat_rib_*, us_lcvp
+representative_template = "vehicles/sea/boat_rib_rhino/boat_rib_rhino.tweak (c_ETShip; see also us_lcvp)"
+
+[[mover]]
+id = "heli"
+label = "Transport Heli"
+air_mps = 36.0
+boarding_delay_s = 45.0
+disembark_s = 15.0
+lz_radius_m = 10.0
+lz_max_grade_deg = 12.0
+
+[mover.sources]
+air_mps = "assumed (practical point-to-point transport helicopter cruise estimate, ~0.72x idealized max-pitch trim)"
+boarding_delay_s = "assumed (~10 s pilot kit/squad boarding + ~35 s PR:BF2 idle rotor warmup before safe liftoff)"
+disembark_s = "assumed (v1 default flare, touchdown, and squad disembark delay)"
+lz_radius_m = "assumed (minimum flat-patch radius for safe transport helicopter LZ)"
+lz_max_grade_deg = "assumed (maximum terrain slope for safe transport helicopter LZ)"
+
+[mover.reference]
+# PR:BF2 c_ETHelicopter .tweak files: us_the_uh60, ru_the_mi8
+representative_template = "vehicles/air/us_the_uh60/us_the_uh60.tweak (c_ETHelicopter; see also ru_the_mi8)"
