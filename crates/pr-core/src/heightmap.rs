@@ -65,14 +65,20 @@ impl Heightmap {
         self.elevation_at_inner(x, y, true)
     }
 
+    /// Sample raw heightmap elevation in meters at world `(x, y)` **without**
+    /// clamping up to `water_level` (returns `0.0` for non-finite coordinates).
+    pub fn raw_elevation_at(&self, x: f64, y: f64) -> f64 {
+        self.raw_elevation_at_inner(x, y, true)
+    }
+
     /// Sample elevation **without** Y-flip (strictly for diagnosing legacy JS test divergence).
     pub fn elevation_at_unflipped(&self, x: f64, y: f64) -> f64 {
         self.elevation_at_inner(x, y, false)
     }
 
-    fn elevation_at_inner(&self, x: f64, y: f64, flip_y: bool) -> f64 {
+    fn raw_elevation_at_inner(&self, x: f64, y: f64, flip_y: bool) -> f64 {
         if !x.is_finite() || !y.is_finite() {
-            return self.water_level.unwrap_or(0.0);
+            return 0.0;
         }
         let cx = x.clamp(0.0, self.map_size);
         let cy = y.clamp(0.0, self.map_size);
@@ -83,7 +89,14 @@ impl Heightmap {
         let py = cy * ppm;
         let sample_y = if flip_y { max_idx - py } else { py };
 
-        let ground = (self.bilinear(px, sample_y) / 65535.0) * self.height_scale;
+        (self.bilinear(px, sample_y) / 65535.0) * self.height_scale
+    }
+
+    fn elevation_at_inner(&self, x: f64, y: f64, flip_y: bool) -> f64 {
+        if !x.is_finite() || !y.is_finite() {
+            return self.water_level.unwrap_or(0.0);
+        }
+        let ground = self.raw_elevation_at_inner(x, y, flip_y);
         match self.water_level {
             Some(water) => ground.max(water),
             None => ground,
@@ -130,5 +143,28 @@ impl Heightmap {
         let z_behind = self.elevation_at(x - dir_x * span, y - dir_y * span);
 
         ((z_ahead - z_behind) / (2.0 * span)).atan().to_degrees()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_elevation_at_ignores_water_level_and_handles_non_finite() {
+        // Row 0 = South edge, Row 1 = North edge.
+        // Put low terrain (0) on North (y=0, row 1) and high terrain (65535) on South (y=100, row 0).
+        let hm = Heightmap::new(2, 100.0, 100.0, vec![65535, 65535, 0, 0])
+            .expect("valid heightmap")
+            .with_water_level(Some(25.0));
+
+        assert!((hm.raw_elevation_at(50.0, 0.0) - 0.0).abs() < 1e-9);
+        assert!((hm.elevation_at(50.0, 0.0) - 25.0).abs() < 1e-9);
+        assert!((hm.raw_elevation_at(50.0, 100.0) - 100.0).abs() < 1e-9);
+        assert!((hm.elevation_at(50.0, 100.0) - 100.0).abs() < 1e-9);
+
+        assert_eq!(hm.raw_elevation_at(f64::NAN, 50.0), 0.0);
+        assert_eq!(hm.raw_elevation_at(50.0, f64::INFINITY), 0.0);
+        assert_eq!(hm.elevation_at(f64::NAN, 50.0), 25.0);
     }
 }

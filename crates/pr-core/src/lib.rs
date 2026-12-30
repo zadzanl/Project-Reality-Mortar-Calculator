@@ -10,6 +10,7 @@ pub mod grid;
 pub mod heightmap;
 pub mod movers;
 pub mod roads;
+pub mod routing;
 pub mod trajectory;
 pub mod weapons;
 
@@ -29,7 +30,7 @@ pub use ballistics::{
 pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
     DodLayer, DodTeam, DodZone, LayerAssets, LayerEmplacement, LayerVehicleSpawn, MortarStatus,
-    WeaponAvailability,
+    WeaponAvailability, AIR_SEA_OOB_HALF_MAP_MULT,
 };
 pub use dsm::{
     DsmCellSpan, DsmError, DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM, MAX_DSM_GRID,
@@ -48,6 +49,13 @@ pub use movers::{
 pub use roads::{
     RoadClass, RoadError, RoadGrid, RoadTile, MAX_ROAD_GRID, MAX_ROAD_TILES, ROAD_TILE_CELLS,
     ROAD_TILE_DIM,
+};
+pub use routing::{
+    air_flight_time_s, extract_shoreline_dismount_sources, flight_time_1d, flow_likelihood,
+    route_boat_to_land, solve_air_field, solve_air_field_per_source, AirField, AirSource,
+    CostField, DomainMode, FieldSearch, LikelihoodField, MergedField, NavGrid, Route,
+    RouteFailure, RouteLeg, RouteLegKind, RoutingError, SearchStatus, ShorelineSeeds, Source,
+    WinnerSlot,
 };
 pub use trajectory::{PoweredMotor, Trajectory};
 pub use weapons::{

@@ -10,7 +10,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Vec2, WeaponCategory, WeaponProfile};
+use crate::{
+    MoverDomain, MoverKind, MoversConfig, Source, Vec2, WeaponCategory, WeaponProfile,
+};
+
+/// Symmetric out-of-bounds allowance (in half-map multiples from map centre)
+/// for air and sea transport spawners placed off the playable terrain square.
+pub const AIR_SEA_OOB_HALF_MAP_MULT: f64 = 4.0;
 
 /// Which team's main base a Dome of Death protects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
