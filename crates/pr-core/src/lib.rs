@@ -29,8 +29,9 @@ pub use ballistics::{
 };
 pub use dod::{
     bf2_to_map, clean_polygon, point_in_polygon, signed_area2, triangulate_polygon, DodCatalog,
-    DodLayer, DodTeam, DodZone, LayerAssets, LayerEmplacement, LayerVehicleSpawn, MortarStatus,
-    WeaponAvailability, AIR_SEA_OOB_HALF_MAP_MULT,
+    DodLayer, DodTeam, DodZone, LayerAssets, LayerControlPoint, LayerEmplacement,
+    LayerSpawnCluster, LayerTransportSpawn, LayerVehicleSpawn, MortarStatus, OpeningSource,
+    SpawnKind, WeaponAvailability, AIR_SEA_OOB_HALF_MAP_MULT,
 };
 pub use dsm::{
     DsmCellSpan, DsmError, DsmGrid, DsmTile, DSM_TILE_CELLS, DSM_TILE_DIM, MAX_DSM_GRID,

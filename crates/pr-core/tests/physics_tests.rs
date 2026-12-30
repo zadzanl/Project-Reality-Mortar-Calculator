@@ -754,6 +754,11 @@ fn fire_from_ring_matches_flat_range_terrain_relief_blocks_dods_ttl_and_driver_d
         }],
         emplacements: Vec::new(),
         assets: Default::default(),
+        spawns: Vec::new(),
+        control_points: Vec::new(),
+        transports: Vec::new(),
+        unmodelled_helis: [0, 0],
+        unmodelled_boats: [0, 0],
     };
     let hazard_opts = FireFromOptions {
         dod_layer: Some(&dod_layer),

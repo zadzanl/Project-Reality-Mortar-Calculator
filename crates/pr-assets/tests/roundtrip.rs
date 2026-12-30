@@ -214,7 +214,9 @@ fn bundled_dod_catalog_roundtrips_matches_adak_and_triangulates_all_maps() {
     assert!(catalog.maps.len() >= 80, "{} maps", catalog.maps.len());
 
     let encoded = encode_dod_catalog(&catalog).expect("encode");
-    assert!(encoded.len() < 150 * 1024, "too large: {} bytes", encoded.len());
+    // Option A (Phase C): 0.1 m / 1 deg rounded CPs, spawn clusters, and t=0 ground transports
+    // bring PRDOD v1 from 68 KiB to ~362 KiB (< 400 KiB cap, << 2 MiB MAX_DOD_PACK_BYTES).
+    assert!(encoded.len() < 400 * 1024, "too large: {} bytes", encoded.len());
     assert_eq!(decode_dod_catalog(&encoded).expect("decode"), catalog);
 
     // Verify Adak gpm_cq/64 (Std) is default, and gpm_cq/128 (Lrg) has Blue DOD North G1 + Red DOD East L7.
