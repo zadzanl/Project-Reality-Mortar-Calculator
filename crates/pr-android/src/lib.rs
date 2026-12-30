@@ -123,7 +123,8 @@ mod android_impl {
             name: &str,
             ext: &str,
             max_bytes: usize,
-            on_done: Box<dyn FnOnce(Result<Option<Vec<u8>>, String>) + Send>,
+            // DsmCallback and RoadsCallback are the same optional-sidecar shape.
+            on_done: DsmCallback,
         ) {
             if !pr_assets::is_valid_map_id(name) {
                 on_done(Err(format!("invalid map id '{name}'")));
