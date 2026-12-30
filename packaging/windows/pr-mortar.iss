@@ -4,7 +4,7 @@
 ; Start Menu & optional Desktop shortcuts, and clean Uninstall entry.
 
 #ifndef AppVersion
-  #define AppVersion "2.3.0"
+  #define AppVersion "2.4.0"
 #endif
 #ifndef BinPath
   #define BinPath "..\..\target\release\pr-mortar.exe"
