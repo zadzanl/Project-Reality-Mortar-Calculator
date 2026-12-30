@@ -28,6 +28,8 @@ fn flat_map() -> LoadedMap {
         contours: image,
         dsm: None,
         buildings: None,
+        roads: None,
+        roads_note: None,
     }
 }
 
@@ -287,6 +289,8 @@ fn a_blocked_shot_draws_both_the_warning_and_the_split_side_view() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_weapon("gl_m16a4");
@@ -582,6 +586,8 @@ fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
 
@@ -676,6 +682,8 @@ fn lashkar_valley_defaults_to_ins_standard_with_fennek_and_syncs_on_layer_switch
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     assert_eq!(app.active_dod_layer().unwrap().id, "gpm_insurgency/64");
@@ -739,6 +747,8 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
@@ -1073,6 +1083,8 @@ fn static_emplacements_real_map_pins_snap_ammo_toggle_traverse_and_hotkey_e() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/128");
@@ -1290,6 +1302,8 @@ fn mobile_park_ring_does_not_hide_no_shot_or_dod_warnings() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/128");
@@ -1924,6 +1938,8 @@ fn operation_soul_rebel_carrier_and_island_sams_snap_and_toggle() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/64");
@@ -2015,6 +2031,8 @@ fn buildings_dsm_ui_shortcuts_roof_hints_set_roof_and_blocking_banners() {
             contours: image,
             dsm: Some(dsm),
             buildings: Some(bldg_img),
+            roads: None,
+            roads_note: None,
         },
     );
 

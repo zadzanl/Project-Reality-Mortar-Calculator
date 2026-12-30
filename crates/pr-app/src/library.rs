@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{ColorImage, Context};
 #[cfg(not(target_arch = "wasm32"))]
 use pr_assets::{discover_maps_dir, user_maps_dir, DirMapProvider};
-use pr_assets::{decode_dsm, MapPack, MapProvider};
-use pr_core::{DsmGrid, Heightmap, MapCatalog, MapInfo};
+use pr_assets::{decode_dsm, decode_roads, MapPack, MapProvider};
+use pr_core::{DsmGrid, Heightmap, MapCatalog, MapInfo, RoadGrid};
 
 use crate::buildings::buildings_image;
 use crate::contours::contour_image;
@@ -28,6 +28,8 @@ pub struct LoadedMap {
     pub contours: ColorImage,
     pub dsm: Option<DsmGrid>,
     pub buildings: Option<ColorImage>,
+    pub roads: Option<RoadGrid>,
+    pub roads_note: Option<String>,
 }
 
 /// Auto-discover a desktop map directory (`--maps`, exe dir, macOS `.app`
@@ -110,6 +112,21 @@ pub fn decode_loaded_map_with_dsm(
     bytes: &[u8],
     dsm_bytes: Option<&[u8]>,
 ) -> Result<LoadedMap, String> {
+    decode_loaded_map_with_roads(name, info, bytes, dsm_bytes, None)
+}
+
+/// Pure, platform-agnostic decode of raw `.prmap` bytes plus optional `.prdsm` and `.prroad` sidecars.
+///
+/// Corrupt or mismatched-extent `.prdsm` and `.prroad` sidecars degrade cleanly to
+/// `None` without blocking loading the `.prmap`; `.prroad` failures also populate
+/// `roads_note` so the caller can surface why road routing is unavailable.
+pub fn decode_loaded_map_with_roads(
+    name: &str,
+    info: &MapInfo,
+    bytes: &[u8],
+    dsm_bytes: Option<&[u8]>,
+    roads_bytes: Option<&[u8]>,
+) -> Result<LoadedMap, String> {
     let label = |error: &dyn std::fmt::Display| format!("{name}.prmap: {error}");
     let pack = MapPack::decode(bytes).map_err(|e| label(&e))?;
     let minimap = decode_webp(&pack.minimap).map_err(|e| label(&e))?;
@@ -142,6 +159,30 @@ pub fn decode_loaded_map_with_dsm(
         None => (None, None),
     };
 
+    let (roads, roads_note) = match roads_bytes {
+        Some(raw) => match decode_roads(raw) {
+            Ok(grid) => {
+                let extent = grid.map_extent_m();
+                if (extent - info.size).abs() <= 1e-3 {
+                    (Some(grid), None)
+                } else {
+                    let note = format!(
+                        "ignoring {name}.prroad (extent {extent:.1} m != map size {:.1} m)",
+                        info.size
+                    );
+                    eprintln!("warning: {note}");
+                    (None, Some(note))
+                }
+            }
+            Err(err) => {
+                let note = format!("ignoring corrupt {name}.prroad: {err}");
+                eprintln!("warning: {note}");
+                (None, Some(note))
+            }
+        },
+        None => (None, None),
+    };
+
     Ok(LoadedMap {
         name: name.to_owned(),
         info: info.clone(),
@@ -150,6 +191,8 @@ pub fn decode_loaded_map_with_dsm(
         contours,
         dsm,
         buildings,
+        roads,
+        roads_note,
     })
 }
 
@@ -165,20 +208,45 @@ pub fn load_map(folder: &Path, name: &str, info: &MapInfo) -> Result<LoadedMap, 
             None
         }
     };
-    decode_loaded_map_with_dsm(name, info, &bytes, dsm.as_deref())
+    let (roads, roads_err) = match provider.read_roads_sync(name) {
+        Ok(opt) => (opt, None),
+        Err(err) => {
+            let note = format!("skipping {name}.prroad: {err}");
+            eprintln!("warning: {note}");
+            (None, Some(note))
+        }
+    };
+    let mut loaded = decode_loaded_map_with_roads(
+        name,
+        info,
+        &bytes,
+        dsm.as_deref(),
+        roads.as_deref(),
+    )?;
+    if loaded.roads_note.is_none() {
+        loaded.roads_note = roads_err;
+    }
+    Ok(loaded)
 }
 
 struct PendingLoad {
     pack: Option<Result<Vec<u8>, String>>,
     /// `None` = still loading; `Some(opt)` = finished (`None` when absent/failed).
     dsm: Option<Option<Vec<u8>>>,
+    /// `None` = still loading; `Some(res)` = finished (`Ok(None)` when absent).
+    roads: Option<Result<Option<Vec<u8>>, String>>,
     sent: bool,
     sender: Option<Sender<Result<LoadedMap, String>>>,
 }
 
 enum ReadyWork {
     Error(String, Sender<Result<LoadedMap, String>>),
-    Decode(Vec<u8>, Option<Vec<u8>>, Sender<Result<LoadedMap, String>>),
+    Decode(
+        Vec<u8>,
+        Option<Vec<u8>>,
+        Result<Option<Vec<u8>>, String>,
+        Sender<Result<LoadedMap, String>>,
+    ),
 }
 
 fn try_finish_load(
@@ -206,7 +274,7 @@ fn try_finish_load(
                 return;
             };
             Some(ReadyWork::Error(err, sender))
-        } else if pending.pack.is_some() && pending.dsm.is_some() {
+        } else if pending.pack.is_some() && pending.dsm.is_some() && pending.roads.is_some() {
             pending.sent = true;
             let Some(Ok(pack)) = pending.pack.take() else {
                 return;
@@ -214,10 +282,13 @@ fn try_finish_load(
             let Some(dsm) = pending.dsm.take() else {
                 return;
             };
+            let Some(roads) = pending.roads.take() else {
+                return;
+            };
             let Some(sender) = pending.sender.take() else {
                 return;
             };
-            Some(ReadyWork::Decode(pack, dsm, sender))
+            Some(ReadyWork::Decode(pack, dsm, roads, sender))
         } else {
             None
         }
@@ -226,8 +297,27 @@ fn try_finish_load(
     if let Some(work) = work {
         let (sender, outcome) = match work {
             ReadyWork::Error(err, sender) => (sender, Err(err)),
-            ReadyWork::Decode(pack, dsm, sender) => {
-                let decoded = decode_loaded_map_with_dsm(map_name, info, &pack, dsm.as_deref());
+            ReadyWork::Decode(pack, dsm, roads, sender) => {
+                let (roads_bytes, roads_err) = match roads {
+                    Ok(opt) => (opt, None),
+                    Err(err) => {
+                        let note = format!("skipping {map_name}.prroad: {err}");
+                        eprintln!("warning: {note}");
+                        (None, Some(note))
+                    }
+                };
+                let mut decoded = decode_loaded_map_with_roads(
+                    map_name,
+                    info,
+                    &pack,
+                    dsm.as_deref(),
+                    roads_bytes.as_deref(),
+                );
+                if let Ok(loaded) = &mut decoded {
+                    if loaded.roads_note.is_none() {
+                        loaded.roads_note = roads_err;
+                    }
+                }
                 (sender, decoded)
             }
         };
@@ -255,6 +345,7 @@ impl Loader {
         let state = Arc::new(Mutex::new(PendingLoad {
             pack: None,
             dsm: None,
+            roads: None,
             sent: false,
             sender: Some(sender),
         }));
@@ -278,7 +369,7 @@ impl Loader {
         let dsm_state = Arc::clone(&state);
         let dsm_ctx = context.clone();
         let dsm_name = name.clone();
-        let dsm_info = info;
+        let dsm_info = info.clone();
         provider.load_dsm(
             &name,
             Box::new(move |raw| {
@@ -295,6 +386,22 @@ impl Loader {
                     }
                 }
                 try_finish_load(&dsm_state, &dsm_ctx, &dsm_name, &dsm_info);
+            }),
+        );
+
+        let roads_state = Arc::clone(&state);
+        let roads_ctx = context.clone();
+        let roads_name = name.clone();
+        let roads_info = info;
+        provider.load_roads(
+            &name,
+            Box::new(move |raw| {
+                {
+                    if let Ok(mut pending) = roads_state.lock() {
+                        pending.roads = Some(raw);
+                    }
+                }
+                try_finish_load(&roads_state, &roads_ctx, &roads_name, &roads_info);
             }),
         );
 

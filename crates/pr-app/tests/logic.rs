@@ -936,6 +936,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/64");
@@ -961,6 +963,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     assert!(
@@ -984,6 +988,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     assert!(!app2.keypad.open);
@@ -1238,3 +1244,188 @@ fn radio_call_distinguishes_building_blocked_from_terrain_blocked() {
         "got: {gl_call}"
     );
 }
+
+#[test]
+fn loader_join_handles_valid_missing_corrupt_mismatched_prroad_and_provider_err() {
+    use std::sync::{Arc, Mutex};
+    use pr_app::app::CalcApp;
+    use pr_app::cli::Args;
+    use pr_app::library::{decode_loaded_map_with_roads, Loader};
+    use pr_assets::{
+        encode_roads, DsmCallback, MapProvider, MemoryMapProvider, PackCallback, RoadsCallback,
+        MAX_ROAD_PACK_BYTES,
+    };
+    use pr_core::{RoadClass, RoadGrid, RoadTile, ROAD_TILE_CELLS};
+
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp)
+        .encode(&[40; 8 * 8 * 3], 8, 8, image_webp::ColorType::Rgb8)
+        .expect("encodes");
+    let pack_bytes = MapPack {
+        resolution: 3,
+        heights: vec![10_000; 9],
+        minimap: webp,
+    }
+    .encode()
+    .expect("encode pack");
+
+    let mut classes = Box::new([0u8; ROAD_TILE_CELLS]);
+    classes[0] = RoadClass::Paved as u8;
+    let valid_roads = RoadGrid::new(
+        512,
+        2.0,
+        vec![RoadTile {
+            tx: 0,
+            ty: 0,
+            classes: classes.clone(),
+        }],
+    )
+    .expect("valid 1024 m roads");
+    let valid_roads_bytes = encode_roads(&valid_roads).expect("encode .prroad");
+
+    let mismatched_roads = RoadGrid::new(
+        1024,
+        2.0,
+        vec![RoadTile {
+            tx: 0,
+            ty: 0,
+            classes,
+        }],
+    )
+    .expect("valid 2048 m roads");
+    let mismatched_roads_bytes = encode_roads(&mismatched_roads).expect("encode 2km .prroad");
+
+    let info = MapInfo {
+        size: 1024.0,
+        height_scale: 163.84,
+        resolution: 3,
+        water_level: None,
+        factions: Vec::new(),
+        vehicle_weapons: Vec::new(),
+    };
+
+    // 1. Direct decode: valid .prroad populates roads with no note.
+    let ok = decode_loaded_map_with_roads(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        None,
+        Some(&valid_roads_bytes),
+    )
+    .expect("valid .prroad loads");
+    assert_eq!(ok.roads.as_ref(), Some(&valid_roads));
+    assert!(ok.roads_note.is_none());
+
+    // 2. Direct decode: mismatched extent degrades cleanly to roads: None + note naming .prroad.
+    let mismatched = decode_loaded_map_with_roads(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        None,
+        Some(&mismatched_roads_bytes),
+    )
+    .expect("mismatched .prroad still loads .prmap");
+    assert!(mismatched.roads.is_none());
+    let mismatch_note = mismatched.roads_note.as_deref().expect("roads_note set");
+    assert!(mismatch_note.contains(".prroad"), "got: {mismatch_note}");
+
+    // 3. Direct decode: corrupt .prroad degrades cleanly to roads: None + note naming .prroad.
+    let corrupt = decode_loaded_map_with_roads(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        None,
+        Some(b"CORRUPT_PRROAD_DATA"),
+    )
+    .expect("corrupt .prroad still loads .prmap");
+    assert!(corrupt.roads.is_none());
+    let corrupt_note = corrupt.roads_note.as_deref().expect("roads_note set");
+    assert!(corrupt_note.contains(".prroad"), "got: {corrupt_note}");
+
+    // 4. Loader join via MemoryMapProvider: valid, missing, corrupt, and oversized (load_roads Err).
+    let ctx = eframe::egui::Context::default();
+    let mut mem = MemoryMapProvider::default();
+    mem.insert("fallujah_west", pack_bytes.clone());
+    mem.insert_roads("fallujah_west", valid_roads_bytes.clone());
+    mem.insert("gaza_2", pack_bytes.clone());
+    mem.insert("albasrah_2", pack_bytes.clone());
+    mem.insert_roads("albasrah_2", b"CORRUPT_PRROAD_DATA".to_vec());
+    mem.insert("kokan", pack_bytes.clone());
+    mem.insert_roads("kokan", vec![0u8; MAX_ROAD_PACK_BYTES + 1]);
+    let provider: Arc<dyn MapProvider> = Arc::new(mem);
+
+    let mut loader = Loader::default();
+    loader.start(&ctx, &provider, "fallujah_west".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert_eq!(loaded.roads.as_ref(), Some(&valid_roads));
+    assert!(loaded.roads_note.is_none());
+
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&ctx, loaded);
+    assert!(app.has_roads());
+    assert!(app.roads_note().is_none());
+
+    loader.start(&ctx, &provider, "gaza_2".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.roads.is_none());
+    assert!(loaded.roads_note.is_none());
+
+    loader.start(&ctx, &provider, "albasrah_2".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.roads.is_none());
+    assert!(loaded
+        .roads_note
+        .as_deref()
+        .is_some_and(|n| n.contains(".prroad")));
+
+    loader.start(&ctx, &provider, "kokan".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("oversized .prroad must not fail map");
+    assert!(loaded.roads.is_none());
+    let oversized_note = loaded.roads_note.as_deref().expect("roads_note set");
+    assert!(oversized_note.contains(".prroad"), "got: {oversized_note}");
+    app.install_map(&ctx, loaded);
+    assert!(!app.has_roads());
+    assert!(app.roads_note().is_some_and(|n| n.contains(".prroad")));
+
+    // 5. Deferred 3-way join: Loader waits until pack, dsm, AND roads have all resolved.
+    #[derive(Default)]
+    struct DeferredProvider {
+        pack_cb: Mutex<Option<PackCallback>>,
+        dsm_cb: Mutex<Option<DsmCallback>>,
+        roads_cb: Mutex<Option<RoadsCallback>>,
+    }
+    impl MapProvider for DeferredProvider {
+        fn list_maps(&self) -> Vec<String> {
+            vec!["fallujah_west".to_owned()]
+        }
+        fn load_pack(&self, _name: &str, on_done: PackCallback) {
+            *self.pack_cb.lock().unwrap() = Some(on_done);
+        }
+        fn load_dsm(&self, _name: &str, on_done: DsmCallback) {
+            *self.dsm_cb.lock().unwrap() = Some(on_done);
+        }
+        fn load_roads(&self, _name: &str, on_done: RoadsCallback) {
+            *self.roads_cb.lock().unwrap() = Some(on_done);
+        }
+        fn describe(&self) -> String {
+            "deferred".to_owned()
+        }
+    }
+
+    let deferred = Arc::new(DeferredProvider::default());
+    let deferred_dyn: Arc<dyn MapProvider> = deferred.clone();
+    loader.start(&ctx, &deferred_dyn, "fallujah_west".to_owned(), info);
+    assert!(loader.poll().is_none());
+
+    deferred.pack_cb.lock().unwrap().take().unwrap()(Ok(pack_bytes));
+    assert!(loader.poll().is_none(), "must still wait for dsm + roads");
+
+    deferred.dsm_cb.lock().unwrap().take().unwrap()(Ok(None));
+    assert!(loader.poll().is_none(), "must still wait for roads");
+
+    deferred.roads_cb.lock().unwrap().take().unwrap()(Ok(Some(valid_roads_bytes)));
+    let loaded = loader.poll().expect("ready once all 3 resolve").expect("ok");
+    assert_eq!(loaded.roads.as_ref(), Some(&valid_roads));
+    assert!(loaded.roads_note.is_none());
+}
+

@@ -326,12 +326,17 @@ pub(crate) fn write_manifest(out: &Path, catalog: &MapCatalog) -> Result<usize> 
                     .ok()
                     .filter(|m| m.is_file())
                     .map(|m| m.len());
+                let roads_bytes = fs::metadata(out.join(format!("{id}.prroad")))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len());
                 entries.push(MapManifestEntry {
                     id: id.clone(),
                     name: pretty_map_name(id),
                     size: info.size.round() as u32,
                     bytes: meta.len(),
                     dsm_bytes,
+                    roads_bytes,
                 });
             }
         }

@@ -146,6 +146,7 @@ fn manifest_roundtrips_and_sorts_entries() {
             size: 2048,
             bytes: 1_234_567,
             dsm_bytes: Some(42_000),
+            roads_bytes: None,
         },
         MapManifestEntry {
             id: "al_basrah_2".into(),
@@ -153,6 +154,7 @@ fn manifest_roundtrips_and_sorts_entries() {
             size: 2048,
             bytes: 987_654,
             dsm_bytes: None,
+            roads_bytes: None,
         },
     ]);
     assert_eq!(manifest.map_ids(), vec!["al_basrah_2", "muttrah_city_2"]);
@@ -702,4 +704,709 @@ fn legacy_manifest_without_dsm_bytes_and_provider_dsm_security() {
 
     let _ = std::fs::remove_dir_all(&over);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn roads_roundtrip_empty_and_dense_and_security_bounds() {
+    use miniz_oxide::deflate::compress_to_vec;
+    use pr_assets::{decode_roads, encode_roads, MAX_ROAD_PACK_BYTES, ROAD_MAGIC};
+    use pr_core::{RoadClass, RoadGrid, RoadTile, MAX_ROAD_GRID, ROAD_TILE_CELLS, ROAD_TILE_DIM};
+
+    let make_tile = |tx: u16, ty: u16, cells: &[(usize, usize, u8)]| -> RoadTile {
+        let mut classes = Box::new([0u8; ROAD_TILE_CELLS]);
+        for &(lx, ly, val) in cells {
+            classes[ly * ROAD_TILE_DIM + lx] = val;
+        }
+        RoadTile { tx, ty, classes }
+    };
+
+    // 1. Multi-tile roundtrip with None / Dirt / Paved / Bridge values.
+    let grid = RoadGrid::new(
+        128,
+        2.0,
+        vec![
+            make_tile(
+                0,
+                0,
+                &[
+                    (0, 0, RoadClass::None as u8),
+                    (1, 2, RoadClass::Dirt as u8),
+                    (31, 31, RoadClass::Paved as u8),
+                ],
+            ),
+            make_tile(
+                1,
+                0,
+                &[
+                    (0, 0, RoadClass::Bridge as u8),
+                    (10, 5, RoadClass::Dirt as u8),
+                ],
+            ),
+            make_tile(
+                2,
+                1,
+                &[
+                    (4, 6, RoadClass::Paved as u8),
+                    (7, 8, RoadClass::Bridge as u8),
+                ],
+            ),
+            make_tile(
+                3,
+                3,
+                &[(31, 31, RoadClass::Dirt as u8)],
+            ),
+        ],
+    )
+    .expect("valid road grid");
+
+    let encoded = encode_roads(&grid).expect("encode roads");
+    let decoded = decode_roads(&encoded).expect("decode roads");
+    assert_eq!(decoded, grid);
+    assert_eq!(decoded.grid_size(), 128);
+    assert_eq!(decoded.cell_size_m(), 2.0);
+    assert_eq!(decoded.tile_coords(), &[(0, 0), (0, 1), (1, 2), (3, 3)]);
+    for idx in 0..grid.tile_count() {
+        assert_eq!(decoded.tile_classes(idx), grid.tile_classes(idx));
+    }
+    assert_eq!(decoded.class_at(1.0, 1.0), RoadClass::None);
+    assert_eq!(decoded.class_at(3.0, 5.0), RoadClass::Dirt);
+    assert_eq!(decoded.class_at(63.0, 63.0), RoadClass::Paved);
+    assert_eq!(decoded.class_at(65.0, 1.0), RoadClass::Bridge);
+    assert_eq!(decoded.class_at(143.0, 81.0), RoadClass::Bridge);
+    assert_eq!(decoded.class_at(255.0, 255.0), RoadClass::Dirt);
+
+    // 2. tile_count == 0 with empty body AND with deflated empty payload.
+    let empty = RoadGrid::new(2048, 2.0, Vec::new()).expect("empty road grid");
+    let empty_bytes = encode_roads(&empty).expect("encode empty roads");
+    assert_eq!(empty_bytes.len(), 20);
+    assert_eq!(u32::from_le_bytes(empty_bytes[16..20].try_into().unwrap()), 0);
+    assert_eq!(decode_roads(&empty_bytes).expect("decode empty roads"), empty);
+
+    let deflated_zero = compress_to_vec(&[], 9);
+    let mut empty_deflated = empty_bytes.clone();
+    empty_deflated[16..20].copy_from_slice(&(deflated_zero.len() as u32).to_le_bytes());
+    empty_deflated.extend_from_slice(&deflated_zero);
+    assert_eq!(
+        decode_roads(&empty_deflated).expect("decode deflated empty roads"),
+        empty
+    );
+
+    // 3. Bad magic, > MAX_ROAD_PACK_BYTES, truncated header, truncated body, trailing bytes.
+    assert!(matches!(
+        decode_roads(b"NOTROAD\x01"),
+        Err(PackError::NotAPack)
+    ));
+    assert!(matches!(
+        decode_roads(b"PRDSM\x01\0\0rest"),
+        Err(PackError::NotAPack)
+    ));
+
+    let mut huge = vec![0u8; MAX_ROAD_PACK_BYTES + 1];
+    huge[..8].copy_from_slice(ROAD_MAGIC);
+    assert!(matches!(decode_roads(&huge), Err(PackError::Corrupt(_))));
+
+    for cut in [8, 12, 19] {
+        assert!(
+            matches!(decode_roads(&encoded[..cut]), Err(PackError::Truncated)),
+            "expected Truncated at header cut {cut}"
+        );
+    }
+    assert!(matches!(
+        decode_roads(&encoded[..encoded.len() - 1]),
+        Err(PackError::Truncated)
+    ));
+
+    let mut trailing = encoded.clone();
+    trailing.push(0xFF);
+    assert!(matches!(decode_roads(&trailing), Err(PackError::Corrupt(_))));
+
+    // 4. Non-zero reserved byte [11] and non-zero flags [14..16].
+    for reserved_val in [1u8, 0xFF] {
+        let mut bad_reserved = encoded.clone();
+        bad_reserved[11] = reserved_val;
+        assert!(matches!(
+            decode_roads(&bad_reserved),
+            Err(PackError::Corrupt(_))
+        ));
+    }
+    for flag_idx in [14usize, 15usize] {
+        let mut bad_flags = encoded.clone();
+        bad_flags[flag_idx] = 1;
+        assert!(matches!(
+            decode_roads(&bad_flags),
+            Err(PackError::Corrupt(_))
+        ));
+    }
+
+    // 5. Zero/oversize grid_size, zero cell_size_dm, tile_count == u16::MAX, tile_count > max_tiles.
+    let mut zero_grid = encoded.clone();
+    zero_grid[8..10].copy_from_slice(&0u16.to_le_bytes());
+    assert!(matches!(decode_roads(&zero_grid), Err(PackError::Corrupt(_))));
+
+    let mut big_grid = encoded.clone();
+    big_grid[8..10].copy_from_slice(&(MAX_ROAD_GRID + 1).to_le_bytes());
+    assert!(matches!(decode_roads(&big_grid), Err(PackError::Corrupt(_))));
+
+    let mut zero_cell = encoded.clone();
+    zero_cell[10] = 0;
+    assert!(matches!(decode_roads(&zero_cell), Err(PackError::Corrupt(_))));
+
+    let mut max_u16_tiles = empty_bytes.clone();
+    max_u16_tiles[8..10].copy_from_slice(&MAX_ROAD_GRID.to_le_bytes());
+    max_u16_tiles[12..14].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert!(matches!(
+        decode_roads(&max_u16_tiles),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let mut over_max_tiles = empty_bytes.clone();
+    over_max_tiles[8..10].copy_from_slice(&64u16.to_le_bytes()); // 2x2 = 4 max tiles
+    over_max_tiles[12..14].copy_from_slice(&5u16.to_le_bytes());
+    assert!(matches!(
+        decode_roads(&over_max_tiles),
+        Err(PackError::Corrupt(_))
+    ));
+
+    // Helper to build a raw `.prroad` with custom decompressed payload.
+    let build_raw_roads = |grid_size: u16, tile_count: u16, raw_payload: &[u8]| {
+        let comp = compress_to_vec(raw_payload, 9);
+        let mut out = Vec::with_capacity(20 + comp.len());
+        out.extend_from_slice(ROAD_MAGIC);
+        out.extend_from_slice(&grid_size.to_le_bytes());
+        out.push(20); // 2.0 m = 20 dm
+        out.push(0);  // reserved = 0
+        out.extend_from_slice(&tile_count.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags = 0
+        out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        out.extend_from_slice(&comp);
+        out
+    };
+
+    let tile_bytes = 4 + ROAD_TILE_CELLS; // 1028 bytes per tile
+
+    // 6. Deflate bomb (decompressed > expected), short deflate (decompressed < expected),
+    // and non-empty decompressed body when tile_count == 0.
+    let bomb_one_over = build_raw_roads(64, 1, &vec![0u8; tile_bytes + 1]);
+    assert!(matches!(
+        decode_roads(&bomb_one_over),
+        Err(PackError::Corrupt(_))
+    ));
+    let bomb_multi = build_raw_roads(64, 1, &vec![0u8; tile_bytes * 4]);
+    assert!(matches!(
+        decode_roads(&bomb_multi),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let short_one_under = build_raw_roads(64, 1, &vec![0u8; tile_bytes - 1]);
+    assert!(matches!(
+        decode_roads(&short_one_under),
+        Err(PackError::Corrupt(_))
+    ));
+    let short_small = build_raw_roads(64, 1, &[0u8; 500]);
+    assert!(matches!(
+        decode_roads(&short_small),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let non_empty_zero_tiles = build_raw_roads(64, 0, &[1, 2, 3]);
+    assert!(matches!(
+        decode_roads(&non_empty_zero_tiles),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let mut corrupt_deflate = empty_bytes.clone();
+    corrupt_deflate[12..14].copy_from_slice(&1u16.to_le_bytes());
+    corrupt_deflate[16..20].copy_from_slice(&3u32.to_le_bytes());
+    corrupt_deflate.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
+    assert!(matches!(
+        decode_roads(&corrupt_deflate),
+        Err(PackError::Corrupt(_))
+    ));
+
+    // 7. OOB tile coords, duplicate tile coords, unsorted tile coords, cell class byte >= 4.
+    let mut oob_tx = vec![0u8; tile_bytes];
+    oob_tx[0..2].copy_from_slice(&0u16.to_le_bytes()); // ty = 0
+    oob_tx[2..4].copy_from_slice(&2u16.to_le_bytes()); // tx = 2 (max is 1 for grid_size = 64)
+    assert!(matches!(
+        decode_roads(&build_raw_roads(64, 1, &oob_tx)),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let mut oob_ty = vec![0u8; tile_bytes];
+    oob_ty[0..2].copy_from_slice(&2u16.to_le_bytes()); // ty = 2 (max is 1 for grid_size = 64)
+    oob_ty[2..4].copy_from_slice(&0u16.to_le_bytes()); // tx = 0
+    assert!(matches!(
+        decode_roads(&build_raw_roads(64, 1, &oob_ty)),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let dup_raw = vec![0u8; 2 * tile_bytes]; // both tiles at (ty=0, tx=0)
+    assert!(matches!(
+        decode_roads(&build_raw_roads(64, 2, &dup_raw)),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let mut unsorted_ty = vec![0u8; 2 * tile_bytes];
+    unsorted_ty[0..2].copy_from_slice(&1u16.to_le_bytes()); // tile 0: ty=1, tx=0
+    unsorted_ty[2..4].copy_from_slice(&0u16.to_le_bytes());
+    unsorted_ty[4..6].copy_from_slice(&0u16.to_le_bytes()); // tile 1: ty=0, tx=1
+    unsorted_ty[6..8].copy_from_slice(&1u16.to_le_bytes());
+    assert!(matches!(
+        decode_roads(&build_raw_roads(64, 2, &unsorted_ty)),
+        Err(PackError::Corrupt(_))
+    ));
+
+    let mut unsorted_tx = vec![0u8; 2 * tile_bytes];
+    unsorted_tx[0..2].copy_from_slice(&0u16.to_le_bytes()); // tile 0: ty=0, tx=1
+    unsorted_tx[2..4].copy_from_slice(&1u16.to_le_bytes());
+    unsorted_tx[4..6].copy_from_slice(&0u16.to_le_bytes()); // tile 1: ty=0, tx=0
+    unsorted_tx[6..8].copy_from_slice(&0u16.to_le_bytes());
+    assert!(matches!(
+        decode_roads(&build_raw_roads(64, 2, &unsorted_tx)),
+        Err(PackError::Corrupt(_))
+    ));
+
+    for bad_class in [4u8, 255u8] {
+        let mut bad_class_raw = vec![0u8; tile_bytes];
+        // bytes [0..4] are (ty=0, tx=0), bytes [4..] are tile cells
+        bad_class_raw[4 + 17] = bad_class;
+        assert!(
+            matches!(
+                decode_roads(&build_raw_roads(64, 1, &bad_class_raw)),
+                Err(PackError::Corrupt(_))
+            ),
+            "expected Corrupt for road class byte {bad_class}"
+        );
+    }
+}
+
+#[test]
+fn legacy_manifest_without_roads_bytes_and_provider_roads_security() {
+    use pr_assets::{
+        encode_roads, DirMapProvider, MapManifest, MapProvider, MemoryMapProvider, PackCallback,
+        MAX_ROAD_PACK_BYTES,
+    };
+    use pr_core::RoadGrid;
+    use std::sync::mpsc::channel;
+
+    // 1. Legacy v1 manifest without `roads_bytes` parses cleanly to `None` and omits on re-serialize.
+    let legacy_json = r#"{
+        "version": 1,
+        "maps": [
+            { "id": "muttrah_city_2", "name": "Muttrah City 2", "size": 2048, "bytes": 123456 }
+        ]
+    }"#;
+    let parsed = MapManifest::from_json(legacy_json).expect("legacy manifest");
+    assert_eq!(parsed.maps[0].roads_bytes, None);
+    let reserialized = parsed.to_json_pretty().expect("serialize");
+    assert!(!reserialized.contains("roads_bytes"));
+
+    // 2. `roads_bytes: Some(0)` and positive `roads_bytes` roundtrip cleanly in manifest JSON.
+    // (Note: `FetchMapProvider` is `#[cfg(target_arch = "wasm32")]`, where `from_manifest_url`
+    // filters `roads_bytes` with `b > 0 && b <= MAX_ROAD_PACK_BYTES as u64`.)
+    let zero_roads_json = r#"{
+        "version": 1,
+        "maps": [
+            { "id": "adak", "name": "Adak", "size": 4096, "bytes": 123456, "roads_bytes": 0 },
+            { "id": "muttrah_city_2", "name": "Muttrah City 2", "size": 2048, "bytes": 123456, "roads_bytes": 4096 }
+        ]
+    }"#;
+    let parsed_zero = MapManifest::from_json(zero_roads_json).expect("roads_bytes zero manifest");
+    assert_eq!(parsed_zero.maps[0].roads_bytes, Some(0));
+    assert_eq!(parsed_zero.maps[1].roads_bytes, Some(4096));
+    let zero_reserialized = parsed_zero.to_json_pretty().expect("serialize zero roads_bytes");
+    assert!(zero_reserialized.contains("\"roads_bytes\": 0"));
+    assert_eq!(
+        MapManifest::from_json(&zero_reserialized).expect("re-parse"),
+        parsed_zero
+    );
+
+    // 3. Default `MapProvider::load_roads` rejects traversal IDs with Err and returns Ok(None) otherwise.
+    struct DefaultRoadsProvider;
+    impl MapProvider for DefaultRoadsProvider {
+        fn list_maps(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn load_pack(&self, _name: &str, on_done: PackCallback) {
+            on_done(Err("unused".into()));
+        }
+        fn describe(&self) -> String {
+            "default-stub".into()
+        }
+    }
+
+    let default_provider = DefaultRoadsProvider;
+    let (tx, rx) = channel();
+    default_provider.load_roads("adak", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), None);
+    for bad in ["../x", "a/b", "a\0b"] {
+        let (tx, rx) = channel();
+        default_provider.load_roads(bad, Box::new(move |r| { let _ = tx.send(r); }));
+        assert!(rx.recv().unwrap().is_err(), "default provider expected Err for {bad:?}");
+    }
+
+    // 4. MemoryMapProvider::load_roads returns inserted pack, Ok(None) when missing,
+    // Err on invalid ID, and Err when payload exceeds MAX_ROAD_PACK_BYTES.
+    let road_a = encode_roads(&RoadGrid::new(64, 2.0, Vec::new()).unwrap()).unwrap();
+    let mut mem = MemoryMapProvider::default();
+    mem.insert_roads("muttrah_city_2", road_a.clone());
+    mem.insert_roads("../x", road_a.clone());
+    mem.insert_roads("huge_map", vec![0u8; MAX_ROAD_PACK_BYTES + 1]);
+
+    let (tx, rx) = channel();
+    mem.load_roads("muttrah_city_2", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), Some(road_a.clone()));
+
+    let (tx, rx) = channel();
+    mem.load_roads("adak", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), None);
+
+    for bad in ["../x", "a/b", "a\0b"] {
+        let (tx, rx) = channel();
+        mem.load_roads(bad, Box::new(move |r| { let _ = tx.send(r); }));
+        assert!(rx.recv().unwrap().is_err(), "memory provider expected Err for {bad:?}");
+    }
+
+    let (tx, rx) = channel();
+    mem.load_roads("huge_map", Box::new(move |r| { let _ = tx.send(r); }));
+    assert!(rx.recv().unwrap().is_err(), "memory provider must reject > MAX_ROAD_PACK_BYTES");
+
+    // 5. DirMapProvider::load_roads traversal rejection, layered precedence, missing Ok(None), oversized Err.
+    let base = std::env::temp_dir().join(format!("pr_roads_base_{}", std::process::id()));
+    let over = std::env::temp_dir().join(format!("pr_roads_over_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&over);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&over).unwrap();
+
+    let road_b = encode_roads(&RoadGrid::new(128, 2.0, Vec::new()).unwrap()).unwrap();
+    std::fs::write(base.join("muttrah_city_2.prroad"), &road_a).unwrap();
+    std::fs::write(over.join("muttrah_city_2.prroad"), &road_b).unwrap();
+    std::fs::write(base.join("adak.prroad"), &road_a).unwrap();
+
+    let oversized_path = base.join("huge_map.prroad");
+    {
+        let f = std::fs::File::create(&oversized_path).unwrap();
+        f.set_len((MAX_ROAD_PACK_BYTES + 1) as u64).unwrap();
+    }
+
+    let layered = DirMapProvider::from_dirs(vec![over.clone(), base.clone()]).expect("layered");
+
+    for bad in ["../x", "a/b", "a\0b"] {
+        assert!(layered.read_roads_sync(bad).is_err(), "sync {bad:?}");
+        let (tx, rx) = channel();
+        layered.load_roads(bad, Box::new(move |r| { let _ = tx.send(r); }));
+        assert!(rx.recv().unwrap().is_err(), "async {bad:?}");
+    }
+
+    // Layered override precedence: `over` wins over `base` for muttrah_city_2, `base` serves adak.
+    assert_eq!(layered.read_roads_sync("muttrah_city_2").unwrap(), Some(road_b.clone()));
+    let (tx, rx) = channel();
+    layered.load_roads("muttrah_city_2", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), Some(road_b));
+
+    let (tx, rx) = channel();
+    layered.load_roads("adak", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), Some(road_a));
+
+    // Missing sidecar -> Ok(None).
+    assert_eq!(layered.read_roads_sync("gaza_2").unwrap(), None);
+    let (tx, rx) = channel();
+    layered.load_roads("gaza_2", Box::new(move |r| { let _ = tx.send(r); }));
+    assert_eq!(rx.recv().unwrap().unwrap(), None);
+
+    // Oversized sidecar -> Err.
+    assert!(layered.read_roads_sync("huge_map").is_err());
+    let (tx, rx) = channel();
+    layered.load_roads("huge_map", Box::new(move |r| { let _ = tx.send(r); }));
+    assert!(rx.recv().unwrap().is_err());
+
+    let _ = std::fs::remove_dir_all(&over);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn dod_muttrah_gpm_cq_64_golden() {
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{DodTeam, MoversConfig};
+
+    let catalog = load_default_dod_catalog().expect("bundled dod catalog");
+    let layer = catalog
+        .layer("muttrah_city_2", Some("gpm_cq/64"))
+        .expect("muttrah_city_2 gpm_cq/64");
+
+    assert_eq!(layer.team1.as_deref(), Some("mec"));
+    assert_eq!(layer.team2.as_deref(), Some("us"));
+
+    let mut cp_names: Vec<&str> = layer.control_points.iter().map(|c| c.name.as_str()).collect();
+    cp_names.sort_unstable();
+    assert_eq!(
+        cp_names,
+        vec![
+            "carrier",
+            "docks",
+            "mecmain",
+            "northcity",
+            "southcity",
+            "westcitycenter"
+        ]
+    );
+
+    // 20 human carrier spawns on Team 2 (AI-only spawns excluded).
+    let carrier_human: u32 = layer
+        .spawns
+        .iter()
+        .filter(|s| s.team == DodTeam::Team2 && s.cp == 500)
+        .map(|s| u32::from(s.n))
+        .sum();
+    assert_eq!(carrier_human, 20);
+
+    // Neutral docks (cp = 501) contributes zero t = 0 spawns or transports.
+    assert!(!layer.spawns.iter().any(|s| s.cp == 501));
+    assert!(!layer.transports.iter().any(|t| t.cp == 501));
+
+    // Team 2 (US carrier): 5 transport helis and 2 boats are now modelled;
+    // 1 attack heli remains unmodelled.
+    let (helis_t2, boats_t2) = layer.unmodelled_counts(DodTeam::Team2);
+    assert_eq!(helis_t2, 1);
+    assert_eq!(boats_t2, 0);
+
+    let t2_helis = layer
+        .transports
+        .iter()
+        .filter(|t| t.team == DodTeam::Team2 && t.kind == pr_core::MoverKind::Heli)
+        .count();
+    let t2_boats = layer
+        .transports
+        .iter()
+        .filter(|t| t.team == DodTeam::Team2 && t.kind == pr_core::MoverKind::Boat)
+        .count();
+    let t2_amphib = layer
+        .transports
+        .iter()
+        .filter(|t| t.team == DodTeam::Team2 && t.amphibious)
+        .count();
+    assert_eq!(t2_helis, 5);
+    assert_eq!(t2_boats, 2);
+    assert!(t2_amphib >= 1);
+
+    // opening_sources produces Team 1 ground sources and excludes neutral docks.
+    let movers = MoversConfig::load_default().expect("movers config");
+    let t1_sources = layer.opening_sources(DodTeam::Team1, 2048.0, &movers, 900.0);
+    assert!(!t1_sources.is_empty());
+}
+
+#[test]
+fn dod_backward_compat_old_schema_json_decodes() {
+    use miniz_oxide::deflate::compress_to_vec;
+    use pr_assets::decode_dod_catalog;
+    use pr_core::{DodCatalog, MortarStatus};
+
+    // Pre-Phase-C DodCatalog JSON lacking `spawns`, `control_points`,
+    // `transports`, `unmodelled_helis`, and `unmodelled_boats`.
+    let old_json = r#"{
+        "game_version": "1.9.0.1",
+        "maps": {
+            "muttrah_city_2": [
+                {
+                    "id": "gpm_cq/64",
+                    "label": "AAS 64 (Std)",
+                    "team1": "mec",
+                    "team2": "usmc",
+                    "zones": [{"t": "2", "p": [[-500.0, 400.0], [-400.0, 400.0], [-450.0, 500.0]]}],
+                    "emplacements": [],
+                    "assets": {"mortars": "available"}
+                }
+            ]
+        }
+    }"#;
+
+    let from_json: DodCatalog = serde_json::from_str(old_json).expect("old schema json decodes");
+    let mut blob = b"PRDOD\x01\0\0".to_vec();
+    blob.extend_from_slice(&compress_to_vec(old_json.as_bytes(), 9));
+    let from_blob = decode_dod_catalog(&blob).expect("old schema PRDOD blob decodes");
+    assert_eq!(from_json, from_blob);
+
+    let layer = from_blob.layer("muttrah_city_2", Some("gpm_cq/64")).expect("layer");
+    assert_eq!(layer.assets.mortars, MortarStatus::Available);
+    assert!(layer.spawns.is_empty());
+    assert!(layer.control_points.is_empty());
+    assert!(layer.transports.is_empty());
+    assert_eq!(layer.unmodelled_helis, [0, 0]);
+    assert_eq!(layer.unmodelled_boats, [0, 0]);
+}
+
+#[test]
+fn dod_forward_compat_new_schema_json_decodes_into_old_struct() {
+    use miniz_oxide::inflate::decompress_to_vec_with_limit;
+    use pr_assets::encode_dod_catalog;
+    use pr_core::{
+        DodCatalog, DodLayer, DodTeam, LayerAssets, LayerControlPoint, LayerSpawnCluster,
+        LayerTransportSpawn, MoverKind, SpawnKind,
+    };
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct LegacyDodLayer {
+        id: String,
+        label: String,
+        #[serde(default)]
+        team1: Option<String>,
+        #[serde(default)]
+        team2: Option<String>,
+        #[serde(default)]
+        zones: Vec<pr_core::DodZone>,
+        #[serde(default)]
+        emplacements: Vec<pr_core::LayerEmplacement>,
+        #[serde(default)]
+        assets: LayerAssets,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct LegacyDodCatalog {
+        game_version: String,
+        maps: BTreeMap<String, Vec<LegacyDodLayer>>,
+    }
+
+    let mut maps = BTreeMap::new();
+    maps.insert(
+        "muttrah_city_2".to_owned(),
+        vec![DodLayer {
+            id: "gpm_cq/64".to_owned(),
+            label: "AAS 64 (Std)".to_owned(),
+            team1: Some("mec".to_owned()),
+            team2: Some("usmc".to_owned()),
+            zones: Vec::new(),
+            emplacements: Vec::new(),
+            assets: LayerAssets::default(),
+            spawns: vec![LayerSpawnCluster {
+                team: DodTeam::Team2,
+                cp: 1,
+                group: 1,
+                n: 12,
+                bf2_x: -600.0,
+                bf2_z: 300.0,
+                radius_m: 15.0,
+                kind: SpawnKind::MainBase,
+            }],
+            control_points: vec![LayerControlPoint {
+                id: 1,
+                name: "usmc_main".to_owned(),
+                team: Some(DodTeam::Team2),
+                bf2_x: -600.0,
+                bf2_z: 300.0,
+                sgid: 1,
+                fixed: true,
+            }],
+            transports: vec![LayerTransportSpawn {
+                template: "us_trk_logistics".to_owned(),
+                kind: MoverKind::Truck,
+                team: DodTeam::Team2,
+                bf2_x: -580.0,
+                bf2_z: 310.0,
+                yaw_deg: 90.0,
+                seats: 12,
+                cp: 1,
+                delay_s: 0,
+                once: false,
+                amphibious: false,
+            }],
+            unmodelled_helis: [1, 2],
+            unmodelled_boats: [0, 3],
+        }],
+    );
+
+    let catalog = DodCatalog {
+        game_version: "1.9.0.1".to_owned(),
+        maps,
+    };
+    let blob = encode_dod_catalog(&catalog).expect("encode new schema catalog");
+    let inflated = decompress_to_vec_with_limit(&blob[8..], 4 * 1024 * 1024).expect("inflate");
+    let legacy: LegacyDodCatalog =
+        serde_json::from_slice(&inflated).expect("old struct ignores new phase-c fields");
+
+    assert_eq!(legacy.game_version, "1.9.0.1");
+    let layers = legacy.maps.get("muttrah_city_2").expect("muttrah layer");
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].id, "gpm_cq/64");
+    assert_eq!(layers[0].team1.as_deref(), Some("mec"));
+    assert_eq!(layers[0].team2.as_deref(), Some("usmc"));
+}
+
+#[test]
+fn dod_codec_rejects_bad_magic_oversized_and_inflate_bomb() {
+    use miniz_oxide::deflate::compress_to_vec;
+    use pr_assets::{decode_dod_catalog, MAX_DOD_PACK_BYTES};
+
+    // Bad magic / short input -> NotAPack.
+    assert!(matches!(decode_dod_catalog(b""), Err(PackError::NotAPack)));
+    assert!(matches!(
+        decode_dod_catalog(b"PRDOD\x02\0\0abc"),
+        Err(PackError::NotAPack)
+    ));
+    assert!(matches!(
+        decode_dod_catalog(b"NOT_DOD_PACK"),
+        Err(PackError::NotAPack)
+    ));
+
+    // Oversized input (> MAX_DOD_PACK_BYTES) -> Corrupt even before magic check.
+    let oversized_garbage = vec![0u8; MAX_DOD_PACK_BYTES + 1];
+    assert!(matches!(
+        decode_dod_catalog(&oversized_garbage),
+        Err(PackError::Corrupt(_))
+    ));
+    let mut oversized_with_magic = vec![0u8; MAX_DOD_PACK_BYTES + 1];
+    oversized_with_magic[..8].copy_from_slice(b"PRDOD\x01\0\0");
+    assert!(matches!(
+        decode_dod_catalog(&oversized_with_magic),
+        Err(PackError::Corrupt(_))
+    ));
+
+    // Inflate bomb: small compressed payload expanding past MAX_JSON_BYTES (4 MiB) -> Corrupt.
+    let bomb_raw = vec![b' '; 4 * 1024 * 1024 + 1024];
+    let bomb_deflated = compress_to_vec(&bomb_raw, 9);
+    assert!(bomb_deflated.len() + 8 <= MAX_DOD_PACK_BYTES);
+    let mut bomb = Vec::with_capacity(8 + bomb_deflated.len());
+    bomb.extend_from_slice(b"PRDOD\x01\0\0");
+    bomb.extend_from_slice(&bomb_deflated);
+    assert!(matches!(
+        decode_dod_catalog(&bomb),
+        Err(PackError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn dod_encode_rejects_json_over_max_bytes() {
+    use pr_assets::encode_dod_catalog;
+    use pr_core::{DodCatalog, DodLayer, LayerAssets};
+    use std::collections::BTreeMap;
+
+    let mut maps = BTreeMap::new();
+    maps.insert(
+        "huge_map".to_owned(),
+        vec![DodLayer {
+            id: "gpm_cq/64".to_owned(),
+            label: "x".repeat(4 * 1024 * 1024 + 1),
+            team1: None,
+            team2: None,
+            zones: Vec::new(),
+            emplacements: Vec::new(),
+            assets: LayerAssets::default(),
+            spawns: Vec::new(),
+            control_points: Vec::new(),
+            transports: Vec::new(),
+            unmodelled_helis: [0, 0],
+            unmodelled_boats: [0, 0],
+        }],
+    );
+    let catalog = DodCatalog {
+        game_version: "1.9.0.1".to_owned(),
+        maps,
+    };
+
+    assert!(matches!(
+        encode_dod_catalog(&catalog),
+        Err(PackError::Corrupt(_))
+    ));
 }
