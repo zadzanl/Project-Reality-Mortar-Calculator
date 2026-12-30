@@ -936,6 +936,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/64");
@@ -961,6 +963,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     assert!(
@@ -984,6 +988,8 @@ fn select_weapon_clears_unrelated_snapped_emplacement_and_syncs_initial_map() {
             contours: ColorImage::filled([8, 8], eframe::egui::Color32::TRANSPARENT),
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     assert!(!app2.keypad.open);
@@ -1238,3 +1244,1255 @@ fn radio_call_distinguishes_building_blocked_from_terrain_blocked() {
         "got: {gl_call}"
     );
 }
+
+#[test]
+fn loader_join_handles_valid_missing_corrupt_mismatched_prroad_and_provider_err() {
+    use std::sync::{Arc, Mutex};
+    use pr_app::app::CalcApp;
+    use pr_app::cli::Args;
+    use pr_app::library::{decode_loaded_map_with_roads, Loader};
+    use pr_assets::{
+        encode_roads, DsmCallback, MapProvider, MemoryMapProvider, PackCallback, RoadsCallback,
+        MAX_ROAD_PACK_BYTES,
+    };
+    use pr_core::{RoadClass, RoadGrid, RoadTile, ROAD_TILE_CELLS};
+
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp)
+        .encode(&[40; 8 * 8 * 3], 8, 8, image_webp::ColorType::Rgb8)
+        .expect("encodes");
+    let pack_bytes = MapPack {
+        resolution: 3,
+        heights: vec![10_000; 9],
+        minimap: webp,
+    }
+    .encode()
+    .expect("encode pack");
+
+    let mut classes = Box::new([0u8; ROAD_TILE_CELLS]);
+    classes[0] = RoadClass::Paved as u8;
+    let valid_roads = RoadGrid::new(
+        512,
+        2.0,
+        vec![RoadTile {
+            tx: 0,
+            ty: 0,
+            classes: classes.clone(),
+        }],
+    )
+    .expect("valid 1024 m roads");
+    let valid_roads_bytes = encode_roads(&valid_roads).expect("encode .prroad");
+
+    let mismatched_roads = RoadGrid::new(
+        1024,
+        2.0,
+        vec![RoadTile {
+            tx: 0,
+            ty: 0,
+            classes,
+        }],
+    )
+    .expect("valid 2048 m roads");
+    let mismatched_roads_bytes = encode_roads(&mismatched_roads).expect("encode 2km .prroad");
+
+    let info = MapInfo {
+        size: 1024.0,
+        height_scale: 163.84,
+        resolution: 3,
+        water_level: None,
+        factions: Vec::new(),
+        vehicle_weapons: Vec::new(),
+    };
+
+    // 1. Direct decode: valid .prroad populates roads with no note.
+    let ok = decode_loaded_map_with_roads(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        None,
+        Some(&valid_roads_bytes),
+    )
+    .expect("valid .prroad loads");
+    assert_eq!(ok.roads.as_ref(), Some(&valid_roads));
+    assert!(ok.roads_note.is_none());
+
+    // 2. Direct decode: mismatched extent degrades cleanly to roads: None + note naming .prroad.
+    let mismatched = decode_loaded_map_with_roads(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        None,
+        Some(&mismatched_roads_bytes),
+    )
+    .expect("mismatched .prroad still loads .prmap");
+    assert!(mismatched.roads.is_none());
+    let mismatch_note = mismatched.roads_note.as_deref().expect("roads_note set");
+    assert!(mismatch_note.contains(".prroad"), "got: {mismatch_note}");
+
+    // 3. Direct decode: corrupt .prroad degrades cleanly to roads: None + note naming .prroad.
+    let corrupt = decode_loaded_map_with_roads(
+        "fallujah_west",
+        &info,
+        &pack_bytes,
+        None,
+        Some(b"CORRUPT_PRROAD_DATA"),
+    )
+    .expect("corrupt .prroad still loads .prmap");
+    assert!(corrupt.roads.is_none());
+    let corrupt_note = corrupt.roads_note.as_deref().expect("roads_note set");
+    assert!(corrupt_note.contains(".prroad"), "got: {corrupt_note}");
+
+    // 4. Loader join via MemoryMapProvider: valid, missing, corrupt, and oversized (load_roads Err).
+    let ctx = eframe::egui::Context::default();
+    let mut mem = MemoryMapProvider::default();
+    mem.insert("fallujah_west", pack_bytes.clone());
+    mem.insert_roads("fallujah_west", valid_roads_bytes.clone());
+    mem.insert("gaza_2", pack_bytes.clone());
+    mem.insert("albasrah_2", pack_bytes.clone());
+    mem.insert_roads("albasrah_2", b"CORRUPT_PRROAD_DATA".to_vec());
+    mem.insert("kokan", pack_bytes.clone());
+    mem.insert_roads("kokan", vec![0u8; MAX_ROAD_PACK_BYTES + 1]);
+    let provider: Arc<dyn MapProvider> = Arc::new(mem);
+
+    let mut loader = Loader::default();
+    loader.start(&ctx, &provider, "fallujah_west".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert_eq!(loaded.roads.as_ref(), Some(&valid_roads));
+    assert!(loaded.roads_note.is_none());
+
+    let mut app = CalcApp::headless(Args::default()).expect("app");
+    app.install_map(&ctx, loaded);
+    assert!(app.has_roads());
+    assert!(app.roads_note().is_none());
+
+    loader.start(&ctx, &provider, "gaza_2".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.roads.is_none());
+    assert!(loaded.roads_note.is_none());
+
+    loader.start(&ctx, &provider, "albasrah_2".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("ok");
+    assert!(loaded.roads.is_none());
+    assert!(loaded
+        .roads_note
+        .as_deref()
+        .is_some_and(|n| n.contains(".prroad")));
+
+    loader.start(&ctx, &provider, "kokan".to_owned(), info.clone());
+    let loaded = loader.poll().expect("ready").expect("oversized .prroad must not fail map");
+    assert!(loaded.roads.is_none());
+    let oversized_note = loaded.roads_note.as_deref().expect("roads_note set");
+    assert!(oversized_note.contains(".prroad"), "got: {oversized_note}");
+    app.install_map(&ctx, loaded);
+    assert!(!app.has_roads());
+    assert!(app.roads_note().is_some_and(|n| n.contains(".prroad")));
+
+    // 5. Deferred 3-way join: Loader waits until pack, dsm, AND roads have all resolved.
+    #[derive(Default)]
+    struct DeferredProvider {
+        pack_cb: Mutex<Option<PackCallback>>,
+        dsm_cb: Mutex<Option<DsmCallback>>,
+        roads_cb: Mutex<Option<RoadsCallback>>,
+    }
+    impl MapProvider for DeferredProvider {
+        fn list_maps(&self) -> Vec<String> {
+            vec!["fallujah_west".to_owned()]
+        }
+        fn load_pack(&self, _name: &str, on_done: PackCallback) {
+            *self.pack_cb.lock().unwrap() = Some(on_done);
+        }
+        fn load_dsm(&self, _name: &str, on_done: DsmCallback) {
+            *self.dsm_cb.lock().unwrap() = Some(on_done);
+        }
+        fn load_roads(&self, _name: &str, on_done: RoadsCallback) {
+            *self.roads_cb.lock().unwrap() = Some(on_done);
+        }
+        fn describe(&self) -> String {
+            "deferred".to_owned()
+        }
+    }
+
+    let deferred = Arc::new(DeferredProvider::default());
+    let deferred_dyn: Arc<dyn MapProvider> = deferred.clone();
+    loader.start(&ctx, &deferred_dyn, "fallujah_west".to_owned(), info);
+    assert!(loader.poll().is_none());
+
+    deferred.pack_cb.lock().unwrap().take().unwrap()(Ok(pack_bytes));
+    assert!(loader.poll().is_none(), "must still wait for dsm + roads");
+
+    deferred.dsm_cb.lock().unwrap().take().unwrap()(Ok(None));
+    assert!(loader.poll().is_none(), "must still wait for roads");
+
+    deferred.roads_cb.lock().unwrap().take().unwrap()(Ok(Some(valid_roads_bytes)));
+    let loaded = loader.poll().expect("ready once all 3 resolve").expect("ok");
+    assert_eq!(loaded.roads.as_ref(), Some(&valid_roads));
+    assert!(loaded.roads_note.is_none());
+}
+
+#[test]
+fn flow_pump_respects_pop_budget() {
+    use pr_app::flow::FlowState;
+    use pr_app::settings::FlowTeams;
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::MoversConfig;
+
+    let movers = MoversConfig::load_default().expect("movers");
+    let dod = load_default_dod_catalog().expect("dod");
+    let layer = dod
+        .layer("fallujah_west", Some("gpm_cq/64"))
+        .expect("fallujah_west gpm_cq/64");
+    let ground = flat();
+    let mut flow = FlowState::default();
+
+    flow.sync_inputs(
+        "fallujah_west",
+        ground.map_size,
+        &ground,
+        None,
+        None,
+        Some(layer),
+        &movers,
+        &[],
+        FlowTeams::Both,
+        true,
+        4.0,
+    );
+    assert!(flow.is_busy());
+    assert!(flow.queued_jobs() > 0);
+    assert_eq!(flow.pump(0), 0);
+
+    let budget = 250;
+    let mut steps = 0usize;
+    while flow.is_busy() {
+        let popped = flow.pump(budget);
+        assert!(
+            popped <= budget,
+            "pump({budget}) executed {popped} pops (exceeded budget)"
+        );
+        steps += 1;
+        assert!(steps < 50_000, "flow search did not converge");
+    }
+
+    assert!(!flow.is_busy());
+    assert_eq!(flow.queued_jobs(), 0);
+    assert!(flow.has_results());
+    assert!(flow.progress().is_none());
+    assert_eq!(flow.pump(budget), 0);
+}
+
+#[test]
+fn flow_scrubbing_and_playback_zero_pops() {
+    use pr_app::flow::{FlowState, BUDGET_POPS_NATIVE, MAX_HORIZON_S};
+    use pr_app::settings::FlowTeams;
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::MoversConfig;
+
+    let movers = MoversConfig::load_default().expect("movers");
+    let dod = load_default_dod_catalog().expect("dod");
+    let layer = dod
+        .layer("fallujah_west", Some("gpm_cq/64"))
+        .expect("fallujah_west gpm_cq/64");
+    let ground = flat();
+    let mut flow = FlowState::default();
+
+    flow.sync_inputs(
+        "fallujah_west",
+        ground.map_size,
+        &ground,
+        None,
+        None,
+        Some(layer),
+        &movers,
+        &[],
+        FlowTeams::Both,
+        true,
+        4.0,
+    );
+    while flow.is_busy() {
+        flow.pump(BUDGET_POPS_NATIVE);
+    }
+    assert!(flow.has_results());
+    let pops_after_solve = flow.total_pops_executed();
+    assert!(pops_after_solve > 0);
+
+    // Non-finite and non-positive dt / horizon calls must be ignored cleanly.
+    flow.cursor_s = 240.0;
+    for bad_dt in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.5] {
+        flow.advance(bad_dt, MAX_HORIZON_S);
+        assert_eq!(flow.cursor_s, 240.0, "dt={bad_dt:?} must be ignored");
+    }
+    for bad_horizon in [f64::NAN, f64::INFINITY, 0.0, -10.0] {
+        flow.advance(0.5, bad_horizon);
+        assert_eq!(
+            flow.cursor_s, 240.0,
+            "max_horizon_s={bad_horizon:?} must be ignored"
+        );
+    }
+
+    // Scrubbing Horizon (s) 0..=450 (including 0 s, 45 s, 450 s) and playback advance + texture updates incur 0 new pops.
+    let ctx = eframe::egui::Context::default();
+    for horizon_s in [0.0_f64, 45.0, 120.0, 300.0, 360.0, MAX_HORIZON_S] {
+        flow.cursor_s = horizon_s;
+        flow.sync_inputs(
+            "fallujah_west",
+            ground.map_size,
+            &ground,
+            None,
+            None,
+            Some(layer),
+            &movers,
+            &[],
+            FlowTeams::Both,
+            true,
+            4.0,
+        );
+        flow.update_texture(&ctx, FlowTeams::Both, None, flow.cursor_s, true);
+        assert!(!flow.is_busy());
+        assert_eq!(flow.total_pops_executed(), pops_after_solve);
+    }
+
+    flow.speed_x = 1.0;
+    flow.cursor_s = 120.0;
+    for _ in 0..5 {
+        flow.advance(0.5, MAX_HORIZON_S);
+        flow.update_texture(&ctx, FlowTeams::Both, None, flow.cursor_s, true);
+    }
+    assert!(flow.cursor_s > 120.0 && flow.cursor_s <= MAX_HORIZON_S);
+    assert_eq!(flow.total_pops_executed(), pops_after_solve);
+}
+
+#[test]
+fn flow_settings_and_cli_sanitization() {
+    use pr_app::app::CalcApp;
+    use pr_app::flow::{FlowState, MAX_HORIZON_S};
+    use pr_app::settings::{FlowTeams, Settings};
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::MoversConfig;
+
+    // 1. Out-of-bounds Settings values deserialize without error and are safely sanitized by FlowState.
+    let extreme_json = r#"{"flow_horizon_min":-5.0,"flow_exponent":999.0,"flow_enabled":true}"#;
+    let decoded: Settings = serde_json::from_str(extreme_json).expect("deserializes out-of-range");
+    assert_eq!(decoded.flow_horizon_min, -5.0);
+    assert_eq!(decoded.flow_exponent, 999.0);
+
+    // Non-finite floats in Settings + FlowState inputs must sanitize instead of panicking or poisoning state.
+    let bad_settings = Settings {
+        flow_horizon_min: f32::NAN,
+        flow_exponent: f32::INFINITY,
+        ..decoded
+    };
+    let movers = MoversConfig::load_default().expect("movers");
+    let dod = load_default_dod_catalog().expect("dod");
+    let layer = dod
+        .layer("fallujah_west", Some("gpm_cq/64"))
+        .expect("fallujah_west gpm_cq/64");
+    let ground = flat();
+    let mut flow = FlowState::default();
+    flow.cursor_s = f64::from(bad_settings.flow_horizon_min);
+    flow.speed_x = f32::NAN;
+
+    for exp in [
+        f64::from(bad_settings.flow_exponent),
+        f64::NAN,
+        f64::NEG_INFINITY,
+        -5.0,
+        999.0,
+    ] {
+        flow.sync_inputs(
+            "fallujah_west",
+            ground.map_size,
+            &ground,
+            None,
+            None,
+            Some(layer),
+            &movers,
+            &[],
+            FlowTeams::Team1,
+            true,
+            exp,
+        );
+    }
+    flow.advance(0.25, MAX_HORIZON_S);
+    assert!(
+        flow.cursor_s.is_finite() && (0.0..=MAX_HORIZON_S).contains(&flow.cursor_s),
+        "cursor_s must sanitize into [0, MAX_HORIZON_S], got {}",
+        flow.cursor_s
+    );
+    let ctx = eframe::egui::Context::default();
+    flow.pump(200);
+    flow.update_texture(&ctx, FlowTeams::Team1, None, f64::NAN, true);
+    flow.update_texture(&ctx, FlowTeams::Team1, None, f64::INFINITY, true);
+
+    // 2. CLI parsing rejects invalid --flow-minutes / --flow-seconds / --flow-team and accepts valid ones.
+    for bad_min in ["NaN", "-1", "inf", "0", "20"] {
+        assert!(
+            cli::parse(["--flow-minutes", bad_min].into_iter().map(str::to_owned)).is_err(),
+            "expected --flow-minutes {bad_min:?} to be rejected"
+        );
+    }
+    for bad_sec in ["NaN", "-1", "inf", "-inf", "901", "abc", ""] {
+        assert!(
+            cli::parse(["--flow-seconds", bad_sec].into_iter().map(str::to_owned)).is_err(),
+            "expected --flow-seconds {bad_sec:?} to be rejected"
+        );
+    }
+    assert!(
+        cli::parse(["--flow-team", "3"].into_iter().map(str::to_owned)).is_err(),
+        "expected --flow-team 3 to be rejected"
+    );
+
+    let parsed = cli::parse(
+        ["--flow-minutes", "7", "--flow-team", "both"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .expect("valid flow cli args");
+    assert_eq!(parsed.flow_minutes, Some(7.0));
+    assert_eq!(parsed.flow_horizon_s, Some(420.0));
+    assert_eq!(parsed.flow_team, Some(FlowTeams::Both));
+    assert!(CalcApp::headless(parsed).is_ok());
+
+    let sec_args = cli::parse(
+        ["--flow-seconds", "45", "--flow-air"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .expect("--flow-seconds 45 --flow-air");
+    assert_eq!(sec_args.flow_seconds, Some(45.0));
+    assert_eq!(sec_args.flow_horizon_s, Some(45.0));
+    assert!(sec_args.flow_air);
+    assert!(CalcApp::headless(sec_args).is_ok());
+
+    // Last-flag-wins precedence between --flow-minutes and --flow-seconds.
+    let sec_wins = cli::parse(
+        ["--flow-minutes", "2", "--flow-seconds", "45"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .expect("min then sec");
+    assert_eq!(sec_wins.flow_horizon_s, Some(45.0));
+    assert!(CalcApp::headless(sec_wins).is_ok());
+
+    let min_wins = cli::parse(
+        ["--flow-seconds", "45", "--flow-minutes", "2"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .expect("sec then min");
+    assert_eq!(min_wins.flow_horizon_s, Some(120.0));
+    assert!(CalcApp::headless(min_wins).is_ok());
+}
+
+#[test]
+fn flow_invalidation_clears_stale_work() {
+    use pr_app::flow::FlowState;
+    use pr_app::settings::FlowTeams;
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::MoversConfig;
+
+    let movers = MoversConfig::load_default().expect("movers");
+    let dod = load_default_dod_catalog().expect("dod");
+    let layer = dod
+        .layer("fallujah_west", Some("gpm_cq/64"))
+        .expect("fallujah_west gpm_cq/64");
+    let ground = flat();
+    let mut flow = FlowState::default();
+
+    flow.sync_inputs(
+        "fallujah_west",
+        ground.map_size,
+        &ground,
+        None,
+        None,
+        Some(layer),
+        &movers,
+        &[],
+        FlowTeams::Both,
+        true,
+        4.0,
+    );
+    assert!(flow.is_busy());
+    assert!(flow.queued_jobs() > 0);
+    let _ = flow.pump(50);
+    assert!(flow.is_busy());
+
+    let gen_before = flow.generation();
+    flow.invalidate();
+
+    assert_eq!(flow.generation(), gen_before.wrapping_add(1));
+    assert_eq!(flow.queued_jobs(), 0);
+    assert!(!flow.is_busy());
+    assert!(!flow.has_results());
+    assert!(flow.progress().is_none());
+    assert!(flow.texture().is_none());
+    assert_eq!(flow.pump(500), 0);
+}
+
+#[test]
+fn flow_domains_defaults_cache_invalidation_and_mixed_amphib() {
+    use pr_app::flow::{FlowDomains, FlowState, BUDGET_POPS_NATIVE};
+    use pr_app::settings::{FlowTeams, Settings};
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{DodTeam, MoverKind, MoversConfig, RouteFailure};
+
+    let defaults = Settings::default();
+    assert!(defaults.flow_land);
+    assert!(defaults.flow_sea);
+    assert!(!defaults.flow_air);
+
+    let movers = MoversConfig::load_default().expect("movers");
+    let dod = load_default_dod_catalog().expect("dod");
+    let layer = dod
+        .layer("fallujah_west", Some("gpm_insurgency/64"))
+        .expect("fallujah_west gpm_insurgency/64");
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("fallujah_west")
+        .expect("fallujah_west")
+        .clone();
+
+    // Mixed M2A2 (non-amphib) + AAVP-7A1 (amphib) both exist on Team 2 ApcTracked.
+    let t2_apcs: Vec<_> = layer
+        .transports
+        .iter()
+        .filter(|t| t.team == DodTeam::Team2 && t.kind == MoverKind::ApcTracked)
+        .collect();
+    assert!(
+        t2_apcs.iter().any(|t| !t.amphibious) && t2_apcs.iter().any(|t| t.amphibious),
+        "expected both non-amphib M2A2 and amphib AAVP-7A1 on fallujah_west gpm_insurgency/64: {t2_apcs:?}"
+    );
+    let opening_apcs: Vec<_> = layer
+        .opening_sources(DodTeam::Team2, info.size, &movers, 900.0)
+        .into_iter()
+        .filter(|s| s.kind == MoverKind::ApcTracked)
+        .collect();
+    assert!(
+        opening_apcs.iter().any(|s| !s.amphibious) && opening_apcs.iter().any(|s| s.amphibious),
+        "expected both non-amphib and amphib ApcTracked in opening_sources: {opening_apcs:?}"
+    );
+
+    // Build a 1024 m heightmap with a 15 m water moat around center island (512, 512)
+    // and verify dry M2A2 wins near M2A2 (when closer/earlier) while AAVP-7A1 wins across the moat.
+    let res = 129usize;
+    let dry_u16 = (50.0 / info.height_scale * 65535.0) as u16;
+    let dry_ground = Heightmap::new(3, info.size, info.height_scale, vec![dry_u16; 9]).expect("dry");
+    let mut flow = FlowState::default();
+    assert_eq!(
+        flow.domains(),
+        FlowDomains {
+            land: true,
+            sea: true,
+            air: false,
+        }
+    );
+
+    flow.sync_inputs(
+        "fallujah_west",
+        dry_ground.map_size,
+        &dry_ground,
+        None,
+        None,
+        Some(layer),
+        &movers,
+        &[],
+        FlowTeams::Team2,
+        false,
+        4.0,
+    );
+    while flow.is_busy() {
+        flow.pump(BUDGET_POPS_NATIVE);
+    }
+
+    assert!(flow.class_has_spawns(FlowTeams::Team2, MoverKind::ApcTracked));
+    let m2a2_pos = t2_apcs
+        .iter()
+        .find(|t| !t.amphibious)
+        .unwrap()
+        .map_xy(info.size);
+    let (dry_winner, dry_route) = flow
+        .route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::ApcTracked),
+            Vec2::new(m2a2_pos.x - 20.0, m2a2_pos.y - 20.0),
+            &movers,
+            None,
+        )
+        .expect("M2A2 route near M2A2 spawn");
+    assert_eq!(dry_winner, MoverKind::ApcTracked);
+    assert!(
+        !dry_route.amphibious,
+        "expected non-amphib M2A2 win near {m2a2_pos:?}, opening_apcs={opening_apcs:?}, route={dry_route:?}"
+    );
+
+    // Water moat blocking dry land near center forces AAVP-7A1 to swim across while M2A2 cannot.
+    let aavp_pos = t2_apcs
+        .iter()
+        .find(|t| t.amphibious)
+        .unwrap()
+        .map_xy(info.size);
+    let mut moat_samples = vec![dry_u16; res * res];
+    let island = Vec2::new(512.0, 512.0);
+    let wl = info.water_level.unwrap_or(22.5);
+    for iy in 0..res {
+        let wy = (iy as f64 / (res - 1) as f64) * info.size;
+        for ix in 0..res {
+            let wx = (ix as f64 / (res - 1) as f64) * info.size;
+            let dist_island = (wx - island.x).hypot(wy - island.y);
+            let dist_aavp = (wx - aavp_pos.x).hypot(wy - aavp_pos.y);
+            if dist_aavp > 24.0 {
+                // Smooth ~11 deg sloped moat centered at radius 130 m (water depth up to 4.5 m).
+                let bank_dist = (dist_island - 130.0).abs() - 40.0;
+                let elev_m = (wl + bank_dist * 0.2).clamp(wl - 4.5, 50.0);
+                let sample_y = (res - 1) - iy;
+                moat_samples[sample_y * res + ix] =
+                    (elev_m / info.height_scale * 65535.0) as u16;
+            }
+        }
+    }
+    let moat_ground = Heightmap::new(res, info.size, info.height_scale, moat_samples)
+        .expect("moat")
+        .with_water_level(info.water_level);
+    let mut moat_flow = FlowState::default();
+    moat_flow.sync_inputs(
+        "fallujah_west_moat",
+        moat_ground.map_size,
+        &moat_ground,
+        None,
+        None,
+        Some(layer),
+        &movers,
+        &[],
+        FlowTeams::Team2,
+        false,
+        4.0,
+    );
+    while moat_flow.is_busy() {
+        moat_flow.pump(BUDGET_POPS_NATIVE);
+    }
+
+    let (island_winner, island_route) = moat_flow
+        .route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::ApcTracked),
+            island,
+            &movers,
+            None,
+        )
+        .expect("AAVP-7A1 crosses moat to island");
+    assert_eq!(island_winner, MoverKind::ApcTracked);
+    assert!(island_route.amphibious);
+
+    // Toggling domains invalidates route_cache & updates texture cleanly with 0 extra pops.
+    let evals_before = moat_flow.route_eval_count();
+    let pops_before = moat_flow.total_pops_executed();
+    let ctx = eframe::egui::Context::default();
+    moat_flow.update_texture(&ctx, FlowTeams::Team2, None, 300.0, false);
+    assert!(moat_flow.texture().is_some());
+
+    moat_flow.set_domains(FlowDomains {
+        land: false,
+        sea: false,
+        air: false,
+    });
+    assert_eq!(moat_flow.total_pops_executed(), pops_before);
+    assert_eq!(
+        moat_flow.route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::ApcTracked),
+            island,
+            &movers,
+            None,
+        ),
+        Err(RouteFailure::NoPath)
+    );
+    assert!(moat_flow.route_eval_count() > evals_before);
+    moat_flow.update_texture(&ctx, FlowTeams::Team2, None, 300.0, false);
+    assert!(moat_flow.texture().is_none());
+
+    moat_flow.set_domains(FlowDomains {
+        land: true,
+        sea: true,
+        air: false,
+    });
+    let (_, restored) = moat_flow
+        .route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::ApcTracked),
+            island,
+            &movers,
+            None,
+        )
+        .expect("restoring LAND restores AAVP-7A1 route");
+    assert!(restored.amphibious);
+}
+
+#[test]
+fn flow_muttrah_boat_foot_and_saaremaa_amphibious_landing() {
+    use pr_app::flow::{FlowDomains, FlowNotice, FlowState, BUDGET_POPS_NATIVE};
+    use pr_app::settings::FlowTeams;
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{DodTeam, MoverKind, MoversConfig};
+
+    let movers = MoversConfig::load_default().expect("movers");
+    let dod = load_default_dod_catalog().expect("dod");
+    let maps = MapCatalog::load_default().expect("maps");
+
+    // 1. muttrah_city_2 gpm_cq/64: Team 2 carrier in NE water (x >= 1400) reaches land (x < 1400) via 2-leg Boat->Foot.
+    let muttrah_info = maps.get("muttrah_city_2").expect("muttrah_city_2").clone();
+    let muttrah_layer = dod
+        .layer("muttrah_city_2", Some("gpm_cq/64"))
+        .expect("muttrah_city_2 gpm_cq/64");
+    let m_res = 129usize;
+    let mut m_samples = vec![0u16; m_res * m_res];
+    let wl = muttrah_info.water_level.unwrap_or(26.8);
+    for iy in 0..m_res {
+        for ix in 0..m_res {
+            let wx = (ix as f64 / (m_res - 1) as f64) * muttrah_info.size;
+            let elev_m = (wl + (1400.0 - wx) * 0.1).clamp(0.0, 50.0);
+            let sample_y = (m_res - 1) - iy;
+            m_samples[sample_y * m_res + ix] =
+                (elev_m / muttrah_info.height_scale * 65535.0) as u16;
+        }
+    }
+    let muttrah_ground = Heightmap::new(m_res, muttrah_info.size, muttrah_info.height_scale, m_samples)
+        .expect("muttrah coastal")
+        .with_water_level(muttrah_info.water_level);
+    let mut m_flow = FlowState::default();
+    m_flow.sync_inputs(
+        "muttrah_city_2",
+        muttrah_ground.map_size,
+        &muttrah_ground,
+        None,
+        None,
+        Some(muttrah_layer),
+        &movers,
+        &[],
+        FlowTeams::Team2,
+        false,
+        4.0,
+    );
+    while m_flow.is_busy() {
+        m_flow.pump(BUDGET_POPS_NATIVE);
+    }
+
+    let notices_off = m_flow.notices_for(false, false, Some(muttrah_layer), FlowTeams::Team2);
+    assert!(notices_off.contains(&FlowNotice::AirAvailableOff));
+
+    let (boat_winner, boat_route) = m_flow
+        .route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::Boat),
+            Vec2::new(1100.0, 500.0),
+            &movers,
+            None,
+        )
+        .expect("2-leg Boat->Foot route onto Muttrah coast");
+    assert_eq!(boat_winner, MoverKind::Boat);
+    assert_eq!(boat_route.legs.len(), 2);
+    assert!(boat_route.transition.is_some());
+
+    m_flow.set_domains(FlowDomains {
+        land: true,
+        sea: true,
+        air: true,
+    });
+    let notices_on = m_flow.notices_for(false, false, Some(muttrah_layer), FlowTeams::Team2);
+    assert!(notices_on.contains(&FlowNotice::HeliLzIgnoresTrees));
+    let (heli_winner, _) = m_flow
+        .route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::Heli),
+            Vec2::new(1100.0, 500.0),
+            &movers,
+            None,
+        )
+        .expect("Muttrah Team 2 transport heli route");
+    assert_eq!(heli_winner, MoverKind::Heli);
+
+    // 2. saaremaa gpm_cq/64: both Team 1 (BTR-80) and Team 2 (AAVP-7A1) land on central island from water.
+    let saaremaa_info = maps.get("saaremaa").expect("saaremaa").clone();
+    let saaremaa_layer = dod
+        .layer("saaremaa", Some("gpm_cq/64"))
+        .expect("saaremaa gpm_cq/64");
+    let s_res = 129usize;
+    let s_wl = saaremaa_info.water_level.unwrap_or(33.0);
+    let mut s_samples = vec![0u16; s_res * s_res];
+    for iy in 0..s_res {
+        let wy = (iy as f64 / (s_res - 1) as f64) * saaremaa_info.size;
+        for ix in 0..s_res {
+            let wx = (ix as f64 / (s_res - 1) as f64) * saaremaa_info.size;
+            let dx = (wx - 500.0).min(3500.0 - wx);
+            let dy = (wy - 500.0).min(3500.0 - wy);
+            let inward = dx.min(dy);
+            let elev_m = (s_wl + inward * 0.08).clamp(0.0, 55.0);
+            let sample_y = (s_res - 1) - iy;
+            s_samples[sample_y * s_res + ix] =
+                (elev_m / saaremaa_info.height_scale * 65535.0) as u16;
+        }
+    }
+    let saaremaa_ground = Heightmap::new(s_res, saaremaa_info.size, saaremaa_info.height_scale, s_samples)
+        .expect("saaremaa island")
+        .with_water_level(saaremaa_info.water_level);
+    let mut s_flow = FlowState::default();
+    s_flow.sync_inputs(
+        "saaremaa",
+        saaremaa_ground.map_size,
+        &saaremaa_ground,
+        None,
+        None,
+        Some(saaremaa_layer),
+        &movers,
+        &[],
+        FlowTeams::Both,
+        false,
+        4.0,
+    );
+    while s_flow.is_busy() {
+        s_flow.pump(BUDGET_POPS_NATIVE);
+    }
+
+    let island_target = Vec2::new(2048.0, 2048.0);
+    let (t1_kind, t1_route) = s_flow
+        .route_eta(DodTeam::Team1, None, island_target, &movers, None)
+        .expect("Saaremaa Team 1 amphibious landing");
+    assert_eq!(t1_kind, MoverKind::ApcWheeled);
+    assert!(t1_route.amphibious);
+
+    let (t2_kind, t2_route) = s_flow
+        .route_eta(
+            DodTeam::Team2,
+            Some(MoverKind::ApcTracked),
+            island_target,
+            &movers,
+            None,
+        )
+        .expect("Saaremaa Team 2 AAVP-7A1 amphibious landing");
+    assert_eq!(t2_kind, MoverKind::ApcTracked);
+    assert!(t2_route.amphibious);
+}
+
+#[test]
+fn flow_heli_per_airframe_warmup_horizon_multi_winner_and_catalog_invalidation() {
+    use pr_app::flow::{FlowDomains, FlowState, MAX_HORIZON_S};
+    use pr_app::settings::FlowTeams;
+    use pr_core::{
+        air_flight_time_s, DodLayer, DodTeam, HeliArchitecture, HeliCatalog, HeliProfile,
+        LayerAssets, LayerControlPoint, LayerTransportSpawn, MoverKind, MoversConfig,
+        RouteFailure, HELI_PILOT_ENTRY_S,
+    };
+    use std::collections::BTreeMap;
+
+    let movers = MoversConfig::load_default().expect("movers");
+    let fallback_heli = movers.by_kind(MoverKind::Heli).expect("heli");
+    let default_catalog = HeliCatalog::load_default().expect("heli catalog");
+    let uh60 = default_catalog.by_template("us_the_uh60").expect("uh60");
+
+    let ground = Heightmap::new(3, 2048.0, 100.0, vec![0; 9]).expect("flat 2km");
+    let mut layer = DodLayer {
+        id: "gpm_cq/64".to_owned(),
+        label: "AAS 64".to_owned(),
+        team1: Some("usa".to_owned()),
+        team2: Some("ru".to_owned()),
+        zones: Vec::new(),
+        emplacements: Vec::new(),
+        assets: LayerAssets::default(),
+        spawns: Vec::new(),
+        control_points: vec![LayerControlPoint {
+            id: 1,
+            name: "US Main".to_owned(),
+            team: Some(DodTeam::Team1),
+            bf2_x: -900.0,
+            bf2_z: 0.0,
+            sgid: 1,
+            fixed: true,
+        }],
+        transports: vec![LayerTransportSpawn {
+            template: "us_the_uh60".to_owned(),
+            kind: MoverKind::Heli,
+            team: DodTeam::Team1,
+            bf2_x: -900.0,
+            bf2_z: 0.0,
+            yaw_deg: 0.0,
+            seats: 8,
+            cp: 1,
+            delay_s: 10,
+            once: false,
+            amphibious: false,
+        }],
+        unmodelled_helis: [0, 0],
+        unmodelled_boats: [0, 0],
+    };
+
+    // 1) Preserves template + zero double-counted warmup (uses HELI_PILOT_ENTRY_S + spool_s, NOT 35 s).
+    let mut flow = FlowState::default();
+    flow.set_domains(FlowDomains {
+        land: false,
+        sea: false,
+        air: true,
+    });
+    flow.sync_inputs(
+        "heli_warmup_test",
+        2048.0,
+        &ground,
+        None,
+        None,
+        Some(&layer),
+        &movers,
+        &[],
+        FlowTeams::Team1,
+        false,
+        4.0,
+    );
+
+    let target = Vec2::new(1024.0, 1024.0);
+    let (winner, route) = flow
+        .route_eta(DodTeam::Team1, Some(MoverKind::Heli), target, &movers, None)
+        .expect("uh60 route");
+    assert_eq!(winner, MoverKind::Heli);
+    assert_eq!(route.airframe_label.as_deref(), Some(uh60.label.as_str()));
+
+    let air_profile = default_catalog.resolve_or_fallback("us_the_uh60", fallback_heli);
+    let spawn_xy = layer.transports[0].map_xy(2048.0);
+    let cell_target = route.polyline.last().copied().unwrap();
+    let dist_m = (cell_target.x - spawn_xy.x).hypot(cell_target.y - spawn_xy.y);
+    let expected_eta = 10.0
+        + HELI_PILOT_ENTRY_S
+        + air_profile.spool_s
+        + air_flight_time_s(dist_m, 0.0, 0.0, &air_profile)
+        + fallback_heli.disembark_s;
+    assert!(
+        (route.eta_s - expected_eta).abs() < 0.05,
+        "expected no double-counted warmup ETA {expected_eta:.3}s, got {:.3}s",
+        route.eta_s
+    );
+
+    // 2) Near-horizon delayed fast-spool heli:
+    // delay_s = 410 is kept by opening_heli_sources (410 < 450) whereas opening_sources drops it
+    // (410 + 45 = 455 >= 450). With spool_s = 5 + margin 5, entry = 10, disembark_s = 15:
+    // 410 + 10 + 10 + 15 = 445 <= 450 so FlowState admits it and routes near spawn.
+    let mut delayed_layer = layer.clone();
+    delayed_layer.transports = vec![LayerTransportSpawn {
+        template: "fast_spool_heli".to_owned(),
+        kind: MoverKind::Heli,
+        team: DodTeam::Team1,
+        bf2_x: 0.0,
+        bf2_z: 0.0,
+        yaw_deg: 0.0,
+        seats: 6,
+        cp: 1,
+        delay_s: 410,
+        once: false,
+        amphibious: false,
+    }];
+    assert!(
+        delayed_layer
+            .opening_sources(DodTeam::Team1, 2048.0, &movers, MAX_HORIZON_S)
+            .is_empty(),
+        "legacy opening_sources adds 45s and drops delay_s=410"
+    );
+    let heli_410 = delayed_layer.opening_heli_sources(DodTeam::Team1, 2048.0, MAX_HORIZON_S);
+    assert_eq!(heli_410.len(), 1);
+    assert_eq!(heli_410[0].raw_delay_s, 410);
+    assert_eq!(heli_410[0].source.start_s, 410.0);
+
+    let mut custom_map = BTreeMap::new();
+    custom_map.insert(
+        "fast_spool_heli".to_owned(),
+        HeliProfile {
+            label: "FastSpool".to_owned(),
+            cruise_mps: 80.0,
+            accel_mps2: 10.0,
+            decel_mps2: 10.0,
+            climb_mps: 15.0,
+            spool_s: 5.0,
+            architecture: HeliArchitecture::PureHeli,
+            source: "test:fast_spool".to_owned(),
+            reference: None,
+        },
+    );
+    custom_map.insert(
+        "slow_early_heli".to_owned(),
+        HeliProfile {
+            label: "SlowEarly".to_owned(),
+            cruise_mps: 20.0,
+            accel_mps2: 10.0,
+            decel_mps2: 10.0,
+            climb_mps: 15.0,
+            spool_s: 0.0,
+            architecture: HeliArchitecture::PureHeli,
+            source: "test:slow_early".to_owned(),
+            reference: None,
+        },
+    );
+    let custom_catalog = HeliCatalog {
+        version: 1,
+        helicopters: custom_map,
+    };
+    custom_catalog.validate().expect("valid custom catalog");
+
+    // set_heli_catalog invalidates state and uses the updated catalog on sync.
+    flow.set_heli_catalog(custom_catalog);
+    assert!(!flow.has_results());
+    flow.sync_inputs(
+        "near_horizon_test",
+        2048.0,
+        &ground,
+        None,
+        None,
+        Some(&delayed_layer),
+        &movers,
+        &[],
+        FlowTeams::Team1,
+        false,
+        4.0,
+    );
+    assert!(flow.class_has_spawns(FlowTeams::Team1, MoverKind::Heli));
+    let (_, exact_horizon_route) = flow
+        .route_eta(
+            DodTeam::Team1,
+            Some(MoverKind::Heli),
+            Vec2::new(1024.0, 1024.0),
+            &movers,
+            None,
+        )
+        .expect("delay=420 + entry=5 + spool=5 + disembark=15 < 450.0 admitted");
+    assert_eq!(
+        exact_horizon_route.airframe_label.as_deref(),
+        Some("FastSpool")
+    );
+    assert!(exact_horizon_route.eta_s <= MAX_HORIZON_S && exact_horizon_route.eta_s > 445.0);
+
+    // 3) Multi-heli layer winner selection: slow/early wins near spawn, fast/late overtakes far away.
+    layer.transports = vec![
+        LayerTransportSpawn {
+            template: "slow_early_heli".to_owned(),
+            kind: MoverKind::Heli,
+            team: DodTeam::Team1,
+            bf2_x: -900.0,
+            bf2_z: 0.0,
+            yaw_deg: 0.0,
+            seats: 8,
+            cp: 1,
+            delay_s: 0,
+            once: false,
+            amphibious: false,
+        },
+        LayerTransportSpawn {
+            template: "fast_spool_heli".to_owned(),
+            kind: MoverKind::Heli,
+            team: DodTeam::Team1,
+            bf2_x: -900.0,
+            bf2_z: 0.0,
+            yaw_deg: 0.0,
+            seats: 8,
+            cp: 1,
+            delay_s: 5,
+            once: false,
+            amphibious: false,
+        },
+    ];
+    flow.sync_inputs(
+        "multi_heli_race",
+        2048.0,
+        &ground,
+        None,
+        None,
+        Some(&layer),
+        &movers,
+        &[],
+        FlowTeams::Team1,
+        false,
+        4.0,
+    );
+    let (_, near_route) = flow
+        .route_eta(
+            DodTeam::Team1,
+            Some(MoverKind::Heli),
+            Vec2::new(140.0, 1024.0),
+            &movers,
+            None,
+        )
+        .expect("near target");
+    assert_eq!(near_route.airframe_label.as_deref(), Some("SlowEarly"));
+
+    let (_, far_route) = flow
+        .route_eta(
+            DodTeam::Team1,
+            Some(MoverKind::Heli),
+            Vec2::new(1900.0, 1024.0),
+            &movers,
+            None,
+        )
+        .expect("far target");
+    assert_eq!(far_route.airframe_label.as_deref(), Some("FastSpool"));
+
+    // invalidate() clears heli_sources and air fields cleanly.
+    flow.invalidate();
+    assert!(!flow.class_has_spawns(FlowTeams::Team1, MoverKind::Heli));
+    assert_eq!(
+        flow.route_eta(
+            DodTeam::Team1,
+            Some(MoverKind::Heli),
+            Vec2::new(1900.0, 1024.0),
+            &movers,
+            None
+        ),
+        Err(RouteFailure::NoPath)
+    );
+}
+
+#[test]
+fn muttrah_b6_8_mec_truck_beats_us_heli() {
+    use pr_app::flow::{FlowDomains, FlowState};
+    use pr_app::settings::FlowTeams;
+    use pr_assets::{decode_dsm, decode_roads, load_default_dod_catalog, MapPack};
+    use pr_core::{grid_to_xy, parse_grid_ref, DodTeam, Heightmap, MapCatalog, MoverKind, MoversConfig};
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let prmap_path = root.join("packed_maps/muttrah_city_2.prmap");
+    if !prmap_path.exists() {
+        eprintln!("skipping Muttrah B6-8 calibration check (packed_maps/ not present)");
+        return;
+    }
+
+    let catalog = MapCatalog::load_default().expect("map catalog");
+    let map_info = catalog.get("muttrah_city_2").expect("muttrah_city_2");
+    let pack_bytes = std::fs::read(&prmap_path).expect("read muttrah_city_2.prmap");
+    let pack = MapPack::decode(&pack_bytes).expect("decode muttrah_city_2.prmap");
+    let ground = Heightmap::new(
+        pack.resolution as usize,
+        map_info.size,
+        map_info.height_scale,
+        pack.heights,
+    )
+    .expect("muttrah heightmap")
+    .with_water_level(map_info.water_level);
+    let dsm = std::fs::read(root.join("packed_maps/muttrah_city_2.prdsm"))
+        .ok()
+        .and_then(|b| decode_dsm(&b).ok());
+    let roads = std::fs::read(root.join("packed_maps/muttrah_city_2.prroad"))
+        .ok()
+        .and_then(|b| decode_roads(&b).ok());
+
+    let dod = load_default_dod_catalog().expect("dod catalog");
+    let layer = dod
+        .layers_for("muttrah_city_2")
+        .iter()
+        .find(|l| l.id == "gpm_cq/64")
+        .expect("muttrah gpm_cq/64");
+    let movers = MoversConfig::load_default().expect("movers");
+
+    let mut flow = FlowState::default();
+    flow.set_domains(FlowDomains {
+        land: true,
+        sea: true,
+        air: true,
+    });
+    flow.sync_inputs(
+        "muttrah_city_2",
+        map_info.size,
+        &ground,
+        dsm.as_ref(),
+        roads.as_ref(),
+        Some(layer),
+        &movers,
+        &[],
+        FlowTeams::Both,
+        false,
+        4.0,
+    );
+    while flow.is_busy() {
+        flow.pump(100_000);
+    }
+
+    let b6_8 = grid_to_xy(parse_grid_ref("B6-8").expect("parse B6-8"), map_info.size)
+        .expect("B6-8 xy");
+
+    // Sample open street/LZ spots around B6-8 (urban blocks may require landing on the adjacent road/plaza).
+    let mut best_truck: Option<(Vec2, pr_core::Route)> = None;
+    let mut best_heli: Option<(Vec2, pr_core::Route)> = None;
+    let mut best_pair: Option<(Vec2, pr_core::Route, pr_core::Route)> = None;
+    for dy in (-40..=40).step_by(10) {
+        for dx in (-40..=40).step_by(10) {
+            let pt = Vec2::new(b6_8.x + f64::from(dx), b6_8.y + f64::from(dy));
+            let truck = flow.route_eta(
+                DodTeam::Team1,
+                Some(MoverKind::Truck),
+                pt,
+                &movers,
+                dsm.as_ref(),
+            );
+            let heli = flow.route_eta(
+                DodTeam::Team2,
+                Some(MoverKind::Heli),
+                pt,
+                &movers,
+                dsm.as_ref(),
+            );
+            if let Ok((_, ref tr)) = truck {
+                if best_truck.as_ref().is_none_or(|(_, b)| tr.eta_s < b.eta_s) {
+                    best_truck = Some((pt, tr.clone()));
+                }
+            }
+            if let Ok((_, ref he)) = heli {
+                if best_heli.as_ref().is_none_or(|(_, b)| he.eta_s < b.eta_s) {
+                    best_heli = Some((pt, he.clone()));
+                }
+            }
+            if let (Ok((_, tr)), Ok((_, he))) = (truck, heli) {
+                if best_pair
+                    .as_ref()
+                    .is_none_or(|(_, btr, _)| tr.eta_s < btr.eta_s)
+                {
+                    best_pair = Some((pt, tr, he));
+                }
+            }
+        }
+    }
+    if let Some((pt, tr)) = &best_truck {
+        eprintln!(
+            "BEST TRUCK near B6-8 ({:.0},{:.0}): {:.1}s ({:.0}m)",
+            pt.x, pt.y, tr.eta_s, tr.distance_m
+        );
+    } else {
+        eprintln!("NO TRUCK ROUTE near B6-8!");
+    }
+    if let Some((pt, he)) = &best_heli {
+        eprintln!(
+            "BEST HELI near B6-8 ({:.0},{:.0}): {:?} {:.1}s ({:.0}m)",
+            pt.x, pt.y, he.airframe_label, he.eta_s, he.distance_m
+        );
+    } else {
+        eprintln!("NO HELI LZ near B6-8!");
+    }
+    let (pt, mec_truck, us_heli) = best_pair.expect("at least one open street/LZ spot near B6-8");
+
+    eprintln!(
+        "BEST Muttrah B6-8 ({:.1}, {:.1}): MEC Truck = {:.1}s ({:.0}m) | US Heli ({:?}) = {:.1}s ({:.0}m) | delta (heli - truck) = {:+.1}s",
+        pt.x,
+        pt.y,
+        mec_truck.eta_s,
+        mec_truck.distance_m,
+        us_heli.airframe_label,
+        us_heli.eta_s,
+        us_heli.distance_m,
+        us_heli.eta_s - mec_truck.eta_s
+    );
+    assert!(
+        mec_truck.eta_s < us_heli.eta_s,
+        "Expected MEC front truck ({:.1}s) to beat US heli ({:.1}s) to B6-8",
+        mec_truck.eta_s,
+        us_heli.eta_s
+    );
+    let margin_s = us_heli.eta_s - mec_truck.eta_s;
+    assert!(
+        (2.0..=15.0).contains(&margin_s),
+        "Expected MEC truck to beat US heli by ~2..15s, got {:.1}s (truck {:.1}s vs heli {:.1}s)",
+        margin_s,
+        mec_truck.eta_s,
+        us_heli.eta_s
+    );
+}
+
+

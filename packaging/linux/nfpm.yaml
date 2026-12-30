@@ -14,8 +14,9 @@ license: MIT
 archlinux:
   packager: "PR Mortar Calculator CI"
 # Keep `contents:` as the final top-level key (2-space list items, trailing newline):
-# `.github/workflows/build-native.yml` appends optional `packed_maps/*.prdsm` entries
-# directly to a temporary `stage/nfpm.yaml` copy when `.prdsm` sidecars are present.
+# `.github/workflows/build-native.yml` appends optional `packed_maps/*.prdsm` and
+# `packed_maps/*.prroad` entries directly to a temporary `stage/nfpm.yaml` copy
+# when those sidecars are present.
 contents:
   - src: target/x86_64-unknown-linux-gnu/release/pr-mortar
     dst: /usr/bin/pr-mortar

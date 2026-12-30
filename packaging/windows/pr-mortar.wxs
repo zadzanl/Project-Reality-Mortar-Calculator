@@ -3,6 +3,10 @@
   <?ifndef HasDsm ?>
     <?define HasDsm = 0 ?>
   <?endif ?>
+  <!-- Pass `-d HasRoads=1` when `$(var.MapsDir)` contains optional `*.prroad` sidecars. -->
+  <?ifndef HasRoads ?>
+    <?define HasRoads = 0 ?>
+  <?endif ?>
   <Package
       Name="PR Mortar Calculator"
       Manufacturer="Zaki Sutrisno and Contributors"
@@ -47,6 +51,9 @@
       <Files Include="$(var.MapsDir)\*.prmap" />
       <?if $(var.HasDsm) = 1 ?>
       <Files Include="$(var.MapsDir)\*.prdsm" />
+      <?endif ?>
+      <?if $(var.HasRoads) = 1 ?>
+      <Files Include="$(var.MapsDir)\*.prroad" />
       <?endif ?>
       <Files Include="$(var.MapsDir)\manifest.json" />
     </ComponentGroup>

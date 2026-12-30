@@ -51,6 +51,11 @@ pub type PackCallback = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
 /// Callback receiving optional raw `.prdsm` bytes (`Ok(None)` when absent).
 pub type DsmCallback = Box<dyn FnOnce(Result<Option<Vec<u8>>, String>) + Send>;
 
+/// Callback receiving optional raw `.prroad` bytes (`Ok(None)` when absent).
+pub type RoadsCallback = Box<dyn FnOnce(Result<Option<Vec<u8>>, String>) + Send>;
+
+type SidecarCallback = Box<dyn FnOnce(Result<Option<Vec<u8>>, String>) + Send>;
+
 /// Source of `.prmap` map packs for any platform (desktop, Android, WASM).
 pub trait MapProvider: Send + Sync {
     /// Available map IDs (matching `data/maps.toml` keys), sorted.
@@ -74,16 +79,29 @@ pub trait MapProvider: Send + Sync {
         on_done(Ok(None));
     }
 
+    /// Load optional raw `.prroad` road-class sidecar bytes for `name`.
+    ///
+    /// Returns `Ok(None)` when the map has no `.prroad` sidecar, or `Err` on
+    /// invalid map IDs or I/O / size-limit errors.
+    fn load_roads(&self, name: &str, on_done: RoadsCallback) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        on_done(Ok(None));
+    }
+
     /// Short description of where maps come from (shown in diagnostics).
     fn describe(&self) -> String;
 }
 
-/// In-memory provider backed by preloaded `.prmap` and optional `.prdsm` byte slices.
+/// In-memory provider backed by preloaded `.prmap` and optional `.prdsm` / `.prroad` byte slices.
 /// Works identically on native, Android, and `wasm32` (and in headless tests).
 #[derive(Debug, Default, Clone)]
 pub struct MemoryMapProvider {
     packs: BTreeMap<String, Vec<u8>>,
     dsms: BTreeMap<String, Vec<u8>>,
+    roads: BTreeMap<String, Vec<u8>>,
 }
 
 impl MemoryMapProvider {
@@ -91,6 +109,7 @@ impl MemoryMapProvider {
         Self {
             packs,
             dsms: BTreeMap::new(),
+            roads: BTreeMap::new(),
         }
     }
 
@@ -100,6 +119,10 @@ impl MemoryMapProvider {
 
     pub fn insert_dsm(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
         self.dsms.insert(name.into(), bytes);
+    }
+
+    pub fn insert_roads(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
+        self.roads.insert(name.into(), bytes);
     }
 }
 
@@ -123,6 +146,22 @@ impl MapProvider for MemoryMapProvider {
             return;
         }
         on_done(Ok(self.dsms.get(name).cloned()));
+    }
+
+    fn load_roads(&self, name: &str, on_done: RoadsCallback) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        let result = match self.roads.get(name) {
+            Some(bytes) if bytes.len() > crate::MAX_ROAD_PACK_BYTES => Err(format!(
+                "road pack '{name}' exceeds {}-byte limit",
+                crate::MAX_ROAD_PACK_BYTES
+            )),
+            Some(bytes) => Ok(Some(bytes.clone())),
+            None => Ok(None),
+        };
+        on_done(result);
     }
 
     fn describe(&self) -> String {
@@ -312,16 +351,52 @@ impl DirMapProvider {
         Ok(self.dirs[0].join(filename))
     }
 
-    fn resolve_dsm(&self, name: &str) -> Result<Option<PathBuf>, String> {
+    fn resolve_sidecar(&self, name: &str, ext: &str) -> Result<Option<PathBuf>, String> {
         if !crate::is_valid_map_id(name) {
             return Err(format!("invalid map id '{name}'"));
         }
-        let filename = format!("{name}.prdsm");
+        let filename = format!("{name}.{ext}");
         Ok(self
             .dirs
             .iter()
             .map(|dir| dir.join(&filename))
             .find(|p| p.is_file()))
+    }
+
+    fn read_sidecar_sync(
+        &self,
+        name: &str,
+        ext: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let Some(path) = self.resolve_sidecar(name, ext)? else {
+            return Ok(None);
+        };
+        read_optional_file_capped(&path, max_bytes)
+    }
+
+    fn load_sidecar(
+        &self,
+        name: &str,
+        ext: &str,
+        max_bytes: usize,
+        on_done: SidecarCallback,
+    ) {
+        let path = match self.resolve_sidecar(name, ext) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                on_done(Ok(None));
+                return;
+            }
+            Err(err) => {
+                on_done(Err(err));
+                return;
+            }
+        };
+        thread::spawn(move || {
+            let result = read_optional_file_capped(&path, max_bytes);
+            on_done(result);
+        });
     }
 
     /// Synchronous read helper for CLI tools and tests.
@@ -332,10 +407,12 @@ impl DirMapProvider {
 
     /// Synchronous read helper for optional `.prdsm` sidecars (`Ok(None)` when absent).
     pub fn read_dsm_sync(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        let Some(path) = self.resolve_dsm(name)? else {
-            return Ok(None);
-        };
-        read_optional_file_capped(&path, crate::MAX_DSM_PACK_BYTES)
+        self.read_sidecar_sync(name, "prdsm", crate::MAX_DSM_PACK_BYTES)
+    }
+
+    /// Synchronous read helper for optional `.prroad` sidecars (`Ok(None)` when absent).
+    pub fn read_roads_sync(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.read_sidecar_sync(name, "prroad", crate::MAX_ROAD_PACK_BYTES)
     }
 }
 
@@ -400,21 +477,11 @@ impl MapProvider for DirMapProvider {
     }
 
     fn load_dsm(&self, name: &str, on_done: DsmCallback) {
-        let path = match self.resolve_dsm(name) {
-            Ok(Some(path)) => path,
-            Ok(None) => {
-                on_done(Ok(None));
-                return;
-            }
-            Err(err) => {
-                on_done(Err(err));
-                return;
-            }
-        };
-        thread::spawn(move || {
-            let result = read_optional_file_capped(&path, crate::MAX_DSM_PACK_BYTES);
-            on_done(result);
-        });
+        self.load_sidecar(name, "prdsm", crate::MAX_DSM_PACK_BYTES, on_done);
+    }
+
+    fn load_roads(&self, name: &str, on_done: RoadsCallback) {
+        self.load_sidecar(name, "prroad", crate::MAX_ROAD_PACK_BYTES, on_done);
     }
 
     fn describe(&self) -> String {
@@ -444,6 +511,7 @@ pub struct FetchMapProvider {
     maps: Vec<String>,
     expected_bytes: BTreeMap<String, u64>,
     expected_dsm_bytes: BTreeMap<String, u64>,
+    expected_roads_bytes: BTreeMap<String, u64>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -454,6 +522,7 @@ impl FetchMapProvider {
             maps,
             expected_bytes: BTreeMap::new(),
             expected_dsm_bytes: BTreeMap::new(),
+            expected_roads_bytes: BTreeMap::new(),
         }
     }
 
@@ -480,12 +549,57 @@ impl FetchMapProvider {
                     .map(|b| (e.id.clone(), b))
             })
             .collect();
+        let expected_roads_bytes = manifest
+            .maps
+            .iter()
+            .filter_map(|e| {
+                e.roads_bytes
+                    .filter(|&b| b > 0 && b <= crate::MAX_ROAD_PACK_BYTES as u64)
+                    .map(|b| (e.id.clone(), b))
+            })
+            .collect();
         Ok(Self {
             base_url,
             maps: manifest.map_ids(),
             expected_bytes,
             expected_dsm_bytes,
+            expected_roads_bytes,
         })
+    }
+    fn load_sidecar(
+        &self,
+        name: &str,
+        ext: &str,
+        expected: Option<u64>,
+        max_bytes: usize,
+        on_done: SidecarCallback,
+    ) {
+        if !crate::is_valid_map_id(name) {
+            on_done(Err(format!("invalid map id '{name}'")));
+            return;
+        }
+        let Some(want) = expected else {
+            on_done(Ok(None));
+            return;
+        };
+        let url = format!(
+            "{}/{name}.{ext}?v={want}",
+            self.base_url.trim_end_matches('/')
+        );
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = wasm_fetch_bytes_inner(&url, max_bytes, FETCH_TIMEOUT_MS, true)
+                .await
+                .and_then(|(bytes, offline_legacy)| {
+                    if !offline_legacy && bytes.len() as u64 != want {
+                        return Err(format!(
+                            "fetch {url}: size mismatch (got {} bytes, expected {want})",
+                            bytes.len()
+                        ));
+                    }
+                    Ok(Some(bytes))
+                });
+            on_done(result);
+        });
     }
 }
 
@@ -528,37 +642,23 @@ impl MapProvider for FetchMapProvider {
     }
 
     fn load_dsm(&self, name: &str, on_done: DsmCallback) {
-        if !crate::is_valid_map_id(name) {
-            on_done(Err(format!("invalid map id '{name}'")));
-            return;
-        }
-        let Some(&want) = self.expected_dsm_bytes.get(name) else {
-            on_done(Ok(None));
-            return;
-        };
-        let url = format!(
-            "{}/{name}.prdsm?v={want}",
-            self.base_url.trim_end_matches('/')
+        self.load_sidecar(
+            name,
+            "prdsm",
+            self.expected_dsm_bytes.get(name).copied(),
+            crate::MAX_DSM_PACK_BYTES,
+            on_done,
         );
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = wasm_fetch_bytes_inner(
-                &url,
-                crate::MAX_DSM_PACK_BYTES,
-                FETCH_TIMEOUT_MS,
-                true,
-            )
-            .await
-            .and_then(|(bytes, offline_legacy)| {
-                if !offline_legacy && bytes.len() as u64 != want {
-                    return Err(format!(
-                        "fetch {url}: size mismatch (got {} bytes, expected {want})",
-                        bytes.len()
-                    ));
-                }
-                Ok(Some(bytes))
-            });
-            on_done(result);
-        });
+    }
+
+    fn load_roads(&self, name: &str, on_done: RoadsCallback) {
+        self.load_sidecar(
+            name,
+            "prroad",
+            self.expected_roads_bytes.get(name).copied(),
+            crate::MAX_ROAD_PACK_BYTES,
+            on_done,
+        );
     }
 
     fn describe(&self) -> String {

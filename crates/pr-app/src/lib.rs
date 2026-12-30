@@ -11,6 +11,7 @@ pub mod cli;
 pub mod contours;
 pub mod dial;
 pub mod fire;
+pub mod flow;
 pub mod keypad;
 pub mod library;
 pub mod mission;

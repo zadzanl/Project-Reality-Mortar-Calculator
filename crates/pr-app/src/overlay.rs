@@ -4,13 +4,13 @@
 use std::f64::consts::TAU;
 
 use eframe::egui::{
-    pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui,
-    Vec2 as Offset,
+    pos2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+    TextureHandle, Ui, Vec2 as Offset,
 };
 use pr_core::{
-    calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale, range_envelope,
-    xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus, Vec2, WeaponsConfig,
-    GRID_COLUMNS,
+    bf2_to_map, calculate_azimuth, calculate_distance, pr_grid_offset, pr_grid_scale,
+    range_envelope, xy_to_grid, DodLayer, DodTeam, FireFromRing, FiringSolution, ParkStatus,
+    RouteLegKind, Vec2, WeaponsConfig, GRID_COLUMNS,
 };
 
 use crate::app::{ActiveMap, CachedDodLayer, CachedEnvelope, CalcApp};
@@ -23,6 +23,12 @@ const KEYPAD: [[&str; 3]; 3] = [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"
 
 /// Cold smoked-glass map tag backing (`rgba(8, 11, 14, 224)`).
 const TAG_BG: Color32 = Color32::from_rgba_premultiplied(8, 11, 14, 224);
+
+/// Bright cyan for Opening Flow `RouteLegKind::Sea` polylines and `BEACH` markers.
+const FLOW_SEA_CYAN: Color32 = Color32::from_rgb(56, 210, 235);
+
+/// Bright amber for Opening Flow `RouteLegKind::Air` polylines and `LZ` markers.
+const FLOW_AIR_AMBER: Color32 = Color32::from_rgb(255, 196, 61);
 
 #[derive(Clone, Copy)]
 struct TagStyle {
@@ -168,7 +174,13 @@ impl Sheet<'_> {
             .galley(rect.min + Offset::new(4.0, 2.0), galley, style.fg);
     }
 
-    fn base(&self, contours: bool, opacity: f32, buildings: bool) {
+    fn base(
+        &self,
+        contours: bool,
+        opacity: f32,
+        buildings: bool,
+        flow_tex: Option<&TextureHandle>,
+    ) {
         let whole = Rect::from_min_max(
             self.at(Vec2::new(0.0, 0.0)),
             self.at(Vec2::new(self.map.info.size, self.map.info.size)),
@@ -184,6 +196,9 @@ impl Sheet<'_> {
             if let Some(tex) = &self.map.buildings {
                 self.painter.image(tex.id(), whole, uv, Color32::WHITE);
             }
+        }
+        if let Some(tex) = flow_tex {
+            self.painter.image(tex.id(), whole, uv, Color32::WHITE);
         }
     }
 
@@ -837,6 +852,11 @@ impl CalcApp {
             self.settings.contours,
             self.settings.contour_opacity,
             self.settings.buildings,
+            if self.settings.flow_enabled {
+                self.flow.texture()
+            } else {
+                None
+            },
         );
         if self.settings.dod {
             if let Some(cached) = &self.dod_cache {
@@ -856,6 +876,7 @@ impl CalcApp {
                 sheet.emplacements(layer, &self.weapons, self.snapped_index(), snapped_range);
             }
         }
+        self.paint_flow(&sheet);
         self.paint_fire(&sheet, shots);
         if self.canvas.crosshair {
             sheet.center_reticle();
@@ -871,6 +892,186 @@ impl CalcApp {
             Stroke::new(1.0, colours.hairline),
             StrokeKind::Inside,
         );
+    }
+
+    fn paint_flow(&self, sheet: &Sheet<'_>) {
+        if !self.settings.flow_enabled {
+            return;
+        }
+        let size = sheet.map.info.size;
+        let layer = self.active_dod_layer();
+        if let Some(layer) = layer {
+            for cp in &layer.control_points {
+                if cp.fixed || !cp.bf2_x.is_finite() || !cp.bf2_z.is_finite() {
+                    continue;
+                }
+                let map_pos = bf2_to_map(f64::from(cp.bf2_x), f64::from(cp.bf2_z), size);
+                if !(0.0..=size).contains(&map_pos.x) || !(0.0..=size).contains(&map_pos.y) {
+                    continue;
+                }
+                let screen_pos = sheet.at(map_pos);
+                if !sheet.rect.expand(48.0).contains(screen_pos) {
+                    continue;
+                }
+                let selected = self
+                    .flow
+                    .selected_objectives
+                    .get(&cp.id)
+                    .copied()
+                    .unwrap_or(true);
+                let (flag_fill, flag_stroke, tag_style) = if selected {
+                    let accent = Color32::from_rgb(0xF5, 0xC4, 0x51);
+                    (
+                        accent,
+                        DARK.inverted_fg,
+                        TagStyle::glass(DARK.text, faded(accent, 175)),
+                    )
+                } else {
+                    let dim = faded(DARK.muted, 115);
+                    (
+                        dim,
+                        faded(DARK.inverted_fg, 160),
+                        TagStyle {
+                            fg: faded(DARK.muted, 160),
+                            bg: faded(TAG_BG, 165),
+                            border: faded(DARK.hairline, 140),
+                        },
+                    )
+                };
+                let pole_bottom = screen_pos + Offset::new(0.0, 5.0);
+                let pole_top = screen_pos + Offset::new(0.0, -7.0);
+                let flag_tip = screen_pos + Offset::new(8.0, -3.5);
+                let flag_mid = screen_pos + Offset::new(0.0, 0.0);
+                sheet
+                    .painter
+                    .line_segment([pole_bottom, pole_top], Stroke::new(3.0, TAG_BG));
+                sheet.painter.add(Shape::convex_polygon(
+                    vec![pole_top, flag_tip, flag_mid],
+                    flag_fill,
+                    Stroke::new(1.0, flag_stroke),
+                ));
+                sheet
+                    .painter
+                    .line_segment([pole_bottom, pole_top], Stroke::new(1.5, flag_fill));
+                if !cp.name.trim().is_empty() {
+                    sheet.tag(
+                        screen_pos + Offset::new(0.0, 8.0),
+                        Align2::CENTER_TOP,
+                        cp.name.clone(),
+                        tag_style,
+                        FontId::new(9.5, semibold_family()),
+                    );
+                }
+            }
+        }
+
+        if let Some(target) = self.mission.active_target() {
+            let target_screen = sheet.at(target.at);
+            let whole = Rect::from_min_max(
+                sheet.at(Vec2::new(0.0, 0.0)),
+                sheet.at(Vec2::new(size, size)),
+            );
+            let clip = whole.intersect(sheet.rect);
+            let line_painter = clip.is_positive().then(|| sheet.painter.with_clip_rect(clip));
+            let mut eta_row = 0usize;
+            let mut beach_positions: Vec<Pos2> = Vec::new();
+            let mut lz_positions: Vec<Pos2> = Vec::new();
+            for (team, color) in [(DodTeam::Team1, DARK.danger), (DodTeam::Team2, DARK.friendly)] {
+                if !crate::flow::team_enabled(self.settings.flow_teams, team) {
+                    continue;
+                }
+                let Ok((mover, route)) = self.flow.route_eta(
+                    team,
+                    self.settings.flow_mover,
+                    target.at,
+                    &self.movers,
+                    sheet.map.dsm.as_ref(),
+                ) else {
+                    continue;
+                };
+                if route.legs.is_empty() && route.polyline.is_empty() {
+                    continue;
+                }
+
+                if let Some(ref painter) = line_painter {
+                    if route.legs.is_empty() {
+                        draw_clipped_polyline(painter, sheet, &route.polyline, color, size);
+                    } else {
+                        for leg in &route.legs {
+                            if leg.points.is_empty() {
+                                continue;
+                            }
+                            let leg_color = match leg.kind {
+                                RouteLegKind::Ground => color,
+                                RouteLegKind::Sea => FLOW_SEA_CYAN,
+                                RouteLegKind::Air => FLOW_AIR_AMBER,
+                            };
+                            draw_clipped_polyline(painter, sheet, &leg.points, leg_color, size);
+                            if leg.kind == RouteLegKind::Air {
+                                let lz_world = leg.points.last().copied().unwrap_or(target.at);
+                                let lz_screen = sheet.at(lz_world);
+                                if sheet.rect.expand(48.0).contains(lz_screen)
+                                    && !lz_positions.iter().any(|p| p.distance(lz_screen) <= 4.0)
+                                {
+                                    lz_positions.push(lz_screen);
+                                    sheet.painter.add(Shape::convex_polygon(
+                                        diamond(lz_screen, 5.5),
+                                        FLOW_AIR_AMBER,
+                                        Stroke::new(1.5, DARK.inverted_fg),
+                                    ));
+                                    sheet.tag(
+                                        lz_screen + Offset::new(0.0, -10.0),
+                                        Align2::CENTER_BOTTOM,
+                                        "LZ".to_owned(),
+                                        TagStyle::glass(FLOW_AIR_AMBER, faded(FLOW_AIR_AMBER, 175)),
+                                        FontId::new(9.5, semibold_family()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(beach) = route.transition {
+                    let beach_screen = sheet.at(beach);
+                    if sheet.rect.expand(48.0).contains(beach_screen)
+                        && !beach_positions
+                            .iter()
+                            .any(|p| p.distance(beach_screen) <= 4.0)
+                    {
+                        beach_positions.push(beach_screen);
+                        sheet.painter.add(Shape::convex_polygon(
+                            diamond(beach_screen, 5.5),
+                            FLOW_SEA_CYAN,
+                            Stroke::new(1.5, DARK.inverted_fg),
+                        ));
+                        sheet.tag(
+                            beach_screen + Offset::new(0.0, -10.0),
+                            Align2::CENTER_BOTTOM,
+                            "BEACH".to_owned(),
+                            TagStyle::glass(FLOW_SEA_CYAN, faded(FLOW_SEA_CYAN, 175)),
+                            FontId::new(9.5, semibold_family()),
+                        );
+                    }
+                }
+
+                let label = crate::flow::team_label(team, layer);
+                let mover_label = crate::readout::flow_route_label(&self.movers, mover, &route);
+                let total_secs = route.eta_s.max(0.0).round() as u64;
+                let mins = total_secs / 60;
+                let secs = total_secs % 60;
+                let text = format!("{label} {mover_label} {mins:02}:{secs:02}");
+                let tag_pos = target_screen + Offset::new(0.0, 18.0 + (eta_row as f32) * 20.0);
+                sheet.tag(
+                    tag_pos,
+                    Align2::CENTER_TOP,
+                    text,
+                    TagStyle::glass(color, faded(color, 160)),
+                    FontId::monospace(10.5),
+                );
+                eta_row += 1;
+            }
+        }
     }
 
     fn paint_fire(&self, sheet: &Sheet<'_>, shots: &[Shot]) {
@@ -920,5 +1121,131 @@ impl CalcApp {
         if let Some(target) = mission.active_target() {
             sheet.target_pin(target.at, target.code(mission.active + 1), true);
         }
+    }
+}
+
+/// Clip a world-space polyline to `[0, size]^2` and paint contiguous visible runs.
+fn draw_clipped_polyline(
+    painter: &Painter,
+    sheet: &Sheet<'_>,
+    points: &[Vec2],
+    color: Color32,
+    size: f64,
+) {
+    if !size.is_finite() || size <= 0.0 || points.len() < 2 {
+        return;
+    }
+    let mut runs: Vec<Vec<Pos2>> = Vec::new();
+    let mut current: Vec<Pos2> = Vec::new();
+    let mut last_world: Option<Vec2> = None;
+
+    for seg in points.windows(2) {
+        let Some((c0, c1)) = clip_segment_to_map(seg[0], seg[1], size) else {
+            if current.len() >= 2 {
+                runs.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+            last_world = None;
+            continue;
+        };
+        if (c1.x - c0.x).hypot(c1.y - c0.y) <= 1e-6 {
+            continue;
+        }
+        let continuous =
+            last_world.is_some_and(|prev| (prev.x - c0.x).hypot(prev.y - c0.y) <= 1e-4);
+        if !continuous {
+            if current.len() >= 2 {
+                runs.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+            current.push(sheet.at(c0));
+        }
+        current.push(sheet.at(c1));
+        last_world = Some(c1);
+    }
+    if current.len() >= 2 {
+        runs.push(current);
+    }
+
+    for run in runs {
+        painter.add(Shape::line(run.clone(), Stroke::new(4.0, TAG_BG)));
+        painter.add(Shape::line(run, Stroke::new(2.0, color)));
+    }
+}
+
+/// Liang-Barsky clip of `[a, b]` against `[0, size]^2` in world coordinates.
+fn clip_segment_to_map(a: Vec2, b: Vec2, size: f64) -> Option<(Vec2, Vec2)> {
+    if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+        return None;
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for (p, q) in [
+        (-dx, a.x),
+        (dx, size - a.x),
+        (-dy, a.y),
+        (dy, size - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    (t0 <= t1).then(|| {
+        (
+            Vec2::new(a.x + t0 * dx, a.y + t0 * dy),
+            Vec2::new(a.x + t1 * dx, a.y + t1 * dy),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_segment_to_map;
+    use pr_core::Vec2;
+
+    #[test]
+    fn clip_segment_to_map_clips_oob_and_rejects_outside() {
+        let clipped = clip_segment_to_map(Vec2::new(-500.0, 1024.0), Vec2::new(500.0, 1024.0), 2048.0)
+            .expect("crossing segment");
+        assert!((clipped.0.x - 0.0).abs() < 1e-6);
+        assert!((clipped.0.y - 1024.0).abs() < 1e-6);
+        assert!((clipped.1.x - 500.0).abs() < 1e-6);
+
+        let inside = clip_segment_to_map(Vec2::new(100.0, 200.0), Vec2::new(300.0, 400.0), 2048.0)
+            .expect("inside segment");
+        assert_eq!(inside.0, Vec2::new(100.0, 200.0));
+        assert_eq!(inside.1, Vec2::new(300.0, 400.0));
+
+        assert!(
+            clip_segment_to_map(Vec2::new(-500.0, 100.0), Vec2::new(-10.0, 200.0), 2048.0)
+                .is_none()
+        );
+        assert!(
+            clip_segment_to_map(Vec2::new(f64::NAN, 100.0), Vec2::new(500.0, 100.0), 2048.0)
+                .is_none()
+        );
     }
 }

@@ -4,14 +4,14 @@ use std::hash::Hash;
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    pos2, vec2, Button, CollapsingHeader, Color32, CornerRadius, DragValue, FontId, Frame, Margin,
+    pos2, vec2, Button, Color32, CornerRadius, DragValue, FontId, Frame, Margin,
     Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Role, ScrollArea, Sense,
     Shadow, Shape, Slider, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo,
 };
 use pr_assets::pretty_map_name;
 use pr_core::{
-    grid_to_xy, parse_grid_ref, range_envelope, xy_to_grid, ArcMode, GridRef, MortarStatus, Vec2,
-    WeaponCategory, WeaponProfile, GRID_COLUMNS,
+    grid_to_xy, parse_grid_ref, range_envelope, xy_to_grid, ArcMode, DodTeam, GridRef,
+    MortarStatus, MoverDomain, MoverKind, Vec2, WeaponCategory, WeaponProfile, GRID_COLUMNS,
 };
 
 use crate::app::{CalcApp, SafeInsets, MOBILE_WIDTH};
@@ -21,6 +21,7 @@ use crate::fire::{elevation_text, MortarGravity, Shot};
 use crate::keypad::PickerTarget;
 use crate::mission::{TargetTag, MAX_TARGETS};
 use crate::prspy::select_top_english_server;
+use crate::settings::FlowTeams;
 use crate::theme::{self, semibold_family, Palette};
 
 /// One building floor (m).
@@ -580,34 +581,21 @@ impl CalcApp {
                 self.target_list(ui, shots);
                 ui.add_space(4.0);
                 self.options(ui);
+                ui.add_space(4.0);
+                self.opening_flow_section(ui);
+                self.sidebar_footer(ui);
             });
     }
 
     /// Scrollable body of the mobile (`< 720 pt`) `CONTROLS` tab.
     pub(crate) fn mobile_sheet_body(&mut self, ui: &mut Ui, shots: &[Shot], max_height: f32) {
-        let colours = theme::palette(self.settings.dark);
-        let map_name = self
-            .settings
-            .map
-            .as_deref()
-            .map_or_else(|| "NO MAP".to_owned(), pretty_map_name);
-        let weapon_short = self.weapon().name.clone();
         ScrollArea::vertical()
             .id_salt("mobile-controls-scroll")
             .min_scrolled_height(max_height)
             .max_height(max_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_space(2.0);
-                ui.add(
-                    eframe::egui::Label::new(
-                        RichText::new(format!("{map_name} · {weapon_short}"))
-                            .size(12.0)
-                            .color(colours.muted),
-                    )
-                    .truncate(),
-                );
-                ui.add_space(2.0);
+                ui.add_space(4.0);
                 self.notice(ui);
                 self.map_picker(ui);
                 ui.add_space(4.0);
@@ -702,6 +690,8 @@ impl CalcApp {
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 self.mobile_display_options(ui);
+                ui.add_space(6.0);
+                self.opening_flow_section(ui);
                 ui.add_space(12.0);
             });
     }
@@ -713,49 +703,41 @@ impl CalcApp {
         }
         let colours = theme::palette(self.settings.dark);
         theme::section_header(ui, "COORDINATES", colours);
-        let launcher_grid = self
+        let launcher_label = self
             .mission
             .launcher
-            .map_or_else(|| "NOT SET".to_owned(), |p| self.grid_label(p));
+            .map_or_else(|| "PICK GRID".to_owned(), |p| self.grid_label(p));
         let number = self.mission.active + 1;
-        let target_grid = self
+        let target_label = self
             .mission
             .active_target()
-            .map_or_else(|| "NOT SET".to_owned(), |t| self.grid_label(t.at));
+            .map_or_else(|| "PICK GRID".to_owned(), |t| self.grid_label(t.at));
         let gap = ui.spacing().item_spacing.x;
         let btn_w = ((ui.available_width() - gap * 3.0 - 54.0) * 0.5).max(96.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("YOU")
-                    .family(semibold_family())
-                    .size(12.0)
-                    .color(colours.friendly),
-            );
-            if ui
-                .add(theme::action(
-                    &format!("{launcher_grid} PICK"),
-                    vec2(btn_w, H),
-                ))
-                .clicked()
-            {
-                self.open_grid_picker(PickerTarget::Launcher);
-            }
-            ui.label(
-                RichText::new(format!("T{number}"))
-                    .family(semibold_family())
-                    .size(12.0)
-                    .color(colours.danger),
-            );
-            if ui
-                .add(theme::action(
-                    &format!("{target_grid} PICK"),
-                    vec2(btn_w, H),
-                ))
-                .clicked()
-            {
-                self.open_grid_picker(PickerTarget::Target);
-            }
-        });
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), H),
+            eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new("YOU")
+                        .family(semibold_family())
+                        .size(12.0)
+                        .color(colours.friendly),
+                );
+                if ui.add(theme::action(&launcher_label, vec2(btn_w, H))).clicked() {
+                    self.open_grid_picker(PickerTarget::Launcher);
+                }
+                ui.label(
+                    RichText::new(format!("T{number}"))
+                        .family(semibold_family())
+                        .size(12.0)
+                        .color(colours.danger),
+                );
+                if ui.add(theme::action(&target_label, vec2(btn_w, H))).clicked() {
+                    self.open_grid_picker(PickerTarget::Target);
+                }
+            },
+        );
     }
 
     fn mobile_targets(&mut self, ui: &mut Ui, shots: &[Shot]) {
@@ -1607,7 +1589,6 @@ impl CalcApp {
         let active_id = active.map(|l| l.id.clone()).unwrap_or_default();
         let active_label = active.map_or_else(|| "NONE".to_owned(), |l| l.label.clone());
         let (has_dods, emplacement_summary, team1, team2, assets) = extract_layer_intel(active);
-        let has_emplacements = !emplacement_summary.is_empty();
         let colours = theme::palette(self.settings.dark);
         let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
         let safe_insets = self.safe_insets();
@@ -1627,7 +1608,7 @@ impl CalcApp {
                 (layer.id.clone(), text)
             })
             .collect();
-        ui.add_space(3.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("LAYER")
@@ -1640,7 +1621,7 @@ impl CalcApp {
                 "dod-layer",
                 SafeCombo {
                     selected_text: &active_label,
-                    button_width: 172.0,
+                    button_width: ui.available_width(),
                     popup_width: 280.0,
                     max_height: 320.0,
                     close_behavior: PopupCloseBehavior::CloseOnClick,
@@ -1657,32 +1638,6 @@ impl CalcApp {
                     }
                 },
             );
-            if has_dods
-                && theme::toggle_tile(
-                    ui,
-                    self.settings.dod,
-                    "DOD",
-                    colours,
-                    vec2(40.0, if narrow { 32.0 } else { 24.0 }),
-                )
-                .on_hover_text("Toggle Dome of Death overlay (D)")
-                .clicked()
-            {
-                self.settings.dod = !self.settings.dod;
-            }
-            if has_emplacements
-                && theme::toggle_tile(
-                    ui,
-                    self.settings.emplacements,
-                    "STATIC",
-                    colours,
-                    vec2(52.0, if narrow { 32.0 } else { 24.0 }),
-                )
-                .on_hover_text("Toggle map-spawned static emplacements (E)")
-                .clicked()
-            {
-                self.settings.emplacements = !self.settings.emplacements;
-            }
         });
         self.render_layer_intel(
             ui,
@@ -1717,57 +1672,72 @@ impl CalcApp {
 
     fn weapon_picker(&mut self, ui: &mut Ui) {
         let colours = theme::palette(self.settings.dark);
-        theme::section_header(ui, "BALLISTICS", colours);
         let current = self.weapon().clone();
-        let mut category = current.category;
-        let col_w = ((ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0).max(76.0);
-        for row in CATEGORIES.chunks(3) {
-            ui.horizontal(|ui| {
-                for &(value, label) in row {
-                    let upper = label.to_ascii_uppercase();
-                    if ui
-                        .add(theme::tile(category == value, &upper, colours, vec2(col_w, 26.0)))
-                        .clicked()
-                    {
-                        category = value;
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let tile_h = if narrow { 36.0 } else { 26.0 };
+        let header = format!("BALLISTICS · {}", current.name);
+        // Keep a stable id_salt so changing the active weapon name in the
+        // header never resets the collapsible open/closed state.
+        theme::collapsing_section(ui, "ballistics_section", &header, false, colours, |ui| {
+            let mut category = current.category;
+            let col_w =
+                ((ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0).max(76.0);
+            for row in CATEGORIES.chunks(3) {
+                ui.horizontal(|ui| {
+                    for &(value, label) in row {
+                        let upper = label.to_ascii_uppercase();
+                        if ui
+                            .add(theme::tile(
+                                category == value,
+                                &upper,
+                                colours,
+                                vec2(col_w, tile_h),
+                            ))
+                            .clicked()
+                        {
+                            category = value;
+                        }
                     }
-                }
-            });
-        }
-        if category != current.category {
-            self.choose_category(category);
-            return;
-        }
-        self.weapon_list(ui, &current);
-        ui.checkbox(&mut self.settings.all_factions, "All factions' weapons");
-        let gravity = self.setup().base_gravity();
-        if let Some((near, far)) = range_envelope(&current, gravity) {
-            let specs = if current.is_guided() {
-                let top_speed = current.max_speed.max(current.velocity);
-                format!(
-                    "MAX {top_speed:.0} M/S  |  RANGE {far:.0} M  |  TTL {:.0} S",
-                    current.ttl_s
-                )
-            } else if current.is_powered_ballistic() {
-                let top_speed = current.max_speed.max(current.velocity);
-                format!(
-                    "MAX {top_speed:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
-                    current.splash_m
-                )
-            } else {
-                format!(
-                    "{:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
-                    current.velocity, current.splash_m
-                )
-            };
-            ui.label(
-                RichText::new(specs)
-                    .monospace()
-                    .size(12.0)
-                    .color(colours.muted),
-            );
-        }
-        self.weapon_options(ui, &current);
+                });
+            }
+            if category != current.category {
+                self.choose_category(category);
+                return;
+            }
+            ui.add_space(4.0);
+            self.weapon_list(ui, &current);
+            ui.add_space(2.0);
+            ui.checkbox(&mut self.settings.all_factions, "All factions' weapons");
+            let gravity = self.setup().base_gravity();
+            if let Some((near, far)) = range_envelope(&current, gravity) {
+                let specs = if current.is_guided() {
+                    let top_speed = current.max_speed.max(current.velocity);
+                    format!(
+                        "MAX {top_speed:.0} M/S  |  RANGE {far:.0} M  |  TTL {:.0} S",
+                        current.ttl_s
+                    )
+                } else if current.is_powered_ballistic() {
+                    let top_speed = current.max_speed.max(current.velocity);
+                    format!(
+                        "MAX {top_speed:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
+                        current.splash_m
+                    )
+                } else {
+                    format!(
+                        "{:.0} M/S  |  {near:.0}–{far:.0} M  |  SPLASH {:.0} M",
+                        current.velocity, current.splash_m
+                    )
+                };
+                ui.label(
+                    RichText::new(specs)
+                        .monospace()
+                        .size(12.0)
+                        .color(colours.muted),
+                );
+            }
+            ui.add_space(2.0);
+            self.weapon_options(ui, &current);
+        });
     }
 
     fn weapon_list(&mut self, ui: &mut Ui, current: &WeaponProfile) {
@@ -1811,7 +1781,7 @@ impl CalcApp {
             "weapon",
             SafeCombo {
                 selected_text: current.name.as_str(),
-                button_width: 268.0,
+                button_width: ui.available_width(),
                 popup_width: 300.0,
                 max_height: 360.0,
                 close_behavior: PopupCloseBehavior::CloseOnClick,
@@ -2057,77 +2027,91 @@ impl CalcApp {
             return;
         };
         let colours = theme::palette(self.settings.dark);
-        theme::section_header(ui, "COORDINATES", colours);
-        ui.label(
-            RichText::new("YOU  (SHOOTER)")
-                .family(semibold_family())
-                .size(11.0)
-                .color(colours.friendly),
-        );
-        let safe_insets = self.safe_insets();
-        let shooter = self.mission.launcher;
-        let text = &mut self.inputs.shooter_grid;
-        let mut popup_env = PopupEnv {
-            safe_insets,
-            colours,
-            open_rect: &mut self.open_popup_rect,
-        };
-        match position_row(ui, "shooter", size, text, shooter, &mut popup_env) {
-            Some(Ok(spot)) => {
-                self.mission.launcher = Some(spot);
-                self.snapped = None;
-                self.message = None;
+        theme::collapsing_section(ui, "coordinates_section", "COORDINATES", false, colours, |ui| {
+            ui.label(
+                RichText::new("YOU  (SHOOTER)")
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.friendly),
+            );
+            let safe_insets = self.safe_insets();
+            let shooter = self.mission.launcher;
+            let text = &mut self.inputs.shooter_grid;
+            let mut popup_env = PopupEnv {
+                safe_insets,
+                colours,
+                open_rect: &mut self.open_popup_rect,
+            };
+            match position_row(ui, "shooter", size, text, shooter, &mut popup_env) {
+                Some(Ok(spot)) => {
+                    self.mission.launcher = Some(spot);
+                    self.snapped = None;
+                    self.message = None;
+                }
+                Some(Err(reason)) => self.message = Some(reason),
+                None => {}
             }
-            Some(Err(reason)) => self.message = Some(reason),
-            None => {}
-        }
-        if let (Some(spot), Some(map)) = (self.mission.launcher, &self.map) {
-            let ground = map.ground.elevation_at(spot.x, spot.y);
-            let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), spot);
-            ui.push_id("shooter-height", |ui| {
-                height_row(
-                    ui,
-                    ground,
-                    &mut self.mission.launcher_offset_m,
-                    roof,
-                    colours.muted,
-                );
-            });
-        }
+            if let (Some(spot), Some(map)) = (self.mission.launcher, &self.map) {
+                let ground = map.ground.elevation_at(spot.x, spot.y);
+                let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), spot);
+                ui.push_id("shooter-height", |ui| {
+                    height_row(
+                        ui,
+                        ground,
+                        &mut self.mission.launcher_offset_m,
+                        roof,
+                        colours.muted,
+                    );
+                });
+            }
 
-        let number = self.mission.active + 1;
-        ui.add_space(2.0);
-        ui.label(
-            RichText::new(format!("TARGET T{number}"))
-                .family(semibold_family())
-                .size(11.0)
-                .color(colours.danger),
-        );
-        let target = self.mission.active_target().map(|t| t.at);
-        let text = &mut self.inputs.target_grid;
-        let mut popup_env = PopupEnv {
-            safe_insets,
-            colours,
-            open_rect: &mut self.open_popup_rect,
-        };
-        match position_row(ui, "target", size, text, target, &mut popup_env) {
-            Some(Ok(spot)) => {
-                self.mission.aim_at(spot);
-                self.message = None;
+            let number = self.mission.active + 1;
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(format!("TARGET T{number}"))
+                    .family(semibold_family())
+                    .size(11.0)
+                    .color(colours.danger),
+            );
+            let target = self.mission.active_target().map(|t| t.at);
+            let text = &mut self.inputs.target_grid;
+            let mut popup_env = PopupEnv {
+                safe_insets,
+                colours,
+                open_rect: &mut self.open_popup_rect,
+            };
+            match position_row(ui, "target", size, text, target, &mut popup_env) {
+                Some(Ok(spot)) => {
+                    self.mission.aim_at(spot);
+                    self.message = None;
+                }
+                Some(Err(reason)) => self.message = Some(reason),
+                None => {}
             }
-            Some(Err(reason)) => self.message = Some(reason),
-            None => {}
+            if let (Some(target), Some(map)) =
+                (self.mission.targets.get_mut(self.mission.active), &self.map)
+            {
+                let ground = map.ground.elevation_at(target.at.x, target.at.y);
+                let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), target.at);
+                ui.push_id("target-height", |ui| {
+                    height_row(ui, ground, &mut target.offset_m, roof, colours.muted);
+                });
+            }
+        });
+        if self.mission.active_target().is_some() {
+            ui.add_space(4.0);
+            theme::collapsing_section(
+                ui,
+                "spotter_section",
+                "SPOTTER CORRECTION",
+                false,
+                colours,
+                |ui| {
+                    self.spotter_pad(ui, false);
+                    self.target_tags(ui, false);
+                },
+            );
         }
-        if let (Some(target), Some(map)) = (self.mission.targets.get_mut(self.mission.active), &self.map)
-        {
-            let ground = map.ground.elevation_at(target.at.x, target.at.y);
-            let roof = crate::buildings::roof_hint_at(map.dsm.as_ref(), target.at);
-            ui.push_id("target-height", |ui| {
-                height_row(ui, ground, &mut target.offset_m, roof, colours.muted);
-            });
-        }
-        self.spotter_pad(ui, false);
-        self.target_tags(ui, false);
         self.obstacle_controls(ui);
     }
 
@@ -2142,9 +2126,11 @@ impl CalcApp {
         }
         let h = if touch { 44.0 } else { 22.0 };
         let w = if touch { 68.0 } else { 58.0 };
-        let colours = theme::palette(self.settings.dark);
-        ui.add_space(4.0);
-        theme::section_header(ui, "SPOTTER CORRECTION", colours);
+        if touch {
+            let colours = theme::palette(self.settings.dark);
+            ui.add_space(4.0);
+            theme::section_header(ui, "SPOTTER CORRECTION", colours);
+        }
         ui.horizontal_wrapped(|ui| {
             for (label, add, right) in [
                 ("DROP 50", -50.0, 0.0),
@@ -2201,14 +2187,15 @@ impl CalcApp {
 
     /// Optional near-field obstacle (building/wall/treeline) clearance check.
     fn obstacle_controls(&mut self, ui: &mut Ui) {
+        let colours = theme::palette(self.settings.dark);
         ui.add_space(4.0);
-        CollapsingHeader::new(
-            RichText::new("NEAR OBSTACLE")
-                .family(semibold_family())
-                .size(11.0),
-        )
-        .default_open(self.inputs.obstacle_enabled)
-        .show(ui, |ui| {
+        theme::collapsing_section(
+            ui,
+            "obstacle_section",
+            "NEAR OBSTACLE",
+            self.inputs.obstacle_enabled,
+            colours,
+            |ui| {
             ui.checkbox(
                 &mut self.inputs.obstacle_enabled,
                 "Check building/wall in front of shooter",
@@ -2236,66 +2223,67 @@ impl CalcApp {
 
     fn target_list(&mut self, ui: &mut Ui, shots: &[Shot]) {
         let colours = theme::palette(self.settings.dark);
-        theme::section_header(ui, "FIRE MISSION", colours);
-        if self.mission.targets.is_empty() {
-            ui.weak("Click map to designate target · Ctrl+click adds more");
-            return;
-        }
-        ui.with_layout(
-            eframe::egui::Layout::right_to_left(eframe::egui::Align::TOP),
-            |ui| {
-                if ui.add(theme::action("CLEAR ALL", vec2(68.0, 22.0))).clicked() {
-                    self.mission.clear_targets();
-                }
-            },
-        );
-        let weapon = self.weapon().clone();
-        let (mut select, mut remove) = (None, None);
-        for (index, target) in self.mission.targets.iter().enumerate() {
-            let code = target.code(index + 1);
-            let grid = self.grid_label(target.at);
-            let (az, elev, alert) = mission_row_cells(&weapon, shots.get(index));
-            // Place `×` first in right_to_left so padded button width never widens Panel::right.
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 24.0),
-                eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+        theme::collapsing_section(ui, "fire_mission_section", "FIRE MISSION", false, colours, |ui| {
+            if self.mission.targets.is_empty() {
+                ui.weak("Click map to designate target · Ctrl+click adds more");
+                return;
+            }
+            ui.with_layout(
+                eframe::egui::Layout::right_to_left(eframe::egui::Align::TOP),
                 |ui| {
-                    if ui
-                        .add(theme::action("×", vec2(22.0, 22.0)))
-                        .on_hover_text("Remove (Delete)")
-                        .clicked()
-                    {
-                        remove = Some(index);
-                    }
-                    let active = index == self.mission.active;
-                    let row_w = ui.available_width().max(120.0);
-                    if fire_mission_row(
-                        ui,
-                        MissionRow {
-                            active,
-                            code: &code,
-                            grid: &grid,
-                            az,
-                            elev,
-                            alert,
-                        },
-                        colours,
-                        vec2(row_w, 24.0),
-                    )
-                    .clicked()
-                    {
-                        select = Some(index);
+                    if ui.add(theme::action("CLEAR ALL", vec2(68.0, 22.0))).clicked() {
+                        self.mission.clear_targets();
                     }
                 },
             );
-        }
-        if let Some(index) = select {
-            self.mission.active = index;
-        }
-        if let Some(index) = remove {
-            self.mission.remove(index);
-        }
-        self.line_builder(ui);
+            let weapon = self.weapon().clone();
+            let (mut select, mut remove) = (None, None);
+            for (index, target) in self.mission.targets.iter().enumerate() {
+                let code = target.code(index + 1);
+                let grid = self.grid_label(target.at);
+                let (az, elev, alert) = mission_row_cells(&weapon, shots.get(index));
+                // Place `×` first in right_to_left so padded button width never widens Panel::right.
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 24.0),
+                    eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
+                    |ui| {
+                        if ui
+                            .add(theme::action("×", vec2(22.0, 22.0)))
+                            .on_hover_text("Remove (Delete)")
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                        let active = index == self.mission.active;
+                        let row_w = ui.available_width().max(120.0);
+                        if fire_mission_row(
+                            ui,
+                            MissionRow {
+                                active,
+                                code: &code,
+                                grid: &grid,
+                                az,
+                                elev,
+                                alert,
+                            },
+                            colours,
+                            vec2(row_w, 24.0),
+                        )
+                        .clicked()
+                        {
+                            select = Some(index);
+                        }
+                    },
+                );
+            }
+            if let Some(index) = select {
+                self.mission.active = index;
+            }
+            if let Some(index) = remove {
+                self.mission.remove(index);
+            }
+            self.line_builder(ui);
+        });
     }
 
     fn line_builder(&mut self, ui: &mut Ui) {
@@ -2328,17 +2316,13 @@ impl CalcApp {
 
     fn options(&mut self, ui: &mut Ui) {
         let colours = theme::palette(self.settings.dark);
-        CollapsingHeader::new(
-            RichText::new("DISPLAY")
-                .family(semibold_family())
-                .size(11.0),
-        )
-        .show(ui, |ui| {
+        theme::collapsing_section(ui, "display_section", "DISPLAY", false, colours, |ui| {
             ui.checkbox(&mut self.settings.dod, "Dome of Death zones (D)");
             ui.checkbox(&mut self.settings.emplacements, "Static emplacements (E)");
             ui.checkbox(&mut self.settings.buildings, "Buildings overlay (B)");
             ui.checkbox(&mut self.settings.building_occlusion, "Building occlusion");
             ui.checkbox(&mut self.settings.park_ring, "Fire-From Ring around T1 (P)");
+            ui.checkbox(&mut self.settings.grid, "Grid lines (G)");
             ui.checkbox(&mut self.settings.grid_labels, "Viewport grid labels (L)");
             ui.checkbox(&mut self.settings.rings, "Range rings");
             ui.checkbox(&mut self.settings.dispersion, "Dispersion ellipse");
@@ -2386,6 +2370,11 @@ impl CalcApp {
                 self.send_window_level(ui.ctx());
             }
         });
+    }
+
+    fn sidebar_footer(&mut self, ui: &mut Ui) {
+        let colours = theme::palette(self.settings.dark);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             if ui
@@ -2408,7 +2397,7 @@ impl CalcApp {
                 .width(264.0)
                 .frame(popup_frame)
                 .show(|ui| {
-                    const SHORTCUTS: [(&str, &str); 15] = [
+                    const SHORTCUTS: [(&str, &str); 16] = [
                         ("Shift+Click", "Shooter / snap"),
                         ("Ctrl+Click", "Add target"),
                         ("Right-Click", "Remove target"),
@@ -2420,6 +2409,7 @@ impl CalcApp {
                         ("P", "Fire-from ring"),
                         ("C", "Contours"),
                         ("B", "Buildings"),
+                        ("O", "Opening flow"),
                         ("R", "Reticle drop"),
                         ("1–9 / [ ]", "Select target"),
                         ("Del / Backspace", "Remove active"),
@@ -2436,6 +2426,322 @@ impl CalcApp {
                             }
                         });
                 });
+        });
+    }
+
+    /// Shared Opening Flow controls for desktop `side_panel` and mobile `DISPLAY` tab.
+    fn opening_flow_section(&mut self, ui: &mut Ui) {
+        let colours = theme::palette(self.settings.dark);
+        let narrow = ui.ctx().content_rect().width() < MOBILE_WIDTH;
+        let btn_h = if narrow { 44.0 } else { 22.0 };
+        let safe_insets = self.safe_insets();
+        let layer = self.active_dod_layer();
+        let t1_label = crate::flow::team_label(DodTeam::Team1, layer);
+        let t2_label = crate::flow::team_label(DodTeam::Team2, layer);
+        let capturable_cps: Vec<(i32, String)> = layer
+            .map(|l| {
+                l.control_points
+                    .iter()
+                    .filter(|cp| !cp.fixed)
+                    .map(|cp| {
+                        let name = if cp.name.trim().is_empty() {
+                            format!("Objective {}", cp.id)
+                        } else {
+                            cp.name.clone()
+                        };
+                        (cp.id, name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let notices: Vec<String> = self
+            .map
+            .as_ref()
+            .map(|map| {
+                self.flow
+                    .notices(map, layer, self.settings.flow_teams)
+                    .into_iter()
+                    .map(|n| n.message(layer))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mover_label = |kind: Option<MoverKind>| -> String {
+            match kind {
+                None => "Any asset".to_owned(),
+                Some(k) => self
+                    .movers
+                    .by_kind(k)
+                    .map(|p| p.label.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| k.label())
+                    .to_owned(),
+            }
+        };
+        let selected_mover_text = mover_label(self.settings.flow_mover);
+        let mover_options: [(MoverKind, String, bool); MoverKind::COUNT] =
+            MoverKind::ALL.map(|k| {
+                let label = mover_label(Some(k));
+                let enabled = self.flow.class_has_spawns(self.settings.flow_teams, k)
+                    || self.settings.flow_mover == Some(k);
+                (k, label, enabled)
+            });
+
+        theme::collapsing_section(
+            ui,
+            "opening_flow_section",
+            "OPENING FLOW",
+            self.settings.flow_enabled,
+            colours,
+            |ui| {
+            ui.checkbox(&mut self.settings.flow_enabled, "Show opening flow (O)");
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("TEAMS")
+                        .family(semibold_family())
+                        .size(10.5)
+                        .color(colours.muted),
+                );
+                let gap = ui.spacing().item_spacing.x;
+                let tile_w = ((ui.available_width() - gap * 2.0) / 3.0).max(48.0);
+                for (team, label) in [
+                    (FlowTeams::Team1, t1_label.as_str()),
+                    (FlowTeams::Team2, t2_label.as_str()),
+                    (FlowTeams::Both, "BOTH"),
+                ] {
+                    if ui
+                        .add(theme::tile(
+                            self.settings.flow_teams == team,
+                            label,
+                            colours,
+                            vec2(tile_w, btn_h),
+                        ))
+                        .clicked()
+                    {
+                        self.settings.flow_teams = team;
+                    }
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("DOMAINS")
+                        .family(semibold_family())
+                        .size(10.5)
+                        .color(colours.muted),
+                );
+                let gap = ui.spacing().item_spacing.x;
+                let tile_w = ((ui.available_width() - gap * 2.0) / 3.0).max(42.0);
+                for (domain, label, active) in [
+                    (MoverDomain::Land, "LAND", self.settings.flow_land),
+                    (MoverDomain::Sea, "SEA", self.settings.flow_sea),
+                    (MoverDomain::Air, "AIR", self.settings.flow_air),
+                ] {
+                    if ui
+                        .add(theme::tile(active, label, colours, vec2(tile_w, btn_h)))
+                        .clicked()
+                    {
+                        let next = !active;
+                        match domain {
+                            MoverDomain::Land => self.settings.flow_land = next,
+                            MoverDomain::Sea => self.settings.flow_sea = next,
+                            MoverDomain::Air => self.settings.flow_air = next,
+                        }
+                        if !next
+                            && self
+                                .settings
+                                .flow_mover
+                                .is_some_and(|m| m.domain() == domain)
+                        {
+                            self.settings.flow_mover = None;
+                        }
+                        self.flow.set_domains(crate::flow::FlowDomains {
+                            land: self.settings.flow_land,
+                            sea: self.settings.flow_sea,
+                            air: self.settings.flow_air,
+                        });
+                    }
+                }
+            });
+
+            let max_horizon_s = crate::flow::MAX_HORIZON_S as u32;
+            let mut sec = if self.settings.flow_horizon_min.is_finite() {
+                (self.settings.flow_horizon_min * 60.0)
+                    .round()
+                    .clamp(0.0, max_horizon_s as f32) as u32
+            } else {
+                300
+            };
+            let horizon_changed = ui
+                .scope(|ui| {
+                    // Widen the track and raise rail contrast against smoked-glass panels
+                    // so 5 s increments scrub predictably across 0..=450 s.
+                    ui.spacing_mut().slider_width =
+                        (ui.available_width() - 132.0).clamp(112.0, 168.0);
+                    ui.visuals_mut().widgets.inactive.bg_fill = colours.popup_border;
+                    ui.add(
+                        Slider::new(&mut sec, 0..=max_horizon_s)
+                            .step_by(5.0)
+                            .clamping(eframe::egui::SliderClamping::Edits)
+                            .trailing_fill(true)
+                            .text("Horizon (s)"),
+                    )
+                    .changed()
+                })
+                .inner;
+            if horizon_changed {
+                self.settings.flow_horizon_min = sec as f32 / 60.0;
+                self.flow.cursor_s = f64::from(sec);
+                self.flow.playing = false;
+            }
+
+            ui.horizontal(|ui| {
+                let play_label = if self.flow.playing { "PAUSE" } else { "PLAY" };
+                if ui
+                    .add(theme::tile(
+                        self.flow.playing,
+                        play_label,
+                        colours,
+                        vec2(54.0, btn_h),
+                    ))
+                    .clicked()
+                {
+                    self.flow.playing = !self.flow.playing;
+                }
+                for (speed, label) in [(1.0_f32, "1X"), (2.0_f32, "2X"), (4.0_f32, "4X")] {
+                    let selected = (self.flow.speed_x - speed).abs() < 0.01;
+                    if ui
+                        .add(theme::tile(selected, label, colours, vec2(32.0, btn_h)))
+                        .clicked()
+                    {
+                        self.flow.speed_x = speed;
+                    }
+                }
+                ui.label(
+                    RichText::new(crate::readout::format_mm_ss(self.flow.cursor_s))
+                        .monospace()
+                        .size(11.5)
+                        .color(colours.muted),
+                );
+            });
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("ASSET")
+                        .family(semibold_family())
+                        .size(10.5)
+                        .color(colours.muted),
+                );
+                let current_mover = self.settings.flow_mover;
+                let mut picked: Option<Option<MoverKind>> = None;
+                let combo_w = ui.available_width().clamp(120.0, 210.0);
+                safe_combo(
+                    ui,
+                    "opening-flow-mover",
+                    SafeCombo {
+                        selected_text: &selected_mover_text,
+                        button_width: combo_w,
+                        popup_width: 220.0,
+                        max_height: 320.0,
+                        close_behavior: PopupCloseBehavior::CloseOnClick,
+                        safe_insets,
+                        colours,
+                        narrow,
+                    },
+                    &mut self.open_popup_rect,
+                    |ui| {
+                        if popup_option(ui, current_mover.is_none(), "Any asset", narrow).clicked()
+                        {
+                            picked = Some(None);
+                            ui.close();
+                        }
+                        for (kind, label, enabled) in &mover_options {
+                            let is_selected = current_mover == Some(*kind);
+                            ui.add_enabled_ui(*enabled, |ui| {
+                                if popup_option(ui, is_selected, label.as_str(), narrow).clicked()
+                                {
+                                    picked = Some(Some(*kind));
+                                    ui.close();
+                                }
+                            });
+                        }
+                    },
+                );
+                if let Some(choice) = picked {
+                    self.settings.flow_mover = choice;
+                    if let Some(kind) = choice {
+                        match kind.domain() {
+                            MoverDomain::Land => self.settings.flow_land = true,
+                            MoverDomain::Sea => self.settings.flow_sea = true,
+                            MoverDomain::Air => self.settings.flow_air = true,
+                        }
+                        self.flow.set_domains(crate::flow::FlowDomains {
+                            land: self.settings.flow_land,
+                            sea: self.settings.flow_sea,
+                            air: self.settings.flow_air,
+                        });
+                    }
+                }
+            });
+
+            ui.checkbox(&mut self.settings.flow_likelihood, "Heuristic likelihood");
+            if self.settings.flow_likelihood {
+                ui.add(
+                    Slider::new(&mut self.settings.flow_exponent, 0.5..=16.0).text("Exponent"),
+                );
+            }
+
+            if !capturable_cps.is_empty() {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("Toward nearest selected objective")
+                        .size(11.0)
+                        .color(colours.muted),
+                );
+                for (cp_id, cp_name) in capturable_cps {
+                    ui.push_id(cp_id, |ui| {
+                        let mut checked = self
+                            .flow
+                            .selected_objectives
+                            .get(&cp_id)
+                            .copied()
+                            .unwrap_or(true);
+                        if ui.checkbox(&mut checked, cp_name).changed() {
+                            self.flow.selected_objectives.insert(cp_id, checked);
+                            self.flow.mark_objectives_dirty();
+                        }
+                    });
+                }
+            }
+
+            if self.flow.is_busy() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    let msg = match self.flow.progress() {
+                        Some((done, total)) => format!("Computing opening flow… ({done}/{total})"),
+                        None => "Computing opening flow…".to_owned(),
+                    };
+                    ui.label(RichText::new(msg).size(11.0).color(colours.muted));
+                });
+            }
+
+            if self.settings.flow_enabled && !notices.is_empty() {
+                let notice_color = if colours.background.r() > 128 {
+                    Color32::from_rgb(0x9A, 0x5B, 0x00)
+                } else {
+                    Color32::from_rgb(0xF5, 0xA6, 0x23)
+                };
+                for msg in notices {
+                    ui.label(RichText::new(msg).size(11.0).color(notice_color));
+                }
+            }
+
+            ui.label(
+                RichText::new("PR-derived estimate · Likelihood is heuristic")
+                    .size(10.5)
+                    .color(colours.muted),
+            );
         });
     }
 }

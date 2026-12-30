@@ -27,6 +27,9 @@ pub struct MapManifestEntry {
     /// Optional packed `.prdsm` building-height sidecar size in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsm_bytes: Option<u64>,
+    /// Optional packed `.prroad` road-class sidecar size in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roads_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -40,6 +40,7 @@ pub type StartError = Box<dyn Error + Send + Sync>;
 /// Below this width (points) the app switches to the mobile bottom-sheet layout.
 pub const MOBILE_WIDTH: f32 = 720.0;
 const PROFILE_HEIGHT: f32 = 140.0;
+const EMPTY_PROFILE_HEIGHT: f32 = 36.0;
 const FULL_SIZE: Vec2 = Vec2::new(1280.0, 820.0);
 const COMPACT_SIZE: Vec2 = Vec2::new(400.0, 210.0);
 
@@ -126,6 +127,8 @@ pub(crate) struct ActiveMap {
     pub contours: TextureHandle,
     pub dsm: Option<pr_core::DsmGrid>,
     pub buildings: Option<TextureHandle>,
+    pub roads: Option<pr_core::RoadGrid>,
+    pub roads_note: Option<String>,
 }
 
 /// Active tab of the mobile (`< 720 pt`) bottom sheet.
@@ -149,9 +152,11 @@ pub struct CalcApp {
     pub salvos: SalvoTracker,
     pub keypad: GridPicker,
     pub(crate) weapons: WeaponsConfig,
+    pub(crate) movers: pr_core::MoversConfig,
     pub(crate) catalog: MapCatalog,
     pub(crate) dod: DodCatalog,
     pub(crate) settings: Settings,
+    pub(crate) flow: crate::flow::FlowState,
     pub(crate) provider: Option<Arc<dyn MapProvider>>,
     pub(crate) maps: Vec<String>,
     pub(crate) loader: Loader,
@@ -242,6 +247,7 @@ impl CalcApp {
 
     fn with_settings(args: Args, mut settings: Settings) -> Result<Self, StartError> {
         let weapons = WeaponsConfig::load_default()?;
+        let movers = pr_core::MoversConfig::load_default().map_err(|e| e.to_string())?;
         let catalog = MapCatalog::load_default()?;
         let dod = load_default_dod_catalog()?;
         let had_cli_weapon = args.weapon.is_some();
@@ -269,17 +275,59 @@ impl CalcApp {
         } else {
             settings.contour_opacity = settings.contour_opacity.clamp(0.15, 1.0);
         }
+        if !settings.flow_horizon_min.is_finite() {
+            settings.flow_horizon_min = 5.0;
+        } else {
+            settings.flow_horizon_min = settings
+                .flow_horizon_min
+                .clamp(0.0, crate::flow::MAX_HORIZON_MIN);
+        }
+        if !settings.flow_exponent.is_finite() {
+            settings.flow_exponent = 4.0;
+        } else {
+            settings.flow_exponent = settings.flow_exponent.clamp(0.5, 16.0);
+        }
         settings.compact |= args.compact;
         settings.park_ring |= args.park_ring;
         settings.buildings |= args.buildings;
+        if args.flow_horizon_s.is_some()
+            || args.flow_seconds.is_some()
+            || args.flow_minutes.is_some()
+            || args.flow_team.is_some()
+            || args.flow_air
+        {
+            settings.flow_enabled = true;
+        }
+        settings.flow_air |= args.flow_air;
+        if let Some(horizon_s) = args
+            .flow_horizon_s
+            .or(args.flow_seconds)
+            .or_else(|| args.flow_minutes.map(|m| m * 60.0))
+            .filter(|v| v.is_finite())
+        {
+            settings.flow_horizon_min =
+                (horizon_s / 60.0).clamp(0.0, crate::flow::MAX_HORIZON_MIN);
+        }
+        if let Some(team) = args.flow_team {
+            settings.flow_teams = team;
+        }
+        let mut flow = crate::flow::FlowState::default();
+        flow.cursor_s = f64::from(settings.flow_horizon_min) * 60.0;
+        flow.set_domains(crate::flow::FlowDomains {
+            land: settings.flow_land,
+            sea: settings.flow_sea,
+            air: settings.flow_air,
+        });
         Ok(Self {
             mission: Mission::default(),
             salvos: SalvoTracker::default(),
             keypad: GridPicker::default(),
             weapons,
+            movers,
             catalog,
             dod,
             settings,
+            flow,
             provider: None,
             maps: Vec::new(),
             loader: Loader::default(),
@@ -534,6 +582,7 @@ impl CalcApp {
     fn select_layer_inner(&mut self, layer_id: &str) {
         self.settings.layer = Some(layer_id.to_owned());
         self.snapped = None;
+        self.flow.invalidate();
         self.sync_weapon_to_layer();
     }
 
@@ -592,6 +641,14 @@ impl CalcApp {
 
     pub fn has_dsm(&self) -> bool {
         self.map.as_ref().is_some_and(|m| m.dsm.is_some())
+    }
+
+    pub fn has_roads(&self) -> bool {
+        self.map.as_ref().is_some_and(|m| m.roads.is_some())
+    }
+
+    pub fn roads_note(&self) -> Option<&str> {
+        self.map.as_ref().and_then(|m| m.roads_note.as_deref())
     }
 
     /// Snap `YOU` onto the `index`-th static emplacement in the active layer,
@@ -1021,6 +1078,7 @@ impl CalcApp {
             self.canvas.reset();
             self.dod_cache = None;
         }
+        self.flow.invalidate();
         let elev_bounds = crate::contours::elevation_bounds(&loaded.ground);
         let buildings = loaded
             .buildings
@@ -1030,6 +1088,8 @@ impl CalcApp {
             contours: context.load_texture("contours", loaded.contours, contour_options),
             dsm: loaded.dsm,
             buildings,
+            roads: loaded.roads,
+            roads_note: loaded.roads_note,
             name: loaded.name,
             info: loaded.info,
             ground: loaded.ground,
@@ -1299,6 +1359,7 @@ impl CalcApp {
             Key::P => self.settings.park_ring = !self.settings.park_ring,
             Key::C => self.settings.contours = !self.settings.contours,
             Key::B => self.settings.buildings = !self.settings.buildings,
+            Key::O => self.settings.flow_enabled = !self.settings.flow_enabled,
             Key::R => self.canvas.crosshair = !self.canvas.crosshair,
             _ => {
                 if let Some(index) = DIGITS.iter().position(|&digit| digit == key) {
@@ -1360,6 +1421,55 @@ impl CalcApp {
         self.refresh_dod_cache();
         self.refresh_envelope_cache();
         self.refresh_park_ring_cache();
+        if self.settings.flow_enabled {
+            let domains = crate::flow::FlowDomains {
+                land: self.settings.flow_land,
+                sea: self.settings.flow_sea,
+                air: self.settings.flow_air,
+            };
+            self.flow.set_domains(domains);
+            let mission_targets: Vec<pr_core::Vec2> =
+                self.mission.targets.iter().map(|t| t.at).collect();
+            if let Some(map) = &self.map {
+                let layer = self.dod.layer(&map.name, self.settings.layer.as_deref());
+                self.flow.sync_context(
+                    map,
+                    layer,
+                    &self.movers,
+                    &mission_targets,
+                    self.settings.flow_teams,
+                    self.settings.flow_likelihood,
+                    f64::from(self.settings.flow_exponent),
+                );
+                if self.flow.playing {
+                    let dt_s = ui.input(|i| f64::from(i.stable_dt));
+                    self.flow.advance(dt_s, crate::flow::MAX_HORIZON_S);
+                    self.settings.flow_horizon_min = (self.flow.cursor_s / 60.0)
+                        .clamp(0.0, f64::from(crate::flow::MAX_HORIZON_MIN))
+                        as f32;
+                } else {
+                    let horizon_min = if self.settings.flow_horizon_min.is_finite() {
+                        self.settings
+                            .flow_horizon_min
+                            .clamp(0.0, crate::flow::MAX_HORIZON_MIN)
+                    } else {
+                        5.0
+                    };
+                    self.flow.cursor_s = f64::from(horizon_min) * 60.0;
+                }
+                self.flow.pump(crate::flow::frame_pop_budget());
+                self.flow.update_texture(
+                    &context,
+                    self.settings.flow_teams,
+                    self.settings.flow_mover,
+                    self.flow.cursor_s,
+                    self.settings.flow_likelihood,
+                );
+                if self.flow.is_busy() || self.flow.playing {
+                    context.request_repaint();
+                }
+            }
+        }
         self.salvos.prune(now_s);
         if !self.salvos.active().is_empty() {
             context.request_repaint_after(Duration::from_millis(100));
@@ -1406,13 +1516,22 @@ impl CalcApp {
             .size_range(300.0..=460.0)
             .show(ui, |ui| self.side_panel(ui, shots));
         if self.settings.profile {
+            let has_profile = shots
+                .get(self.mission.active)
+                .and_then(|shot| shot.solution.as_ref().ok())
+                .is_some_and(|sol| sol.profile.len() >= 2);
+            let panel_h = if has_profile {
+                PROFILE_HEIGHT
+            } else {
+                EMPTY_PROFILE_HEIGHT
+            };
             let profile_frame = Frame::NONE
                 .fill(colours.panel)
                 .stroke(Stroke::new(1.0, colours.hairline))
                 .inner_margin(Margin::same(6));
             egui::Panel::bottom("profile")
                 .frame(profile_frame)
-                .exact_size(PROFILE_HEIGHT)
+                .exact_size(panel_h)
                 .show(ui, |ui| self.side_view(ui, shots));
         }
         egui::CentralPanel::default()
@@ -1537,7 +1656,7 @@ impl CalcApp {
 
     #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
     fn tick_screenshot(&mut self, context: &Context) {
-        let ready = !self.loader.is_loading();
+        let ready = !self.loader.is_loading() && !self.flow.is_busy();
         if let Some(screenshot) = &mut self.screenshot {
             screenshot.tick(context, ready);
         }
@@ -1623,5 +1742,51 @@ mod tests {
         app.set_mobile_tab(None);
         app.keypad.open_for(PickerTarget::Target, None);
         assert_eq!(app.active_mobile_tab(), Some(MobileTab::Keypad));
+    }
+
+    #[test]
+    fn with_settings_wires_flow_domains_and_zero_horizon_cli() {
+        let mut settings = Settings {
+            flow_land: false,
+            flow_sea: true,
+            flow_air: false,
+            flow_horizon_min: 0.0,
+            ..Settings::default()
+        };
+        let app = CalcApp::with_settings(Args::default(), settings.clone()).expect("app");
+        assert_eq!(app.settings.flow_horizon_min, 0.0);
+        assert_eq!(app.flow.cursor_s, 0.0);
+        assert_eq!(
+            app.flow.domains(),
+            crate::flow::FlowDomains {
+                land: false,
+                sea: true,
+                air: false,
+            }
+        );
+
+        settings.flow_horizon_min = -2.0;
+        let clamped = CalcApp::with_settings(Args::default(), settings).expect("app");
+        assert_eq!(clamped.settings.flow_horizon_min, 0.0);
+
+        let args = Args {
+            flow_seconds: Some(90.0),
+            flow_horizon_s: Some(45.0),
+            flow_air: true,
+            ..Args::default()
+        };
+        let cli_app = CalcApp::with_settings(args, Settings::default()).expect("cli app");
+        assert!(cli_app.settings.flow_enabled);
+        assert!(cli_app.settings.flow_air);
+        assert!((cli_app.settings.flow_horizon_min - 0.75).abs() < 1e-6);
+        assert!((cli_app.flow.cursor_s - 45.0).abs() < 1e-6);
+        assert_eq!(
+            cli_app.flow.domains(),
+            crate::flow::FlowDomains {
+                land: true,
+                sea: true,
+                air: true,
+            }
+        );
     }
 }

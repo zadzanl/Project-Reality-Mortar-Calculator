@@ -39,7 +39,7 @@ Do not change these unless the user asks for a verified game-version update:
 - **Offline-first with one optional fetch:** Everything works offline except the optional **PRSPY `LIVE`** server browser (`crates/pr-app/src/prspy.rs`), which queries `https://servers.realitymod.com/api/ServerInfo`.
 - **Single active map in memory:** Switching maps drops the previous minimap texture and `u16` heightmap.
 - **Platform abstraction:** Keep `pr-core` pure (no UI, filesystem, or I/O). Load maps through `pr-assets::MapProvider` (`DirMapProvider`, `MemoryMapProvider`, WASM `FetchMapProvider`, or Android `AssetManager`).
-- **Source of truth for data:** `data/weapons.toml` (`76` weapons across `6` categories), `data/maps.toml` (`84` maps), and `data/dod_layers.bin` (`68,024` B; `82` maps, `727` layers, `1,596` static/nested emplacement pins).
+- **Source of truth for data:** `data/weapons.toml` (`76` weapons across `6` categories), `data/maps.toml` (`84` maps), `data/movers.toml` (`9` calibrated mover profiles: `7` ground with amphibious `jeep`/`apc_wheeled`/`apc_tracked`/`tank`, plus `boat` and `heli`), `data/dod_layers.bin` (`384,941` B; `82` maps, `727` layers, `1,596` static/nested emplacement pins, `16,768` transports), and `data/transports.toml` (`903` entries).
 - **Excluded maps:** `the_falklands` (play area extends well beyond the 8 km square) and `andromeda` (no longer in PR:BF2 v1.9.0.1) are excluded from the pipeline. Do not pack them without explicit instructions.
 - **Untracked/legacy files:** `processed_maps/` is not part of the build or release pack; keep `packed_maps/` out of Git.
 
@@ -47,14 +47,14 @@ Do not change these unless the user asks for a verified game-version update:
 
 ```text
 crates/
-  pr-core/      # Pure Rust ballistics, PR grid, 16-bit heightmap, 1 m DSM grid, terrain+DSM raycast, DOD math
-  pr-assets/    # .prmap & .prdsm codecs, PRDOD loader, manifest.json, MapProvider impls
+  pr-core/      # Pure Rust ballistics, PR grid, 16-bit heightmap, 1 m DSM grid, 2 m road grid, terrain+DSM raycast, DOD math
+  pr-assets/    # .prmap, .prdsm, & .prroad codecs, PRDOD loader, manifest.json, MapProvider impls
   pr-app/       # Shared egui/eframe UI (Desktop + Mobile + WASM), bin: pr-mortar
   pr-android/   # Android NativeActivity cdylib (libpr_mortar.so) + AssetManager
 tools/
-  pack-maps/         # Workspace CLI: maps -> packed_maps/*.prmap + manifest.json, --extract-dod, --extract-dsm
+  pack-maps/         # Workspace CLI: maps -> packed_maps/*.prmap + manifest.json, --extract-dod, --extract-dsm, --extract-roads
   extract-game-data/ # Python stdlib extractor: PR:BF2 install -> data/weapons.toml & data/maps.toml
-data/           # weapons.toml, maps.toml, dod_layers.bin
+data/           # weapons.toml, maps.toml, movers.toml, dod_layers.bin
 web/            # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
 android/        # Gradle 8.14.2 / AGP 8.9.1 wrapper (single offline APK, 16 KB aligned)
 docs/           # GAME_DATA.md, EMPLACEMENTS_AUDIT.md, VEHICLE_SIGHTS_AUDIT.md, historical audits, golden_tests.json
@@ -103,8 +103,11 @@ cargo run --release -p pack-maps -- --extract-dod --game "<PR_BF2_DIR>" --out da
 
 # 4. Extract optional 1 m building-height sidecars (packed_maps/*.prdsm) and refresh manifest.json `dsm_bytes`
 cargo run --release -p pack-maps -- --extract-dsm --game "<PR_BF2_DIR>" --out packed_maps
+
+# 5. Extract optional 2 m road-class sidecars (packed_maps/*.prroad) and refresh manifest.json `roads_bytes`
+cargo run --release -p pack-maps -- --extract-roads --game "<PR_BF2_DIR>" --out packed_maps
 ```
 
-`.prdsm` sidecars (`PRDSM\x01\0\0`, 20 B LE header + raw-deflated sparse `32x32` `u8 @ 0.5 m` tiles for `>= 1.5 m` AGL man-made `col2`/`col0` structures) are optional per-map companions that keep `.prmap` v1 and `MANIFEST_VERSION = 1` backwards-compatible. Bare `Heightmap` (`ActiveMap.ground`) is never mutated with DSM heights.
+`.prdsm` sidecars (`PRDSM\x01\0\0`, 20 B LE header + raw-deflated sparse `32x32` `u8 @ 0.5 m` tiles for `>= 1.5 m` AGL man-made `col2`/`col0` structures) and `.prroad` sidecars (`PRROAD\x01\0`, 20 B LE header + raw-deflated sparse `32x32` `u8` road-class `0..=3` tiles at `2.0 m`, max `16 MiB`) are optional per-map companions that keep `.prmap` v1 and `MANIFEST_VERSION = 1` backwards-compatible. Bare `Heightmap` (`ActiveMap.ground`) is never mutated with DSM heights.
 
 Keep extraction (`tools/extract-game-data/`) and packing (`tools/pack-maps/`) separate.

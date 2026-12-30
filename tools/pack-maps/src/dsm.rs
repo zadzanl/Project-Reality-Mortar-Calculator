@@ -27,65 +27,65 @@ use crate::dod::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const MAX_SERVERARCHIVE_MOUNTS: usize = 16;
-const MAX_TEMPLATE_DEPTH: usize = 16;
-const MAX_INSTANCES_PER_PLACEMENT: usize = 4096;
+pub(crate) const MAX_SERVERARCHIVE_MOUNTS: usize = 16;
+pub(crate) const MAX_TEMPLATE_DEPTH: usize = 16;
+pub(crate) const MAX_INSTANCES_PER_PLACEMENT: usize = 4096;
 const MIN_AGL_M: f64 = 1.5;
 const HEIGHT_STEP_M: f64 = 0.5;
 const MAX_AGL_M: f64 = 127.5;
 
 #[derive(Debug, Clone)]
-struct ChildRef {
-    template: String,
-    pos: [f64; 3],
-    rot: [f64; 3],
+pub(crate) struct ChildRef {
+    pub(crate) template: String,
+    pub(crate) pos: [f64; 3],
+    pub(crate) rot: [f64; 3],
 }
 
 #[derive(Debug, Clone, Default)]
-struct TemplateDef {
-    source_path: String,
-    collision_mesh: Option<String>,
-    geometry: Option<String>,
-    collision_part: Option<usize>,
-    children: Vec<ChildRef>,
+pub(crate) struct TemplateDef {
+    pub(crate) source_path: String,
+    pub(crate) collision_mesh: Option<String>,
+    pub(crate) geometry: Option<String>,
+    pub(crate) collision_part: Option<usize>,
+    pub(crate) children: Vec<ChildRef>,
 }
 
 #[derive(Debug, Clone)]
-struct MeshEntry {
-    archive_idx: usize,
-    entry_name: String,
-    norm_path: String,
+pub(crate) struct MeshEntry {
+    pub(crate) archive_idx: usize,
+    pub(crate) entry_name: String,
+    pub(crate) norm_path: String,
 }
 
 #[derive(Debug, Clone)]
-struct Placement {
-    template: String,
-    pos: [f64; 3],
-    rot: [f64; 3],
-    is_overgrowth: bool,
-    disable_children: bool,
+pub(crate) struct Placement {
+    pub(crate) template: String,
+    pub(crate) pos: [f64; 3],
+    pub(crate) rot: [f64; 3],
+    pub(crate) is_overgrowth: bool,
+    pub(crate) disable_children: bool,
 }
 
 #[derive(Default)]
-struct AssetIndex {
-    archives: Vec<PathBuf>,
-    templates: HashMap<String, TemplateDef>,
-    meshes_by_path: HashMap<String, MeshEntry>,
-    meshes_by_stem: HashMap<String, Vec<MeshEntry>>,
+pub(crate) struct AssetIndex {
+    pub(crate) archives: Vec<PathBuf>,
+    pub(crate) templates: HashMap<String, TemplateDef>,
+    pub(crate) meshes_by_path: HashMap<String, MeshEntry>,
+    pub(crate) meshes_by_stem: HashMap<String, Vec<MeshEntry>>,
 }
 
-struct MeshCache {
+pub(crate) struct MeshCache {
     loaded: HashMap<(usize, String), Option<Arc<ColMesh>>>,
 }
 
 impl MeshCache {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             loaded: HashMap::new(),
         }
     }
 
-    fn get_or_load(
+    pub(crate) fn get_or_load(
         &mut self,
         archives: &[PathBuf],
         opened: &mut HashMap<usize, ZipArchive<BufReader<File>>>,
@@ -245,7 +245,7 @@ pub(crate) fn compose_bf2_rotation(yaw_deg: f64, pitch_deg: f64, roll_deg: f64) 
     mul_mat3(mul_mat3(rz, rx), ry)
 }
 
-fn mul_mat3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+pub(crate) fn mul_mat3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let mut out = [[0.0; 3]; 3];
     for r in 0..3 {
         for c in 0..3 {
@@ -255,7 +255,7 @@ fn mul_mat3(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
-fn mul_vec3_mat3(v: [f64; 3], m: [[f64; 3]; 3]) -> [f64; 3] {
+pub(crate) fn mul_vec3_mat3(v: [f64; 3], m: [[f64; 3]; 3]) -> [f64; 3] {
     [
         v[0] * m[0][0] + v[1] * m[1][0] + v[2] * m[2][0],
         v[0] * m[0][1] + v[1] * m[1][1] + v[2] * m[2][1],
@@ -264,7 +264,7 @@ fn mul_vec3_mat3(v: [f64; 3], m: [[f64; 3]; 3]) -> [f64; 3] {
 }
 
 /// Evaluate BF2 `if`/`elseif`/`else`/`endif` lines, skipping `v_arg1 == BF2Editor` blocks.
-fn bf2_non_editor_lines(text: &str) -> Vec<&str> {
+pub(crate) fn bf2_non_editor_lines(text: &str) -> Vec<&str> {
     let mut stack: Vec<(bool, bool)> = Vec::new();
     let mut out = Vec::new();
     for line in bf2_active_lines(text) {
@@ -428,7 +428,7 @@ fn parse_templates_from_text(
     flush_child(&mut pending_child, templates);
 }
 
-fn index_zip_archive(zip_path: &Path, index: &mut AssetIndex) -> Result<()> {
+pub(crate) fn index_zip_archive(zip_path: &Path, index: &mut AssetIndex) -> Result<()> {
     if !zip_path.is_file() {
         return Ok(());
     }
@@ -486,7 +486,7 @@ fn index_zip_archive(zip_path: &Path, index: &mut AssetIndex) -> Result<()> {
     Ok(())
 }
 
-fn parse_staticobjects(text: &str) -> Vec<Placement> {
+pub(crate) fn parse_staticobjects(text: &str) -> Vec<Placement> {
     let mut out = Vec::new();
     let mut current: Option<Placement> = None;
 
@@ -530,7 +530,7 @@ fn parse_staticobjects(text: &str) -> Vec<Placement> {
     out
 }
 
-fn parse_serverarchives_mounts(text: &str, mod_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn parse_serverarchives_mounts(text: &str, mod_dir: &Path) -> Vec<PathBuf> {
     let mut mounts = Vec::new();
     for line in bf2_non_editor_lines(text) {
         let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -559,7 +559,7 @@ fn parse_serverarchives_mounts(text: &str, mod_dir: &Path) -> Vec<PathBuf> {
     mounts
 }
 
-fn resolve_mesh_entry<'a>(
+pub(crate) fn resolve_mesh_entry<'a>(
     tpl: &TemplateDef,
     local: &'a AssetIndex,
     global: &'a AssetIndex,
@@ -602,7 +602,7 @@ fn resolve_mesh_entry<'a>(
 }
 
 /// 2D Liang-Barsky / slab clipping of segment `(ax, ay) -> (bx, by)` against `[0, extent]^2`.
-fn clip_edge_2d(ax: f64, ay: f64, bx: f64, by: f64, extent: f64) -> Option<(f64, f64)> {
+pub(crate) fn clip_edge_2d(ax: f64, ay: f64, bx: f64, by: f64, extent: f64) -> Option<(f64, f64)> {
     let dx = bx - ax;
     let dy = by - ay;
     let mut t0 = 0.0_f64;

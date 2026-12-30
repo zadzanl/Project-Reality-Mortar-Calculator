@@ -9,3 +9,15 @@ filehash = false
 [serve]
 addresses = ["127.0.0.1"]
 port = 8080
+
+# Local-dev convenience: bundle the repo-root packed_maps/ next to the page so
+# `trunk serve` can fetch ./packed_maps. Skipped silently when the folder is
+# absent (CI unzips the map pack into dist/ after the build instead).
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["-c", "[ -d ../packed_maps ] && cp -r ../packed_maps \"$TRUNK_STAGING_DIR/\" || true"]
+
+[hooks.windows]
+command = "powershell"
+command_arguments = ["-NoProfile", "-Command", "if (Test-Path ..\\packed_maps) { Copy-Item -Recurse -Force ..\\packed_maps $env:TRUNK_STAGING_DIR }"]

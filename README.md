@@ -9,18 +9,19 @@
   Written in Rust with <code>egui</code>/<code>eframe</code> for Windows, Linux, macOS, Android (<code>arm64-v8a</code>), and Web/iOS (WASM PWA).
 </p>
 
-| Desktop | Mobile |
-| :---: | :---: |
-| <img src="assets/screenshot-desktop.png" alt="Desktop interface on Muttrah City 2 showing grid, contour lines, firing line, sight dials, and elevation profile" width="650"> | <img src="assets/screenshot-mobile.png" alt="Mobile interface on Muttrah City 2 showing the compact HUD and tabbed bottom sheet" width="188"> |
+| Setup & Firing Solution | Opening Flow (MEC Trucks & US Heli) | Mobile |
+| :---: | :---: | :---: |
+| <img src="assets/demo-setup.gif" alt="Screen recording: pick Muttrah City 2, enable buildings, place a shooter and a target, read the firing solution" width="350"> | <img src="assets/demo-flow.gif" alt="Screen recording: Opening Flow on Muttrah City 2 playing MEC truck routes, then US helicopter routes to the target" width="350"> | <img src="assets/screenshot-mobile.png" alt="Mobile interface on Muttrah City 2 showing the compact HUD and tabbed bottom sheet" width="105"> |
 
 ## Features
 
 - **76 PR:BF2 v1.9.0.1 weapons** across 6 categories: deployable mortars (`M252`, `2B14-1`, `PP-87`, Insurgent), grenadiers (`M203`, `AG36`, `GP-25`, `HK79`, `QLG-10`, `M79`), vehicle AGL/GMGs (`Mk 19`, `L134A1`, `AG-30`), `UB-32-57` rocket technical, SACLOS ATGMs (`TOW`, `Milan`, `HJ-8`, `Spike LR`, vehicle launchers), and 33 static/naval emplacement profiles (field guns, AA autocannons, carrier `RIM-7 Sea Sparrow` / `Phalanx CIWS`, and static `SA-3` / `Igla` / `Stinger` SAMs).
 - **Exact PR ballistics:** closed-form linear drag (`k = drag / (32 * mass)`), Refractor 2 30 Hz powered-missile integration (`acceleration`, `maxSpeed`, `ForceObject` perpendicular gravity), 16-bit bilinear heightmap sampling with a mortar gravity toggle (`14.86` legacy default or `14.73` game table), terrain obstruction and LOS raycasts, vehicle slope compensation, and a reverse-solved **Fire From** parking ring.
-- **Map data bundled in-binary:** 82 maps / 727 layers of Dome of Death polygons, layer weapon checks, and 1,596 static & nested ship/ATC emplacement pins with 1-click snapping, ammo/mount switching (`HE`/`AP`, `FRAG`/`HEAT`, `SAM`/`CIWS`), and traverse-cone warnings.
+- **Map data bundled in-binary:** 82 maps / 727 layers of Dome of Death polygons, layer weapon checks, and 1,596 static & nested ship/ATC emplacement pins with 1-click snapping, ammo/mount switching (`HE`/`AP`, `FRAG`/`HEAT`, `SAM`/`CIWS`), and traverse-cone warnings, plus 16,768 opening-flow transport spawns, 7,183 CPs, and 3,348 spawn clusters.
+- **Opening Flow simulator:** progressive land, sea, amphibious, and helicopter reachability overlay with `Horizon (s)` (`0..=450`), `DOMAINS` toggles (`LAND | SEA | AIR`), 2-stage `Boat→Foot` beaching (`BEACH` marker), 1-stage `Heli` LZ arrival (`LZ` marker / `No clear LZ` notice), and route/ETA inspection to active targets.
 - **Mission tools:** multi-target missions (`T1..T12`) with barrage/sheaf patterns, spotter corrections, dispersion ellipse + splash ring, a colored 2D elevation profile, a live `FIRED` countdown timer, and 4 procedural in-game sights (`dial.rs`).
-- **Offline-first:** all 84 PR 1.9 maps pack into `92.75 MiB` of `.prmap` archives (WebP minimap + lossless `u16` heightmap), with optional `1 m` `.prdsm` building-height sidecars (`~+3.75 MiB` across 84 maps) powering stepped 2D profile silhouettes, the `BLDG` (`B`) map overlay, `ROOF +X.X M` / `SET ROOF` hints, and `BUILDING BLOCKED` flight-arc/LOS checks. The only network call is the optional **PRSPY `LIVE`** server browser.
-- **Desktop & mobile layouts:** full desktop view plus `--compact` overlay, and a `< 720 pt` mobile layout with `CONTROLS`, `KEYPAD`, `OFFSET`, and `DISPLAY` tabs.
+- **Offline-first:** all 84 PR 1.9 maps pack into `92.75 MiB` of `.prmap` archives (WebP minimap + lossless `u16` heightmap), with optional `1 m` `.prdsm` building-height sidecars (`~+3.75 MiB` across 84 maps) powering stepped 2D profile silhouettes, the `BLDG` (`B`) map overlay, `ROOF +X.X M` / `SET ROOF` hints, and `BUILDING BLOCKED` flight-arc/LOS checks, plus optional `2 m` `.prroad` road-class sidecars (`pack-maps --extract-roads`). The only network call is the optional **PRSPY `LIVE`** server browser.
+- **Desktop & mobile layouts:** full desktop view plus `--compact` overlay, and a `< 720 pt` mobile layout with `CONTROLS`, `KEYPAD`, `OFFSET`, and `DISPLAY` tabs (Opening Flow lives inside `DISPLAY` with no 5th tab).
 
 ## Downloads
 
@@ -52,7 +53,7 @@ RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
 cd android && ./gradlew --no-daemon assembleRelease
 ```
 
-Optional CLI flags for `pr-mortar`: `--map <NAME>`, `--layer <ID>`, `--weapon <ID>`, `--launcher <GRID>`, `--target <GRID>` (repeatable), `--size <WxH>`, `--compact`, `--park-ring`, `--buildings`, and `--snap <INDEX>`. Building with `--features shots` adds `--screenshot <PATH>`.
+Optional CLI flags for `pr-mortar`: `--map <NAME>`, `--layer <ID>`, `--weapon <ID>`, `--launcher <GRID>`, `--target <GRID>` (repeatable), `--size <WxH>`, `--compact`, `--park-ring`, `--buildings`, `--flow-minutes <MIN>` (`1..=7.5`), `--flow-seconds <SEC>` (`0..=450`, last of `--flow-minutes`/`--flow-seconds` wins), `--flow-team <1|2|both>`, `--flow-air`, and `--snap <INDEX>`. Building with `--features shots` adds `--screenshot <PATH>`.
 
 To sign Android releases, set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` (or `ANDROID_KEYSTORE_BASE64` plus the three password/alias secrets in GitHub Actions).
 
@@ -68,13 +69,13 @@ cargo ndk -t arm64-v8a -P 24 clippy --locked -p pr-android -- -D warnings
 ## Layout
 
 ```text
-crates/pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, 1 m DSM & DDA raycasts
-crates/pr-assets/      # .prmap & .prdsm codecs, manifest.json, MapProvider impls
+crates/pr-core/        # Pure Rust ballistics, PR grid, 16-bit heightmap, 1 m DSM, 2 m road grid, DDA raycasts, & Opening Flow routing
+crates/pr-assets/      # .prmap, .prdsm, & .prroad codecs, manifest.json, MapProvider impls
 crates/pr-app/         # Shared egui/eframe UI (Desktop, Mobile, WASM)
 crates/pr-android/     # Android NativeActivity cdylib + AssetManager provider
-tools/pack-maps/       # Packs extracted maps into *.prmap, extracts *.prdsm DSMs & dod_layers.bin
+tools/pack-maps/       # Packs extracted maps into *.prmap, extracts *.prdsm DSMs, *.prroad road grids & dod_layers.bin
 tools/extract-game-data/ # Extracts data/weapons.toml & data/maps.toml from PR:BF2
-data/                  # weapons.toml, maps.toml, dod_layers.bin
+data/                  # weapons.toml, maps.toml, movers.toml, dod_layers.bin
 packaging/             # Windows (.iss/.wxs) and Linux (.desktop/nfpm/AppRun) installer configs
 web/                   # Trunk PWA shell, manifest.webmanifest, two-tier sw.js
 android/               # Gradle 8.14.2 / AGP 8.9.1 wrapper (single offline APK)

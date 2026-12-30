@@ -28,6 +28,8 @@ fn flat_map() -> LoadedMap {
         contours: image,
         dsm: None,
         buildings: None,
+        roads: None,
+        roads_note: None,
     }
 }
 
@@ -287,6 +289,8 @@ fn a_blocked_shot_draws_both_the_warning_and_the_split_side_view() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_weapon("gl_m16a4");
@@ -582,6 +586,8 @@ fn dod_overlay_layer_selection_and_placement_warnings_on_adak() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
 
@@ -676,6 +682,8 @@ fn lashkar_valley_defaults_to_ins_standard_with_fennek_and_syncs_on_layer_switch
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     assert_eq!(app.active_dod_layer().unwrap().id, "gpm_insurgency/64");
@@ -739,6 +747,8 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
@@ -761,8 +771,47 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
         run(&mut app, &context, mobile_input(Vec::new()));
     }
 
+    let tap = |app: &mut CalcApp, pos: Pos2| {
+        for pressed in [true, false] {
+            run(
+                app,
+                &context,
+                mobile_input(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]),
+            );
+        }
+    };
+
+    // Expand BALLISTICS (collapsed by default) so the weapon combo box is mounted.
+    let mut init_out = context.run_ui(mobile_input(Vec::new()), |ui| app.draw(ui));
+    init_out.textures_delta.clear();
+    let ballistics_hdr = init_out
+        .platform_output
+        .accesskit_update
+        .iter()
+        .flat_map(|u| u.nodes.iter())
+        .find(|(_id, w)| w.label().is_some_and(|l| l.starts_with("BALLISTICS")))
+        .and_then(|(_id, w)| w.bounds())
+        .map(|b| {
+            Rect::from_min_max(
+                Pos2::new(b.x0 as f32, b.y0 as f32),
+                Pos2::new(b.x1 as f32, b.y1 as f32),
+            )
+        })
+        .expect("BALLISTICS collapsing header");
+    tap(&mut app, ballistics_hdr.center());
+    run(&mut app, &context, mobile_input(Vec::new()));
+
     let mut combo_rects: Vec<(&str, Rect)> = Vec::new();
-    let output = context.run_ui(mobile_input(Vec::new()), |ui| app.draw(ui));
+    let mut output = context.run_ui(mobile_input(Vec::new()), |ui| app.draw(ui));
+    output.textures_delta.clear();
     for (_id, widget) in output
         .platform_output
         .accesskit_update
@@ -794,23 +843,6 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
 
     let safe_top = screen.top() + insets.top;
     let safe_bottom = screen.bottom() - insets.bottom;
-    let tap = |app: &mut CalcApp, pos: Pos2| {
-        for pressed in [true, false] {
-            run(
-                app,
-                &context,
-                mobile_input(vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    },
-                ]),
-            );
-        }
-    };
 
     // Open each dropdown (MAP with 84 maps, LAYER with 10 layers, WEAPON near bottom of sheet)
     // and assert strict SafeInsets clearance, horizontal containment, and safe dismiss on map.
@@ -899,7 +931,8 @@ fn mobile_dropdowns_stay_above_safe_insets_and_dismiss_without_placing_pins() {
     for _ in 0..2 {
         run(&mut app, &context, short_input(Vec::new()));
     }
-    let output_tight = context.run_ui(short_input(Vec::new()), |ui| app.draw(ui));
+    let mut output_tight = context.run_ui(short_input(Vec::new()), |ui| app.draw(ui));
+    output_tight.textures_delta.clear();
     let tight_weapon_btn = output_tight
         .platform_output
         .accesskit_update
@@ -1073,6 +1106,8 @@ fn static_emplacements_real_map_pins_snap_ammo_toggle_traverse_and_hotkey_e() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/128");
@@ -1290,6 +1325,8 @@ fn mobile_park_ring_does_not_hide_no_shot_or_dod_warnings() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/128");
@@ -1422,24 +1459,33 @@ fn toggle_tile_uses_dynamic_fg_colors_for_inactive_active_and_hovered() {
         })
     };
 
-    let (labels_rect, labels_fb, labels_sec) = find_text(&out.shapes, "LABELS").expect("LABELS");
-    let (_, grid_fb, grid_sec) = find_text(&out.shapes, "GRID").expect("GRID");
-    assert_eq!(labels_sec, Some(Color32::PLACEHOLDER));
-    assert_eq!(grid_sec, Some(Color32::PLACEHOLDER));
-    assert_eq!(labels_fb, Color32::from_rgb(0x8A, 0x96, 0xA3), "inactive LABELS uses DARK.muted");
-    assert_eq!(grid_fb, Color32::from_rgb(0xF5, 0xF7, 0xFA), "active GRID uses DARK.text");
+    let (fire_from_rect, fire_from_fb, fire_from_sec) =
+        find_text(&out.shapes, "FIRE FROM").expect("FIRE FROM");
+    let (_, dod_fb, dod_sec) = find_text(&out.shapes, "DOD").expect("DOD");
+    assert_eq!(fire_from_sec, Some(Color32::PLACEHOLDER));
+    assert_eq!(dod_sec, Some(Color32::PLACEHOLDER));
+    assert_eq!(
+        fire_from_fb,
+        Color32::from_rgb(0x8A, 0x96, 0xA3),
+        "inactive FIRE FROM uses DARK.muted"
+    );
+    assert_eq!(
+        dod_fb,
+        Color32::from_rgb(0xF5, 0xF7, 0xFA),
+        "active DOD uses DARK.text"
+    );
 
-    // Frame 2: hover `LABELS` -> fallback color must invert to DARK.inverted_fg (#0A0D11).
+    // Frame 2: hover `FIRE FROM` -> fallback color must invert to DARK.inverted_fg (#0A0D11).
     let mut hover_out = context.run_ui(
         RawInput {
             screen_rect: Some(desktop),
-            events: vec![Event::PointerMoved(labels_rect.center())],
+            events: vec![Event::PointerMoved(fire_from_rect.center())],
             ..Default::default()
         },
         |ui| app.draw(ui),
     );
     hover_out.textures_delta.clear();
-    let (_, hover_fb, _) = find_text(&hover_out.shapes, "LABELS").expect("hovered LABELS");
+    let (_, hover_fb, _) = find_text(&hover_out.shapes, "FIRE FROM").expect("hovered FIRE FROM");
     assert_eq!(
         hover_fb,
         Color32::from_rgb(0x0A, 0x0D, 0x11),
@@ -1924,6 +1970,8 @@ fn operation_soul_rebel_carrier_and_island_sams_snap_and_toggle() {
             contours: image,
             dsm: None,
             buildings: None,
+            roads: None,
+            roads_note: None,
         },
     );
     app.select_layer("gpm_cq/64");
@@ -2015,6 +2063,8 @@ fn buildings_dsm_ui_shortcuts_roof_hints_set_roof_and_blocking_banners() {
             contours: image,
             dsm: Some(dsm),
             buildings: Some(bldg_img),
+            roads: None,
+            roads_note: None,
         },
     );
 
@@ -2094,6 +2144,53 @@ fn buildings_dsm_ui_shortcuts_roof_hints_set_roof_and_blocking_banners() {
         roof_tag_count >= 2,
         "expected >= 2 ROOF +18.0 M tags (reticle + hover), got {roof_tag_count} in {texts:?}"
     );
+    // Expand the COORDINATES collapsible section so SET ROOF (+18.0 M) is visible.
+    let (_, coords_rect) = text_shapes
+        .iter()
+        .find(|(t, _)| t == "COORDINATES")
+        .expect("expected COORDINATES header");
+    let coords_click = coords_rect.center();
+    run(
+        &mut app,
+        &context,
+        RawInput {
+            screen_rect: Some(desktop),
+            events: vec![
+                Event::PointerMoved(coords_click),
+                Event::PointerButton {
+                    pos: coords_click,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: coords_click,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let next_time = context.input(|i| i.time) + 1.0;
+    let mut out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            time: Some(next_time),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+    let text_shapes: Vec<(String, Rect)> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => None,
+        })
+        .collect();
     // Desktop SET ROOF (+18.0 M) button fits cleanly within the right 312 pt sidebar without clipping.
     let (_, set_roof_rect) = text_shapes
         .iter()
@@ -2276,3 +2373,1123 @@ fn buildings_dsm_ui_shortcuts_roof_hints_set_roof_and_blocking_banners() {
         "expected BLDG and BLDG OCCL toggles in mobile DISPLAY tab: {disp_texts:?}"
     );
 }
+
+#[test]
+fn flow_key_o_toggles_and_key_f_preserved() {
+    use eframe::egui::Shape;
+
+    let mut window = Window::new();
+    window.app.mission.aim_at(Vec2::new(500.0, 500.0));
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0));
+
+    let collect_texts = |win: &mut Window, events: Vec<Event>| -> Vec<String> {
+        let mut out = win.context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                events,
+                ..Default::default()
+            },
+            |ui| win.app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let initial_texts = collect_texts(&mut window, Vec::new());
+    assert!(
+        !initial_texts.iter().any(|t| t == "OPENING ROUTE ETA"),
+        "Opening Flow should start disabled"
+    );
+
+    // Pan away from the fitted view so we can verify Key::F still resets the camera.
+    let open = window.canvas().left_bottom() + vec2(60.0, -60.0);
+    window.drag(open, open + vec2(120.0, -60.0));
+    let panned_centre = window.app.view().expect("view").centre;
+    assert!((panned_centre.x - 512.0).abs() > 20.0);
+
+    // Press Key::O to toggle Opening Flow on.
+    let mut after_o = collect_texts(
+        &mut window,
+        vec![Event::Key {
+            key: Key::O,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    for _ in 0..8 {
+        after_o = collect_texts(&mut window, Vec::new());
+    }
+    assert!(
+        after_o.iter().any(|t| t == "OPENING ROUTE ETA"),
+        "Key::O must enable Opening Flow ETA card: {after_o:?}"
+    );
+
+    // Press Key::F to reset/fit map view without disabling Opening Flow.
+    let after_f = collect_texts(
+        &mut window,
+        vec![Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let reset_centre = window.app.view().expect("view after F").centre;
+    assert!(
+        (reset_centre.x - 512.0).abs() < 1.0 && (reset_centre.y - 512.0).abs() < 1.0,
+        "Key::F must still fit map, got centre {reset_centre:?}"
+    );
+    assert!(
+        after_f.iter().any(|t| t == "OPENING ROUTE ETA"),
+        "Key::F must not toggle Opening Flow off"
+    );
+
+    // Press Key::O again to toggle Opening Flow back off.
+    let after_second_o = collect_texts(
+        &mut window,
+        vec![Event::Key {
+            key: Key::O,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(
+        !after_second_o.iter().any(|t| t == "OPENING ROUTE ETA"),
+        "Second Key::O must disable Opening Flow"
+    );
+}
+
+#[test]
+fn flow_panel_labels_and_captions() {
+    use eframe::egui::Shape;
+    use pr_app::flow::team_label;
+    use pr_core::DodTeam;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args {
+        flow_minutes: Some(5.0),
+        ..Args::default()
+    })
+    .expect("app");
+    app.install_map(&context, flat_map());
+
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1800.0));
+    let mut texts = Vec::new();
+    for _ in 0..40 {
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        if !texts.iter().any(|t| t.contains("Computing opening flow")) {
+            break;
+        }
+    }
+
+    assert!(texts.iter().any(|t| t == "OPENING FLOW"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t.contains("PR-derived estimate")),
+        "missing PR-derived estimate caption: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("heuristic")),
+        "missing heuristic caption: {texts:?}"
+    );
+
+    let layer = app.active_dod_layer();
+    let t1 = team_label(DodTeam::Team1, layer);
+    let t2 = team_label(DodTeam::Team2, layer);
+    assert!(texts.iter().any(|t| t == &t1), "missing team 1 label {t1}: {texts:?}");
+    assert!(texts.iter().any(|t| t == &t2), "missing team 2 label {t2}: {texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "T1" || t == "T2"),
+        "route/team labels must never fall back to T1/T2: {texts:?}"
+    );
+
+    // Also verify RED/BLUE fallback when a map has no DOD layer/factions.
+    let mut fallback_map = flat_map();
+    fallback_map.name = "custom_no_dod_layer".to_owned();
+    app.install_map(&context, fallback_map);
+    let mut fallback_out = context.run_ui(
+        RawInput {
+            screen_rect: Some(desktop),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    fallback_out.textures_delta.clear();
+    let fallback_texts: Vec<String> = fallback_out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        fallback_texts.iter().any(|t| t == "RED") && fallback_texts.iter().any(|t| t == "BLUE"),
+        "expected RED/BLUE fallback labels when layer lacks faction codes: {fallback_texts:?}"
+    );
+    assert!(!fallback_texts.iter().any(|t| t == "T1" || t == "T2"));
+}
+
+#[test]
+fn flow_notices_zero_tile_road_insurgency_offshore() {
+    use eframe::egui::Shape;
+    use pr_core::RoadGrid;
+
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1800.0));
+    let settle = |app: &mut CalcApp, context: &Context| -> Vec<String> {
+        let mut texts = Vec::new();
+        for _ in 0..120 {
+            let mut out = context.run_ui(
+                RawInput {
+                    screen_rect: Some(desktop),
+                    ..Default::default()
+                },
+                |ui| app.draw(ui),
+            );
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            if !texts.iter().any(|t| t.contains("Computing opening flow")) {
+                break;
+            }
+        }
+        texts
+    };
+
+    // 1. 0-tile RoadGrid -> off-road-only notice + Insurgency 0-capturable-CP layer -> no-objectives notice.
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args {
+        flow_minutes: Some(5.0),
+        ..Args::default()
+    })
+    .expect("app");
+    let mut map = flat_map();
+    map.roads = Some(RoadGrid::new(512, 2.0, Vec::new()).expect("0-tile road grid"));
+    app.install_map(&context, map);
+    app.select_layer("gpm_insurgency/64");
+    let texts = settle(&mut app, &context);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Road data unavailable for this map; using off-road estimates only.")),
+        "expected 0-tile RoadGrid notice: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("No capturable objectives on this layer")),
+        "expected Insurgency 0-CP notice: {texts:?}"
+    );
+
+    // 2. Water-trapped / off-shore carrier team on muttrah_city_2 -> offshore unmodelled notice.
+    let muttrah_info = MapCatalog::load_default()
+        .expect("maps")
+        .get("muttrah_city_2")
+        .expect("muttrah_city_2")
+        .clone();
+    let sea_ground = Heightmap::new(3, muttrah_info.size, muttrah_info.height_scale, vec![0; 9])
+        .expect("sea ground")
+        .with_water_level(muttrah_info.water_level);
+    let img = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    app.install_map(
+        &context,
+        LoadedMap {
+            name: "muttrah_city_2".to_owned(),
+            info: muttrah_info,
+            ground: sea_ground,
+            minimap: img.clone(),
+            contours: img,
+            dsm: None,
+            buildings: None,
+            roads: None,
+            roads_note: None,
+        },
+    );
+    app.select_layer("gpm_cq/64");
+    let muttrah_texts = settle(&mut app, &context);
+    assert!(
+        muttrah_texts
+            .iter()
+            .any(|t| t.contains("offshore start has no modelled ground landing")),
+        "expected offshore carrier unmodelled notice on muttrah_city_2: {muttrah_texts:?}"
+    );
+}
+
+#[test]
+fn flow_slider_and_play_update_without_researching() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let mut app = CalcApp::headless(Args {
+        flow_minutes: Some(5.0),
+        ..Args::default()
+    })
+    .expect("app");
+    app.install_map(&context, flat_map());
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1800.0));
+
+    let mut t = 0.0_f64;
+    let mut step = |events: Vec<Event>| -> Vec<(String, Rect)> {
+        t += 0.1;
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(txt) => {
+                    Some((txt.galley.text().to_owned(), txt.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Wait for initial convergence.
+    let mut converged = Vec::new();
+    for _ in 0..400 {
+        converged = step(Vec::new());
+        if !converged
+            .iter()
+            .any(|(s, _)| s.contains("Computing opening flow"))
+        {
+            break;
+        }
+    }
+    assert!(
+        !converged
+            .iter()
+            .any(|(s, _)| s.contains("Computing opening flow")),
+        "flow failed to converge"
+    );
+    assert!(converged.iter().any(|(s, _)| s == "05:00"), "{converged:?}");
+    let play_pos = converged
+        .iter()
+        .find(|(s, _)| s == "PLAY")
+        .expect("PLAY button")
+        .1
+        .center();
+
+    // Toggle Play on and advance frames: cursor updates without re-searching.
+    let _ = step(vec![
+        Event::PointerMoved(play_pos),
+        Event::PointerButton {
+            pos: play_pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: play_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    let mut saw_pause = false;
+    let mut advanced_cursor = false;
+    for _ in 0..15 {
+        let frame_texts = step(Vec::new());
+        assert!(
+            !frame_texts
+                .iter()
+                .any(|(s, _)| s.contains("Computing opening flow")),
+            "playback must not re-search"
+        );
+        if frame_texts.iter().any(|(s, _)| s == "PAUSE") {
+            saw_pause = true;
+        }
+        if frame_texts
+            .iter()
+            .any(|(s, _)| s.len() == 5 && s.as_bytes()[2] == b':' && s != "05:00")
+        {
+            advanced_cursor = true;
+        }
+    }
+    assert!(saw_pause, "clicking PLAY must toggle to PAUSE");
+    assert!(advanced_cursor, "playback must advance mm:ss cursor");
+
+    // Pause and scrub the Horizon (s) slider: cursor updates with 0 re-searching.
+    let pause_pos = step(Vec::new())
+        .into_iter()
+        .find(|(s, _)| s == "PAUSE")
+        .expect("PAUSE button")
+        .1
+        .center();
+    let paused = step(vec![
+        Event::PointerMoved(pause_pos),
+        Event::PointerButton {
+            pos: pause_pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: pause_pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    let horizon_label_rect = paused
+        .iter()
+        .find(|(s, _)| s == "Horizon (s)")
+        .expect("Horizon (s) slider label")
+        .1;
+    let before_scrub = paused
+        .iter()
+        .find(|(s, _)| s.len() == 5 && s.as_bytes()[2] == b':')
+        .expect("mm:ss before scrub")
+        .0
+        .clone();
+
+    let slider_from = Pos2::new(horizon_label_rect.left() - 60.0, horizon_label_rect.center().y);
+    let slider_to = Pos2::new(horizon_label_rect.left() - 20.0, horizon_label_rect.center().y);
+    let _ = step(vec![
+        Event::PointerMoved(slider_from),
+        Event::PointerButton {
+            pos: slider_from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    for s in 1..=3 {
+        let p = slider_from + (slider_to - slider_from) * (s as f32 / 3.0);
+        let drag_frame = step(vec![Event::PointerMoved(p)]);
+        assert!(
+            !drag_frame
+                .iter()
+                .any(|(txt, _)| txt.contains("Computing opening flow")),
+            "scrubbing horizon slider must not re-search"
+        );
+    }
+    let after_scrub = step(vec![Event::PointerButton {
+        pos: slider_to,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert!(
+        !after_scrub
+            .iter()
+            .any(|(txt, _)| txt.contains("Computing opening flow")),
+        "releasing horizon slider must not re-search"
+    );
+    let after_scrub_ts = after_scrub
+        .iter()
+        .find(|(s, _)| s.len() == 5 && s.as_bytes()[2] == b':')
+        .expect("mm:ss after scrub")
+        .0
+        .clone();
+    assert_ne!(
+        after_scrub_ts, before_scrub,
+        "scrubbing Horizon (s) slider must update mm:ss cursor"
+    );
+
+    // Also scrub the Horizon (s) DragValue across 0 s, 45 s, and 450 s with 0 re-searching.
+    for (target_s, expected_ts) in [("0", "00:00"), ("45", "00:45"), ("450", "07:30")] {
+        let dv_rect = step(Vec::new())
+            .into_iter()
+            .find(|(s, r)| {
+                (r.center().y - horizon_label_rect.center().y).abs() < 12.0
+                    && r.right() < horizon_label_rect.left() + 4.0
+                    && s.trim().parse::<u32>().is_ok()
+            })
+            .expect("Horizon (s) DragValue")
+            .1;
+        let dv_pos = dv_rect.center();
+        let _ = step(vec![
+            Event::PointerMoved(dv_pos),
+            Event::PointerButton {
+                pos: dv_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: dv_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let committed = step(vec![
+            Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+            Event::Text(target_s.to_owned()),
+            Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert!(
+            !committed
+                .iter()
+                .any(|(txt, _)| txt.contains("Computing opening flow")),
+            "setting Horizon (s)={target_s} must not re-search"
+        );
+        assert!(
+            committed.iter().any(|(txt, _)| txt == expected_ts),
+            "expected cursor {expected_ts} for Horizon (s)={target_s}, got {committed:?}"
+        );
+    }
+}
+
+fn muttrah_coastal_map(dsm: Option<pr_core::DsmGrid>) -> LoadedMap {
+    let info = MapCatalog::load_default()
+        .expect("maps")
+        .get("muttrah_city_2")
+        .expect("muttrah_city_2")
+        .clone();
+    let res = 129usize;
+    let wl = info.water_level.unwrap_or(26.8);
+    let mut samples = vec![0u16; res * res];
+    for iy in 0..res {
+        for ix in 0..res {
+            let wx = (ix as f64 / (res - 1) as f64) * info.size;
+            let elev_m = (wl + (1400.0 - wx) * 0.1).clamp(0.0, 50.0);
+            let sample_y = (res - 1) - iy;
+            samples[sample_y * res + ix] = (elev_m / info.height_scale * 65535.0) as u16;
+        }
+    }
+    let ground = Heightmap::new(res, info.size, info.height_scale, samples)
+        .expect("muttrah coastal")
+        .with_water_level(info.water_level);
+    let img = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    LoadedMap {
+        name: "muttrah_city_2".to_owned(),
+        info,
+        ground,
+        minimap: img.clone(),
+        contours: img,
+        dsm,
+        buildings: None,
+        roads: None,
+        roads_note: None,
+    }
+}
+
+fn click_ui(
+    app: &mut CalcApp,
+    context: &Context,
+    screen: Rect,
+    t: &mut f64,
+    pos: Pos2,
+) -> Vec<(String, Rect)> {
+    use eframe::egui::Shape;
+
+    for pressed in [true, false] {
+        *t += 0.05;
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(*t),
+                events: vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+    }
+    *t += 0.05;
+    let mut out = context.run_ui(
+        RawInput {
+            screen_rect: Some(screen),
+            time: Some(*t),
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+    out.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            Shape::Text(txt) => Some((txt.galley.text().to_owned(), txt.visual_bounding_rect())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn flow_cli_seconds_and_domains_asset_sync_ui() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let args = pr_app::cli::parse(["--flow-seconds", "45"].into_iter().map(str::to_owned))
+        .expect("parse --flow-seconds 45");
+    let mut app = CalcApp::headless(args).expect("app");
+    app.install_map(&context, muttrah_coastal_map(None));
+    app.select_layer("gpm_cq/64");
+    app.mission.aim_at(Vec2::new(1340.0, 420.0));
+
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1800.0));
+    let mut t = 0.0_f64;
+    let mut step = |app: &mut CalcApp, events: Vec<Event>| -> Vec<(String, Rect)> {
+        t += 0.05;
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(txt) => {
+                    Some((txt.galley.text().to_owned(), txt.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut settled = Vec::new();
+    for _ in 0..400 {
+        settled = step(&mut app, Vec::new());
+        if !settled
+            .iter()
+            .any(|(s, _)| s.contains("Computing opening flow"))
+        {
+            break;
+        }
+    }
+    assert!(
+        !settled
+            .iter()
+            .any(|(s, _)| s.contains("Computing opening flow")),
+        "muttrah flow failed to converge"
+    );
+    assert!(settled.iter().any(|(s, _)| s == "00:45"), "{settled:?}");
+    assert!(
+        settled.iter().any(|(s, _)| s == "LAND")
+            && settled.iter().any(|(s, _)| s == "SEA")
+            && settled.iter().any(|(s, _)| s == "AIR")
+    );
+    assert!(
+        settled
+            .iter()
+            .any(|(s, _)| s.contains("Transport helis available (enable AIR).")),
+        "expected AIR-off heli availability notice: {settled:?}"
+    );
+    assert!(
+        !settled
+            .iter()
+            .any(|(s, _)| s.contains("Heli LZs ignore trees/overgrowth.")),
+        "AIR starts off so Heli LZ notice must not appear yet"
+    );
+    assert!(
+        settled.iter().any(|(s, _)| s == "Boat→Foot"),
+        "expected Boat→Foot readout on Muttrah coastal target: {settled:?}"
+    );
+
+    // Picking Transport Heli from the ASSET dropdown auto-enables AIR.
+    let asset_pos = settled
+        .iter()
+        .find(|(s, _)| s == "Any asset")
+        .expect("ASSET dropdown")
+        .1
+        .center();
+    let popup_texts = click_ui(&mut app, &context, desktop, &mut t, asset_pos);
+    let heli_opt_pos = popup_texts
+        .iter()
+        .find(|(s, _)| s == "Transport Heli")
+        .expect("Transport Heli option in ASSET dropdown")
+        .1
+        .center();
+    let after_heli = click_ui(&mut app, &context, desktop, &mut t, heli_opt_pos);
+    assert!(
+        after_heli
+            .iter()
+            .any(|(s, _)| s.contains("Heli LZs ignore trees/overgrowth.")),
+        "picking Transport Heli must enable AIR and show Heli LZ notice: {after_heli:?}"
+    );
+    assert!(
+        after_heli.iter().any(|(s, _)| s == "UH-1N (LZ)"),
+        "expected UH-1N (LZ) readout: {after_heli:?}"
+    );
+
+    // Toggling AIR off resets flow_mover back to Any asset and restores Boat→Foot.
+    let air_btn = after_heli
+        .iter()
+        .find(|(s, _)| s == "AIR")
+        .expect("AIR toggle")
+        .1
+        .center();
+    let after_air_off = click_ui(&mut app, &context, desktop, &mut t, air_btn);
+    assert!(
+        after_air_off.iter().any(|(s, _)| s == "Any asset"),
+        "disabling AIR must reset flow_mover to Any asset: {after_air_off:?}"
+    );
+    assert!(
+        after_air_off.iter().any(|(s, _)| s == "Boat→Foot"),
+        "disabling AIR must restore Boat→Foot: {after_air_off:?}"
+    );
+}
+
+#[test]
+fn flow_mixed_m2a2_aavp7a1_and_heli_lz_blocked_ui() {
+    use eframe::egui::Shape;
+    use pr_assets::load_default_dod_catalog;
+    use pr_core::{DodTeam, DsmGrid, DsmTile, MoverKind, DSM_TILE_CELLS};
+
+    let context = Context::default();
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 1800.0));
+    let mut t = 0.0_f64;
+    let step = |app: &mut CalcApp, t: &mut f64, events: Vec<Event>| -> Vec<(String, Rect)> {
+        *t += 0.05;
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                time: Some(*t),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(txt) => {
+                    Some((txt.galley.text().to_owned(), txt.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // 1. Mixed M2A2 + AAVP-7A1 on fallujah_west gpm_insurgency/64 renders "(Amphib)" vs non-amphib.
+    let dod = load_default_dod_catalog().expect("dod");
+    let ins_layer = dod
+        .layer("fallujah_west", Some("gpm_insurgency/64"))
+        .expect("fallujah_west gpm_insurgency/64");
+    let f_info = MapCatalog::load_default()
+        .expect("maps")
+        .get("fallujah_west")
+        .expect("fallujah_west")
+        .clone();
+    let t2_apcs: Vec<_> = ins_layer
+        .transports
+        .iter()
+        .filter(|tr| tr.team == DodTeam::Team2 && tr.kind == MoverKind::ApcTracked)
+        .collect();
+    let m2a2_pos = t2_apcs
+        .iter()
+        .find(|tr| !tr.amphibious)
+        .unwrap()
+        .map_xy(f_info.size);
+    let aavp_pos = t2_apcs
+        .iter()
+        .find(|tr| tr.amphibious)
+        .unwrap()
+        .map_xy(f_info.size);
+
+    let res = 129usize;
+    let dry_u16 = (50.0 / f_info.height_scale * 65535.0) as u16;
+    let mut moat_samples = vec![dry_u16; res * res];
+    let island = Vec2::new(512.0, 512.0);
+    let wl = f_info.water_level.unwrap_or(22.5);
+    for iy in 0..res {
+        let wy = (iy as f64 / (res - 1) as f64) * f_info.size;
+        for ix in 0..res {
+            let wx = (ix as f64 / (res - 1) as f64) * f_info.size;
+            let dist_island = (wx - island.x).hypot(wy - island.y);
+            let dist_aavp = (wx - aavp_pos.x).hypot(wy - aavp_pos.y);
+            if dist_aavp > 24.0 {
+                let bank_dist = (dist_island - 130.0).abs() - 40.0;
+                let elev_m = (wl + bank_dist * 0.2).clamp(wl - 4.5, 50.0);
+                let sample_y = (res - 1) - iy;
+                moat_samples[sample_y * res + ix] =
+                    (elev_m / f_info.height_scale * 65535.0) as u16;
+            }
+        }
+    }
+    let moat_ground = Heightmap::new(res, f_info.size, f_info.height_scale, moat_samples)
+        .expect("moat")
+        .with_water_level(f_info.water_level);
+    let img = eframe::egui::ColorImage::filled([4, 4], eframe::egui::Color32::GRAY);
+    let moat_map = LoadedMap {
+        name: "fallujah_west".to_owned(),
+        info: f_info,
+        ground: moat_ground,
+        minimap: img.clone(),
+        contours: img,
+        dsm: None,
+        buildings: None,
+        roads: None,
+        roads_note: None,
+    };
+
+    let args_mixed = pr_app::cli::parse(
+        ["--flow-seconds", "300", "--flow-team", "2"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .expect("cli args");
+    let mut app = CalcApp::headless(args_mixed).expect("app");
+    app.install_map(&context, moat_map);
+    app.select_layer("gpm_insurgency/64");
+    app.mission.aim_at(island);
+
+    let mut settled = Vec::new();
+    for _ in 0..400 {
+        settled = step(&mut app, &mut t, Vec::new());
+        if !settled
+            .iter()
+            .any(|(s, _)| s.contains("Computing opening flow"))
+        {
+            break;
+        }
+    }
+    let asset_pos = settled
+        .iter()
+        .find(|(s, _)| s == "Any asset")
+        .expect("ASSET dropdown")
+        .1
+        .center();
+    let popup = click_ui(&mut app, &context, desktop, &mut t, asset_pos);
+    let apc_opt = popup
+        .iter()
+        .find(|(s, _)| s == "Tracked APC / IFV")
+        .expect("Tracked APC / IFV option")
+        .1
+        .center();
+    let amphib_card = click_ui(&mut app, &context, desktop, &mut t, apc_opt);
+    assert!(
+        amphib_card
+            .iter()
+            .any(|(s, _)| s == "Tracked APC / IFV (Amphib)"),
+        "expected Tracked APC / IFV (Amphib) for AAVP-7A1 island route: {amphib_card:?}"
+    );
+
+    // Move target closer to M2A2 spawn on dry ground -> non-amphib label.
+    app.mission
+        .aim_at(Vec2::new(m2a2_pos.x - 20.0, m2a2_pos.y - 20.0));
+    let non_amphib_card = step(&mut app, &mut t, Vec::new());
+    assert!(
+        non_amphib_card
+            .iter()
+            .any(|(s, _)| s == "Tracked APC / IFV"),
+        "expected Tracked APC / IFV for M2A2 route: {non_amphib_card:?}"
+    );
+    assert!(
+        !non_amphib_card
+            .iter()
+            .any(|(s, _)| s == "Tracked APC / IFV (Amphib)"),
+        "M2A2 dry route must not be tagged (Amphib): {non_amphib_card:?}"
+    );
+
+    // 2. Heli LZs ignore trees/overgrowth + No clear LZ on blocked cell in Heli & air_only Any asset.
+    let mut heights = Box::new([0u8; DSM_TILE_CELLS]);
+    for v in heights.iter_mut() {
+        *v = 20; // 10 m AGL roof
+    }
+    let dsm = DsmGrid::new(
+        2048,
+        1.0,
+        0.5,
+        vec![DsmTile {
+            tx: 16,
+            ty: 16,
+            heights,
+        }],
+    )
+    .expect("dsm");
+    let air_args = pr_app::cli::parse(
+        ["--flow-seconds", "300", "--flow-air"]
+            .into_iter()
+            .map(str::to_owned),
+    )
+    .expect("air args");
+    let mut air_app = CalcApp::headless(air_args).expect("air app");
+    air_app.install_map(&context, muttrah_coastal_map(Some(dsm)));
+    air_app.select_layer("gpm_cq/64");
+    air_app.mission.aim_at(Vec2::new(528.0, 528.0));
+
+    let mut air_settled = Vec::new();
+    for _ in 0..400 {
+        air_settled = step(&mut air_app, &mut t, Vec::new());
+        if !air_settled
+            .iter()
+            .any(|(s, _)| s.contains("Computing opening flow"))
+        {
+            break;
+        }
+    }
+    assert!(
+        air_settled
+            .iter()
+            .any(|(s, _)| s.contains("Heli LZs ignore trees/overgrowth.")),
+        "expected Heli LZ notice when AIR enabled: {air_settled:?}"
+    );
+
+    // Pick Transport Heli -> GoalBlocked renders "No clear LZ".
+    let air_asset_pos = air_settled
+        .iter()
+        .find(|(s, _)| s == "Any asset")
+        .expect("ASSET dropdown")
+        .1
+        .center();
+    let air_popup = click_ui(&mut air_app, &context, desktop, &mut t, air_asset_pos);
+    let heli_opt = air_popup
+        .iter()
+        .find(|(s, _)| s == "Transport Heli")
+        .expect("Transport Heli option")
+        .1
+        .center();
+    let heli_blocked = click_ui(&mut air_app, &context, desktop, &mut t, heli_opt);
+    assert!(
+        heli_blocked.iter().any(|(s, _)| s == "No clear LZ"),
+        "expected No clear LZ in Heli mode: {heli_blocked:?}"
+    );
+
+    // Switch back to Any asset and turn LAND & SEA off (air_only) -> still "No clear LZ".
+    let combo_heli_pos = heli_blocked
+        .iter()
+        .find(|(s, _)| s == "Transport Heli")
+        .expect("Transport Heli selected")
+        .1
+        .center();
+    let reset_popup = click_ui(&mut air_app, &context, desktop, &mut t, combo_heli_pos);
+    let any_opt = reset_popup
+        .iter()
+        .find(|(s, _)| s == "Any asset")
+        .expect("Any asset option")
+        .1
+        .center();
+    let mut after_any = click_ui(&mut air_app, &context, desktop, &mut t, any_opt);
+    for domain_label in ["LAND", "SEA"] {
+        let btn = after_any
+            .iter()
+            .find(|(s, _)| s == domain_label)
+            .expect(domain_label)
+            .1
+            .center();
+        after_any = click_ui(&mut air_app, &context, desktop, &mut t, btn);
+    }
+    assert!(
+        after_any.iter().any(|(s, _)| s == "No clear LZ"),
+        "expected No clear LZ in air_only Any asset mode: {after_any:?}"
+    );
+}
+
+#[test]
+fn flow_mobile_keeps_four_tabs_and_renders_in_display_tab() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let args = pr_app::cli::parse(["--flow-seconds", "45"].into_iter().map(str::to_owned))
+        .expect("cli args");
+    let mut app = CalcApp::headless(args).expect("app");
+    app.install_map(&context, flat_map());
+
+    let phone = Rect::from_min_size(Pos2::ZERO, vec2(390.0, 844.0));
+    let mut t = 0.0_f64;
+    let step = |app: &mut CalcApp, t: &mut f64, events: Vec<Event>| -> Vec<(String, Rect)> {
+        *t += 0.05;
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(phone),
+                time: Some(*t),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(txt) => {
+                    Some((txt.galley.text().to_owned(), txt.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let _ = step(&mut app, &mut t, Vec::new());
+    let base = step(&mut app, &mut t, Vec::new());
+    for tab in ["CONTROLS", "KEYPAD", "OFFSET", "DISPLAY"] {
+        assert!(base.iter().any(|(s, _)| s == tab), "missing mobile tab {tab}");
+    }
+    assert!(
+        !base.iter().any(|(s, _)| s == "FLOW" || s == "OPENING FLOW"),
+        "mobile bottom bar must keep 4 tabs without a 5th FLOW tab: {base:?}"
+    );
+
+    let display_pos = base
+        .iter()
+        .find(|(s, _)| s == "DISPLAY")
+        .expect("DISPLAY tab")
+        .1
+        .center();
+    let disp_top = click_ui(&mut app, &context, phone, &mut t, display_pos);
+    let flow_hdr = disp_top
+        .iter()
+        .find(|(s, _)| s == "OPENING FLOW")
+        .expect("OPENING FLOW in DISPLAY tab")
+        .1
+        .center();
+    let _ = step(&mut app, &mut t, vec![Event::PointerMoved(flow_hdr)]);
+    let _ = step(
+        &mut app,
+        &mut t,
+        vec![
+            Event::PointerMoved(flow_hdr),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, -400.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let disp = step(&mut app, &mut t, Vec::new());
+    assert!(disp.iter().any(|(s, _)| s == "OPENING FLOW"), "{disp:?}");
+    assert!(
+        disp.iter().any(|(s, _)| s == "LAND")
+            && disp.iter().any(|(s, _)| s == "SEA")
+            && disp.iter().any(|(s, _)| s == "AIR"),
+        "expected LAND/SEA/AIR inside mobile DISPLAY tab: {disp:?}"
+    );
+    assert!(disp.iter().any(|(s, _)| s == "Horizon (s)"));
+}
+
+#[test]
+fn ballistics_section_starts_collapsed_and_stays_open_on_weapon_change() {
+    use eframe::egui::Shape;
+
+    let context = Context::default();
+    let args = pr_app::cli::parse(std::iter::empty::<String>()).expect("cli args");
+    let mut app = CalcApp::headless(args).expect("app");
+    app.install_map(&context, flat_map());
+    let desktop = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0));
+    let mut t = 0.0_f64;
+
+    let step = |app: &mut CalcApp, t: &mut f64, events: Vec<Event>| -> Vec<(String, Rect)> {
+        *t += 0.1;
+        let mut out = context.run_ui(
+            RawInput {
+                screen_rect: Some(desktop),
+                time: Some(*t),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let initial = step(&mut app, &mut t, Vec::new());
+    let hdr_rect = initial
+        .iter()
+        .find(|(s, _)| s.starts_with("BALLISTICS · ") && s.contains("M252"))
+        .expect("collapsed BALLISTICS header with active weapon name")
+        .1;
+    assert!(
+        !initial.iter().any(|(s, _)| s == "GRAVITY" || s == "All factions' weapons"),
+        "BALLISTICS body should start collapsed: {initial:?}"
+    );
+
+    let expanded = click_ui(&mut app, &context, desktop, &mut t, hdr_rect.center());
+    assert!(
+        expanded.iter().any(|(s, _)| s == "All factions' weapons"),
+        "clicking BALLISTICS header should reveal weapon controls"
+    );
+    assert!(
+        expanded.iter().any(|(s, _)| s == "GRAVITY"),
+        "clicking BALLISTICS header should reveal GRAVITY for mortar"
+    );
+
+    // Changing weapon must update the header text without snapping the section shut.
+    app.select_weapon("gl_m16a4");
+    let after_switch = step(&mut app, &mut t, Vec::new());
+    assert!(
+        after_switch
+            .iter()
+            .any(|(s, _)| s.starts_with("BALLISTICS · ") && !s.contains("M252")),
+        "BALLISTICS header should reflect newly selected weapon"
+    );
+    assert!(
+        after_switch
+            .iter()
+            .any(|(s, _)| s == "All factions' weapons"),
+        "BALLISTICS must remain expanded after switching weapons"
+    );
+}
+

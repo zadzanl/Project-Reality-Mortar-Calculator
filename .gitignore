@@ -18,6 +18,9 @@ packed_maps/
 pr-maps-pack.zip
 raw_map_data/*.zip
 
+# Local demo recording scripts
+tools/record-demo/
+
 # IDE & OS
 .idea/
 .vscode/

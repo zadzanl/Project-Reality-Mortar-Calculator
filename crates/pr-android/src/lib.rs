@@ -19,7 +19,9 @@ mod android_impl {
     use eframe::egui::Ui;
     use pr_app::app::{CalcApp, SafeInsets, StartError};
     use pr_app::cli::Args;
-    use pr_assets::{DsmCallback, MapManifest, MapProvider, PackCallback};
+    use pr_assets::{
+        DsmCallback, MapManifest, MapProvider, PackCallback, RoadsCallback, MAX_ROAD_PACK_BYTES,
+    };
 
     /// Physical-pixel safe-area insets pushed from `MainActivity.java`.
     static INSET_TOP_PX: AtomicI32 = AtomicI32::new(0);
@@ -114,6 +116,35 @@ mod android_impl {
                 bundled_maps,
                 display_dir,
             }
+        }
+
+        fn load_sidecar(
+            &self,
+            name: &str,
+            ext: &str,
+            max_bytes: usize,
+            // DsmCallback and RoadsCallback are the same optional-sidecar shape.
+            on_done: DsmCallback,
+        ) {
+            if !pr_assets::is_valid_map_id(name) {
+                on_done(Err(format!("invalid map id '{name}'")));
+                return;
+            }
+            let app = self.app.clone();
+            let dirs = self.storage_dirs.clone();
+            let filename = format!("{name}.{ext}");
+            thread::spawn(move || {
+                for dir in &dirs {
+                    let candidate = dir.join(&filename);
+                    if candidate.is_file() {
+                        let result = pr_assets::read_file_capped(&candidate, max_bytes).map(Some);
+                        on_done(result);
+                        return;
+                    }
+                }
+                let result = read_bundled_asset_capped(&app, &filename, max_bytes);
+                on_done(result);
+            });
         }
     }
 
@@ -213,33 +244,11 @@ mod android_impl {
         }
 
         fn load_dsm(&self, name: &str, on_done: DsmCallback) {
-            if !pr_assets::is_valid_map_id(name) {
-                on_done(Err(format!("invalid map id '{name}'")));
-                return;
-            }
-            let app = self.app.clone();
-            let dirs = self.storage_dirs.clone();
-            let filename = format!("{name}.prdsm");
-            thread::spawn(move || {
-                for dir in &dirs {
-                    let candidate = dir.join(&filename);
-                    if candidate.is_file() {
-                        let result = pr_assets::read_file_capped(
-                            &candidate,
-                            pr_assets::MAX_DSM_PACK_BYTES,
-                        )
-                        .map(Some);
-                        on_done(result);
-                        return;
-                    }
-                }
-                let result = read_bundled_asset_capped(
-                    &app,
-                    &filename,
-                    pr_assets::MAX_DSM_PACK_BYTES,
-                );
-                on_done(result);
-            });
+            self.load_sidecar(name, "prdsm", pr_assets::MAX_DSM_PACK_BYTES, on_done);
+        }
+
+        fn load_roads(&self, name: &str, on_done: RoadsCallback) {
+            self.load_sidecar(name, "prroad", MAX_ROAD_PACK_BYTES, on_done);
         }
 
         fn describe(&self) -> String {

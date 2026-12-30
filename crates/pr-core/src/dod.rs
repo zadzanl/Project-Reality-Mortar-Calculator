@@ -10,7 +10,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Vec2, WeaponCategory, WeaponProfile};
+use crate::{
+    MoverDomain, MoverKind, MoversConfig, Source, Vec2, WeaponCategory, WeaponProfile,
+};
+
+/// Symmetric out-of-bounds allowance (in half-map multiples from map centre)
+/// for air and sea transport spawners placed off the playable terrain square.
+pub const AIR_SEA_OOB_HALF_MAP_MULT: f64 = 4.0;
 
 /// Which team's main base a Dome of Death protects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -46,9 +52,13 @@ impl DodZone {
     /// Convert vertices from BF2 centered `(X, Z)` into top-left map metres `(x, y)`
     /// and remove consecutive duplicate points.
     pub fn map_points(&self, map_size: f64) -> Vec<Vec2> {
+        if !map_size.is_finite() || map_size <= 0.0 {
+            return Vec::new();
+        }
         let converted: Vec<Vec2> = self
             .bf2_points
             .iter()
+            .filter(|&&[x, z]| x.is_finite() && z.is_finite())
             .map(|&[x, z]| bf2_to_map(f64::from(x), f64::from(z), map_size))
             .collect();
         clean_polygon(&converted)
@@ -62,6 +72,108 @@ impl DodZone {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+fn is_zero_pair(pair: &[u8; 2]) -> bool {
+    *pair == [0, 0]
+}
+
+/// Origin category for an opening-flow infantry spawn cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnKind {
+    MainBase,
+    MapperRally,
+    SkirmishStart,
+}
+
+/// Compact infantry spawn cluster extracted from `GamePlayObjects.con`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerSpawnCluster {
+    pub team: DodTeam,
+    pub cp: i32,
+    pub group: u8,
+    pub n: u16,
+    /// BF2 centered world X coordinate (m, +X East).
+    pub bf2_x: f32,
+    /// BF2 centered world Z coordinate (m, +Z North).
+    pub bf2_z: f32,
+    pub radius_m: f32,
+    pub kind: SpawnKind,
+}
+
+impl LayerSpawnCluster {
+    /// Convert BF2 centered `(X, Z)` into top-left map metres `(x, y)`.
+    pub fn map_xy(&self, map_size: f64) -> Vec2 {
+        bf2_to_map(f64::from(self.bf2_x), f64::from(self.bf2_z), map_size)
+    }
+}
+
+/// Control point extracted from `GamePlayObjects.con` for opening-flow seeding
+/// and objective selection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerControlPoint {
+    pub id: i32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<DodTeam>,
+    /// BF2 centered world X coordinate (m, +X East).
+    pub bf2_x: f32,
+    /// BF2 centered world Z coordinate (m, +Z North).
+    pub bf2_z: f32,
+    pub sgid: u32,
+    #[serde(default)]
+    pub fixed: bool,
+}
+
+impl LayerControlPoint {
+    /// Convert BF2 centered `(X, Z)` into top-left map metres `(x, y)`.
+    pub fn map_xy(&self, map_size: f64) -> Vec2 {
+        bf2_to_map(f64::from(self.bf2_x), f64::from(self.bf2_z), map_size)
+    }
+}
+
+/// Ground transport spawner extracted from `GamePlayObjects.con`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerTransportSpawn {
+    pub template: String,
+    pub kind: MoverKind,
+    pub team: DodTeam,
+    /// BF2 centered world X coordinate (m, +X East).
+    pub bf2_x: f32,
+    /// BF2 centered world Z coordinate (m, +Z North).
+    pub bf2_z: f32,
+    pub yaw_deg: f32,
+    pub seats: u8,
+    pub cp: i32,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub delay_s: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub once: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub amphibious: bool,
+}
+
+impl LayerTransportSpawn {
+    /// Convert BF2 centered `(X, Z)` into top-left map metres `(x, y)`.
+    pub fn map_xy(&self, map_size: f64) -> Vec2 {
+        bf2_to_map(f64::from(self.bf2_x), f64::from(self.bf2_z), map_size)
+    }
+}
+
+/// Resolved opening-flow routing seed derived from a [`DodLayer`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpeningSource {
+    pub kind: MoverKind,
+    pub source: Source,
+    pub template: Option<String>,
+    pub seats: u8,
+    pub amphibious: bool,
+    pub raw_delay_s: u16,
 }
 
 /// Deployable mortar availability on a specific PR:BF2 map layer.
@@ -190,6 +302,20 @@ pub struct DodLayer {
     pub emplacements: Vec<LayerEmplacement>,
     #[serde(default)]
     pub assets: LayerAssets,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spawns: Vec<LayerSpawnCluster>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_points: Vec<LayerControlPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transports: Vec<LayerTransportSpawn>,
+    /// Unmodelled helicopter spawner counts indexed as `[team1_count, team2_count]`
+    /// (index `0` = `DodTeam::Team1`, `1` = `DodTeam::Team2`).
+    #[serde(default, skip_serializing_if = "is_zero_pair")]
+    pub unmodelled_helis: [u8; 2],
+    /// Unmodelled boat/ship spawner counts indexed as `[team1_count, team2_count]`
+    /// (index `0` = `DodTeam::Team1`, `1` = `DodTeam::Team2`).
+    #[serde(default, skip_serializing_if = "is_zero_pair")]
+    pub unmodelled_boats: [u8; 2],
 }
 
 impl DodLayer {
@@ -210,6 +336,195 @@ impl DodLayer {
             DodTeam::Team1 => self.team1.as_deref(),
             DodTeam::Team2 => self.team2.as_deref(),
         }
+    }
+
+    /// Return `(unmodelled_helis, unmodelled_boats)` counts for `team`.
+    pub const fn unmodelled_counts(&self, team: DodTeam) -> (u8, u8) {
+        let idx = match team {
+            DodTeam::Team1 => 0,
+            DodTeam::Team2 => 1,
+        };
+        (self.unmodelled_helis[idx], self.unmodelled_boats[idx])
+    }
+
+    /// Derive deterministic opening-flow routing sources for `team` up to `max_horizon_s`.
+    ///
+    /// Applies locked defaults:
+    /// - Foot spawn clusters (`n > 0`) start at `t = 0.0` with `radius_m` clamped to `[0, 100]`
+    ///   (non-finite `radius_m` sanitized to `0.0`) and `weight = n`.
+    /// - Transport spawners (`kind != MoverKind::Foot`, `seats > 0`) are included when their
+    ///   owning control point exists and is held by `Some(team)` at `t = 0` (excluding
+    ///   neutral/enemy/missing CPs), including `once == true` single-spawn vehicles, with
+    ///   `start_s = delay_s + profile.boarding_delay_s` and `weight = 1.0`, omitted when
+    ///   `start_s >= max_horizon_s`.
+    /// - Non-finite coordinates are rejected. `Land` movers must lie within `[0.0, map_size]`;
+    ///   `Sea` and `Air` movers are accepted within `±AIR_SEA_OOB_HALF_MAP_MULT * (map_size / 2)`.
+    pub fn opening_sources(
+        &self,
+        team: DodTeam,
+        map_size: f64,
+        movers: &MoversConfig,
+        max_horizon_s: f64,
+    ) -> Vec<OpeningSource> {
+        if !map_size.is_finite()
+            || map_size <= 0.0
+            || !max_horizon_s.is_finite()
+            || max_horizon_s <= 0.0
+        {
+            return Vec::new();
+        }
+
+        let half_map = map_size * 0.5;
+        let mut out = Vec::with_capacity(self.spawns.len() + self.transports.len());
+
+        for spawn in &self.spawns {
+            if spawn.team != team || spawn.n == 0 {
+                continue;
+            }
+            if !spawn.bf2_x.is_finite() || !spawn.bf2_z.is_finite() {
+                continue;
+            }
+            let at = spawn.map_xy(map_size);
+            if !(0.0..=map_size).contains(&at.x) || !(0.0..=map_size).contains(&at.y) {
+                continue;
+            }
+            let radius_m = if spawn.radius_m.is_finite() {
+                f64::from(spawn.radius_m).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            out.push(OpeningSource {
+                kind: MoverKind::Foot,
+                source: Source {
+                    at,
+                    radius_m,
+                    start_s: 0.0,
+                    weight: f64::from(spawn.n),
+                },
+                template: None,
+                seats: 1,
+                amphibious: false,
+                raw_delay_s: 0,
+            });
+        }
+
+        for transport in &self.transports {
+            if transport.team != team || transport.kind == MoverKind::Foot || transport.seats == 0 {
+                continue;
+            }
+            let Some(profile) = movers.by_kind(transport.kind) else {
+                continue;
+            };
+            let Some(at) = self.transport_map_xy(transport, team, map_size, half_map) else {
+                continue;
+            };
+            let start_s = f64::from(transport.delay_s) + profile.boarding_delay_s;
+            if !start_s.is_finite() || start_s < 0.0 || start_s >= max_horizon_s {
+                continue;
+            }
+            out.push(OpeningSource {
+                kind: transport.kind,
+                source: Source {
+                    at,
+                    radius_m: 0.0,
+                    start_s,
+                    weight: 1.0,
+                },
+                template: Some(transport.template.clone()),
+                seats: transport.seats,
+                amphibious: transport.amphibious && transport.kind.domain() == MoverDomain::Land,
+                raw_delay_s: transport.delay_s,
+            });
+        }
+
+        out
+    }
+
+    /// Derive deterministic opening-flow helicopter seeds for `team` without adding
+    /// speculative global `boarding_delay_s` (so per-airframe spool delays are evaluated
+    /// against `max_horizon_s` downstream).
+    pub fn opening_heli_sources(
+        &self,
+        team: DodTeam,
+        map_size: f64,
+        max_horizon_s: f64,
+    ) -> Vec<OpeningSource> {
+        if !map_size.is_finite()
+            || map_size <= 0.0
+            || !max_horizon_s.is_finite()
+            || max_horizon_s <= 0.0
+        {
+            return Vec::new();
+        }
+
+        let half_map = map_size * 0.5;
+        let mut out = Vec::new();
+
+        for transport in &self.transports {
+            if transport.team != team || transport.kind != MoverKind::Heli || transport.seats == 0
+            {
+                continue;
+            }
+            let Some(at) = self.transport_map_xy(transport, team, map_size, half_map) else {
+                continue;
+            };
+            let start_s = f64::from(transport.delay_s);
+            if start_s >= max_horizon_s {
+                continue;
+            }
+            out.push(OpeningSource {
+                kind: MoverKind::Heli,
+                source: Source {
+                    at,
+                    radius_m: 0.0,
+                    start_s,
+                    weight: 1.0,
+                },
+                template: Some(transport.template.clone()),
+                seats: transport.seats,
+                amphibious: false,
+                raw_delay_s: transport.delay_s,
+            });
+        }
+
+        out
+    }
+
+    fn transport_map_xy(
+        &self,
+        transport: &LayerTransportSpawn,
+        team: DodTeam,
+        map_size: f64,
+        half_map: f64,
+    ) -> Option<Vec2> {
+        let cp_owned_by_team = self
+            .control_points
+            .iter()
+            .find(|cp| cp.id == transport.cp)
+            .is_some_and(|cp| cp.team == Some(team));
+        if !cp_owned_by_team {
+            return None;
+        }
+        if !transport.bf2_x.is_finite() || !transport.bf2_z.is_finite() {
+            return None;
+        }
+        let at = transport.map_xy(map_size);
+        match transport.kind.domain() {
+            MoverDomain::Land => {
+                if !(0.0..=map_size).contains(&at.x) || !(0.0..=map_size).contains(&at.y) {
+                    return None;
+                }
+            }
+            MoverDomain::Sea | MoverDomain::Air => {
+                let max_oob = AIR_SEA_OOB_HALF_MAP_MULT * half_map;
+                if f64::from(transport.bf2_x).abs() > max_oob
+                    || f64::from(transport.bf2_z).abs() > max_oob
+                {
+                    return None;
+                }
+            }
+        }
+        Some(at)
     }
 
     /// Check whether `weapon` is actually fielded on this layer (non-blocking warning info).
@@ -549,4 +864,362 @@ pub fn triangulate_polygon(polygon: &[Vec2]) -> Vec<[usize; 3]> {
         }
     }
     triangles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_layer() -> DodLayer {
+        DodLayer {
+            id: "gpm_cq/64".to_owned(),
+            label: "AAS 64".to_owned(),
+            team1: Some("mec".to_owned()),
+            team2: Some("usa".to_owned()),
+            zones: Vec::new(),
+            emplacements: Vec::new(),
+            assets: LayerAssets::default(),
+            spawns: Vec::new(),
+            control_points: Vec::new(),
+            transports: Vec::new(),
+            unmodelled_helis: [0, 0],
+            unmodelled_boats: [0, 0],
+        }
+    }
+
+    fn foot_spawn(team: DodTeam, bf2_x: f32, bf2_z: f32, radius_m: f32, n: u16) -> LayerSpawnCluster {
+        LayerSpawnCluster {
+            team,
+            cp: 1,
+            group: 1,
+            n,
+            bf2_x,
+            bf2_z,
+            radius_m,
+            kind: SpawnKind::MainBase,
+        }
+    }
+
+    fn transport_spawn(
+        team: DodTeam,
+        kind: MoverKind,
+        cp: i32,
+        bf2_x: f32,
+        bf2_z: f32,
+        delay_s: u16,
+        once: bool,
+    ) -> LayerTransportSpawn {
+        LayerTransportSpawn {
+            template: format!("veh_{}", kind.as_str()),
+            kind,
+            team,
+            bf2_x,
+            bf2_z,
+            yaw_deg: 90.0,
+            seats: 4,
+            cp,
+            delay_s,
+            once,
+            amphibious: false,
+        }
+    }
+
+    #[test]
+    fn opening_sources_rejects_bad_bounds_and_non_finite_coords() {
+        let movers = MoversConfig::load_default().expect("default movers");
+        let mut layer = empty_layer();
+        layer.control_points.push(LayerControlPoint {
+            id: 1,
+            name: "Main".to_owned(),
+            team: Some(DodTeam::Team1),
+            bf2_x: 0.0,
+            bf2_z: 0.0,
+            sgid: 1,
+            fixed: true,
+        });
+        layer.spawns = vec![
+            foot_spawn(DodTeam::Team1, f32::NAN, 0.0, 5.0, 4),
+            foot_spawn(DodTeam::Team1, 0.0, f32::INFINITY, 5.0, 4),
+            foot_spawn(DodTeam::Team1, 1e38, 0.0, 5.0, 4),
+            foot_spawn(DodTeam::Team1, -1024.1, 0.0, 5.0, 4),
+            foot_spawn(DodTeam::Team1, -1024.0, 1024.0, 5.0, 4),
+        ];
+        layer.transports = vec![
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, f32::NAN, 0.0, 0, false),
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 0.0, f32::NEG_INFINITY, 0, false),
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 1e38, 0.0, 0, false),
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 0.0, -1024.5, 0, false),
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 1024.0, -1024.0, 0, false),
+        ];
+
+        assert!(layer.opening_sources(DodTeam::Team1, 0.0, &movers, 900.0).is_empty());
+        assert!(layer.opening_sources(DodTeam::Team1, f64::NAN, &movers, 900.0).is_empty());
+        assert!(layer.opening_sources(DodTeam::Team1, 2048.0, &movers, 0.0).is_empty());
+        assert!(layer.opening_sources(DodTeam::Team1, 2048.0, &movers, f64::INFINITY).is_empty());
+
+        let got = layer.opening_sources(DodTeam::Team1, 2048.0, &movers, 900.0);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].kind, MoverKind::Foot);
+        assert_eq!(got[0].source.at, Vec2::new(0.0, 0.0));
+        assert_eq!(got[1].kind, MoverKind::Jeep);
+        assert_eq!(got[1].source.at, Vec2::new(2048.0, 2048.0));
+    }
+
+    #[test]
+    fn opening_sources_sanitizes_radius_and_skips_zero_count_spawns() {
+        let movers = MoversConfig::load_default().expect("default movers");
+        let mut layer = empty_layer();
+        layer.spawns = vec![
+            foot_spawn(DodTeam::Team2, 0.0, 0.0, 10.0, 0),
+            foot_spawn(DodTeam::Team2, 10.0, 20.0, -15.0, 2),
+            foot_spawn(DodTeam::Team2, 20.0, 30.0, 250.0, 6),
+            foot_spawn(DodTeam::Team2, 30.0, 40.0, f32::NAN, 1),
+            foot_spawn(DodTeam::Team2, 40.0, 50.0, f32::INFINITY, 3),
+            foot_spawn(DodTeam::Team1, 0.0, 0.0, 12.0, 8),
+        ];
+
+        let got = layer.opening_sources(DodTeam::Team2, 2048.0, &movers, 900.0);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].source.radius_m, 0.0);
+        assert_eq!(got[0].source.weight, 2.0);
+        assert_eq!(got[0].source.start_s, 0.0);
+        assert_eq!(got[0].template, None);
+        assert_eq!(got[0].seats, 1);
+
+        assert_eq!(got[1].source.radius_m, 100.0);
+        assert_eq!(got[1].source.weight, 6.0);
+        assert_eq!(got[2].source.radius_m, 0.0);
+        assert_eq!(got[3].source.radius_m, 0.0);
+    }
+
+    #[test]
+    fn opening_sources_filters_cp_ownership_delays_once_and_horizon() {
+        let movers = MoversConfig::load_default().expect("default movers");
+        let jeep_delay = movers.by_kind(MoverKind::Jeep).expect("jeep").boarding_delay_s;
+        let tank_delay = movers.by_kind(MoverKind::Tank).expect("tank").boarding_delay_s;
+
+        let mut layer = empty_layer();
+        layer.control_points = vec![
+            LayerControlPoint {
+                id: 1,
+                name: "Team1 Main".to_owned(),
+                team: Some(DodTeam::Team1),
+                bf2_x: -500.0,
+                bf2_z: 0.0,
+                sgid: 10,
+                fixed: true,
+            },
+            LayerControlPoint {
+                id: 2,
+                name: "Neutral Flag".to_owned(),
+                team: None,
+                bf2_x: 0.0,
+                bf2_z: 0.0,
+                sgid: 20,
+                fixed: false,
+            },
+            LayerControlPoint {
+                id: 3,
+                name: "Team2 Main".to_owned(),
+                team: Some(DodTeam::Team2),
+                bf2_x: 500.0,
+                bf2_z: 0.0,
+                sgid: 30,
+                fixed: true,
+            },
+        ];
+        layer.transports = vec![
+            // Included: owned by Team1, delay 0, once = true (one-time t=0 vehicle)
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, -480.0, 10.0, 0, true),
+            // Included: owned by Team1, delayed but < max_horizon_s (120 + 30 = 150 < 200)
+            transport_spawn(DodTeam::Team1, MoverKind::Tank, 1, -470.0, 20.0, 120, false),
+            // Omitted: start_s == max_horizon_s (170 + 30 = 200 >= 200)
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, -460.0, 30.0, (200.0 - jeep_delay) as u16, false),
+            // Excluded: neutral CP
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 2, 0.0, 0.0, 0, false),
+            // Excluded: enemy CP
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 3, 500.0, 0.0, 0, false),
+            // Excluded: missing CP
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 99, 0.0, 0.0, 0, false),
+            // Excluded: wrong team
+            transport_spawn(DodTeam::Team2, MoverKind::Jeep, 3, 500.0, 0.0, 0, false),
+            // Excluded: invalid transport kind Foot
+            transport_spawn(DodTeam::Team1, MoverKind::Foot, 1, -450.0, 0.0, 0, false),
+        ];
+
+        let got = layer.opening_sources(DodTeam::Team1, 2048.0, &movers, 200.0);
+        assert_eq!(got.len(), 2);
+
+        assert_eq!(got[0].kind, MoverKind::Jeep);
+        assert_eq!(got[0].source.start_s, jeep_delay);
+        assert_eq!(got[0].source.radius_m, 0.0);
+        assert_eq!(got[0].source.weight, 1.0);
+        assert_eq!(got[0].template.as_deref(), Some("veh_jeep"));
+        assert_eq!(got[0].seats, 4);
+
+        assert_eq!(got[1].kind, MoverKind::Tank);
+        assert_eq!(got[1].source.start_s, 120.0 + tank_delay);
+        assert_eq!(got[1].template.as_deref(), Some("veh_tank"));
+    }
+
+    #[test]
+    fn opening_sources_serde_backward_compat_and_zero_pair_skip() {
+        let legacy_json = r#"{"id":"gpm_cq/64","label":"AAS 64"}"#;
+        let decoded: DodLayer = serde_json::from_str(legacy_json).expect("decode legacy");
+        assert!(decoded.spawns.is_empty());
+        assert!(decoded.control_points.is_empty());
+        assert!(decoded.transports.is_empty());
+        assert_eq!(decoded.unmodelled_helis, [0, 0]);
+        assert_eq!(decoded.unmodelled_boats, [0, 0]);
+        assert_eq!(decoded.unmodelled_counts(DodTeam::Team1), (0, 0));
+
+        let reencoded = serde_json::to_string(&decoded).expect("encode legacy");
+        assert!(!reencoded.contains("spawns"));
+        assert!(!reencoded.contains("control_points"));
+        assert!(!reencoded.contains("transports"));
+        assert!(!reencoded.contains("unmodelled_helis"));
+        assert!(!reencoded.contains("unmodelled_boats"));
+
+        let mut populated = decoded;
+        populated.spawns.push(LayerSpawnCluster {
+            team: DodTeam::Team1,
+            cp: 1,
+            group: 2,
+            n: 8,
+            bf2_x: -100.0,
+            bf2_z: 200.0,
+            radius_m: 6.0,
+            kind: SpawnKind::MapperRally,
+        });
+        populated.control_points.push(LayerControlPoint {
+            id: 1,
+            name: "Rally".to_owned(),
+            team: None,
+            bf2_x: 0.0,
+            bf2_z: 0.0,
+            sgid: 7,
+            fixed: false,
+        });
+        populated
+            .transports
+            .push(transport_spawn(DodTeam::Team2, MoverKind::Truck, 2, 10.0, -20.0, 45, true));
+        populated.unmodelled_helis = [1, 2];
+        populated.unmodelled_boats = [0, 3];
+
+        assert_eq!(populated.unmodelled_counts(DodTeam::Team1), (1, 0));
+        assert_eq!(populated.unmodelled_counts(DodTeam::Team2), (2, 3));
+
+        let roundtrip: DodLayer =
+            serde_json::from_str(&serde_json::to_string(&populated).expect("encode"))
+                .expect("decode roundtrip");
+        assert_eq!(roundtrip, populated);
+    }
+
+    #[test]
+    fn dod_zone_map_points_rejects_bad_map_size_and_non_finite_vertices() {
+        let zone = DodZone {
+            team: DodTeam::Team1,
+            bf2_points: vec![
+                [0.0, 0.0],
+                [f32::NAN, 10.0],
+                [100.0, 0.0],
+                [50.0, f32::INFINITY],
+                [100.0, 100.0],
+            ],
+        };
+        assert!(zone.map_points(f64::NAN).is_empty());
+        assert!(zone.map_points(0.0).is_empty());
+        assert!(zone.map_points(-512.0).is_empty());
+
+        let pts = zone.map_points(2048.0);
+        assert_eq!(
+            pts,
+            vec![
+                Vec2::new(1024.0, 1024.0),
+                Vec2::new(1124.0, 1024.0),
+                Vec2::new(1124.0, 924.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn opening_sources_handles_seats_zero_air_sea_oob_and_amphibious() {
+        let movers = MoversConfig::load_default().expect("default movers");
+        let mut layer = empty_layer();
+        layer.control_points.push(LayerControlPoint {
+            id: 1,
+            name: "Main".to_owned(),
+            team: Some(DodTeam::Team1),
+            bf2_x: 0.0,
+            bf2_z: 0.0,
+            sgid: 1,
+            fixed: true,
+        });
+
+        let mut zero_seats = transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 0.0, 0.0, 0, false);
+        zero_seats.seats = 0;
+
+        let mut amphib_apc =
+            transport_spawn(DodTeam::Team1, MoverKind::ApcWheeled, 1, 10.0, 20.0, 0, false);
+        amphib_apc.amphibious = true;
+
+        // 2048 m map => half_map = 1024 m, OOB limit = 4.0 * 1024 = 4096 m.
+        let mut boat_oob_ok =
+            transport_spawn(DodTeam::Team1, MoverKind::Boat, 1, -4096.0, 4096.0, 0, false);
+        boat_oob_ok.amphibious = true; // Sea mover should not surface amphibious=true on OpeningSource.
+        let boat_oob_too_far =
+            transport_spawn(DodTeam::Team1, MoverKind::Boat, 1, 4096.1, 0.0, 0, false);
+        let heli_oob_ok =
+            transport_spawn(DodTeam::Team1, MoverKind::Heli, 1, 4096.0, -4096.0, 0, false);
+        let heli_oob_too_far =
+            transport_spawn(DodTeam::Team1, MoverKind::Heli, 1, 0.0, -4096.1, 0, false);
+        let land_oob =
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 1024.5, 0.0, 0, false);
+
+        layer.transports = vec![
+            zero_seats,
+            amphib_apc,
+            boat_oob_ok,
+            boat_oob_too_far,
+            heli_oob_ok,
+            heli_oob_too_far,
+            land_oob,
+        ];
+
+        let got = layer.opening_sources(DodTeam::Team1, 2048.0, &movers, 900.0);
+        assert_eq!(got.len(), 3);
+
+        assert_eq!(got[0].kind, MoverKind::ApcWheeled);
+        assert!(got[0].amphibious);
+
+        assert_eq!(got[1].kind, MoverKind::Boat);
+        assert!(!got[1].amphibious);
+        assert_eq!(got[1].source.at, Vec2::new(-3072.0, -3072.0));
+
+        assert_eq!(got[2].kind, MoverKind::Heli);
+        assert!(!got[2].amphibious);
+        assert_eq!(got[2].source.at, Vec2::new(5120.0, 5120.0));
+    }
+
+    #[test]
+    fn transport_spawn_skips_default_fields_in_json() {
+        let default_spawn =
+            transport_spawn(DodTeam::Team1, MoverKind::Jeep, 1, 0.0, 0.0, 0, false);
+        let encoded = serde_json::to_string(&default_spawn).expect("encode");
+        assert!(!encoded.contains("delay_s"));
+        assert!(!encoded.contains("once"));
+        assert!(!encoded.contains("amphibious"));
+
+        let mut custom = default_spawn;
+        custom.delay_s = 15;
+        custom.once = true;
+        custom.amphibious = true;
+        let encoded_custom = serde_json::to_string(&custom).expect("encode custom");
+        assert!(encoded_custom.contains("delay_s"));
+        assert!(encoded_custom.contains("once"));
+        assert!(encoded_custom.contains("amphibious"));
+        let decoded: LayerTransportSpawn =
+            serde_json::from_str(&encoded_custom).expect("decode custom");
+        assert_eq!(decoded, custom);
+    }
 }
