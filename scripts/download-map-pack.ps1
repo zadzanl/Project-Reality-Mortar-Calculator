@@ -26,7 +26,25 @@ try {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
     Copy-Item -Path (Join-Path $source '*.prmap') -Destination $Destination -Force
     Copy-Item -LiteralPath $manifest -Destination (Join-Path $Destination 'manifest.json') -Force
-    Write-Host "Installed $($archives.Count) processed map archives."
+
+    $dsmFiles = @(Get-ChildItem $source -Filter '*.prdsm' -File -ErrorAction SilentlyContinue)
+    if ($dsmFiles.Count -gt 0) {
+        Copy-Item -Path (Join-Path $source '*.prdsm') -Destination $Destination -Force
+    }
+
+    $roadFiles = @(Get-ChildItem $source -Filter '*.prroad' -File -ErrorAction SilentlyContinue)
+    if ($roadFiles.Count -gt 0) {
+        Copy-Item -Path (Join-Path $source '*.prroad') -Destination $Destination -Force
+    }
+
+    $summary = "Installed $($archives.Count) processed map archives"
+    $optional = @()
+    if ($dsmFiles.Count -gt 0) { $optional += "$($dsmFiles.Count) .prdsm" }
+    if ($roadFiles.Count -gt 0) { $optional += "$($roadFiles.Count) .prroad" }
+    if ($optional.Count -gt 0) {
+        $summary += " ($($optional -join ', ') sidecars)"
+    }
+    Write-Host "$summary."
 }
 finally {
     Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
